@@ -804,13 +804,16 @@ SubagentRealm(*, parent: LioriumAgent, config: dict[str, Any] | None = None)
 | `stop_child` | `async stop_child(name: str) -> str` | `interrupt()` + 取消任务 + 等收尾 |
 | `remove_child` | `async remove_child(name: str) -> str` | 删记录 + 卸投影 + 关 Agent + **删目录**（含对话与产出，不可恢复） |
 | `shutdown` | `async shutdown() -> None` | 取消/关闭全部子代理并回写名册（`close()` 会调） |
+| `set_final_result` | `async set_final_result(record: ChildRecord, text: str) -> None` | 子代理侧 `finalResultTool` 的落点：写 `final_result`、发 `finalResult` 事件、立刻落盘 |
 | `subscribe` / `unsubscribe` | `subscribe() -> asyncio.Queue` / `unsubscribe(queue) -> None` | 宿主订阅子代理事件 |
 | `events` | `async events() -> AsyncIterator[dict[str, Any]]` | 子代理事件流（realm 自己暴露，不是 Agent 的第二条事件流） |
 
 **状态持久化**（2026-11-08，见 [`design/subagent-state.md`](design/subagent-state.md)）：
 名册写 `inbox/realm_state/subagents.json`（`JsonStateStore`，含 `version`），正文写
 `inbox/subagents/<name>/{TASK,output,finalResult}.md` —— 结构化元数据与正文分家，
-名册始终很小。`ChildRecord.status` ∈ `idle` / `running` / `done` / `error` / `stopped` /
+名册始终很小。`finalResult.md` 由子代理自己的 `SubagentResultRealm`（工具
+`finalResultTool`，每个子代理一份 `instance_scope="agent"` 实例）写入；模型漏调时
+`done` 退化为全文输出。`ChildRecord.status` ∈ `idle` / `running` / `done` / `error` / `stopped` /
 `interrupted`；上次进程退出时仍在 `running` 的，恢复时标 `interrupted` 并回写名册。
 子代理的对话本来就在 `<child>/checkpoint.db`（`thread_id = "subagent-<name>"`），
 所以恢复后再次 `invoke_child` 是**接着聊**，不是重开。

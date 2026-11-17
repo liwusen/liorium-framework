@@ -312,10 +312,12 @@ async def test_subagent_inherits_realms_but_not_subagents(tmp_path: Path) -> Non
         record = realm.children["a"]
         child = await realm._ensure_agent(record)  # noqa: SLF001 - 直接验装配结果
         try:
-            assert child.spec.realm_ids == ("tree-x", "core", "todo")
+            assert child.spec.realm_ids == ("tree-x", "core", "todo", "subagent_result")
             assert child.realms.is_borrowed("tree-x") is True
             names = {tool.name for tool in child.tools}
             assert {"read", "find"} <= names and "write" not in names
+            # 结论通道：每个子代理一份，不属于任何工具集但必须放行
+            assert "finalResultTool" in names
             assert "newSubagent" not in names
             assert child.tree_root is parent
             assert parent.realms.record("todo").instance is not child.realms.record("todo").instance

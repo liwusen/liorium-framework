@@ -96,6 +96,8 @@ class ChildRecord:
     error: str | None = None
     output: str = ""
     final_result: str = ""
+    final_result_from_tool: bool = False
+    """本回合是否由 ``finalResultTool`` 显式写过结论（运行期字段，不落名册）。"""
     created_at: float | None = None
     started_at: float | None = None
     finished_at: float | None = None
@@ -657,20 +659,37 @@ class SubagentRealm(BaseRealm):
             except Exception as exc:  # noqa: BLE001
                 log.error("回收未启动完成的子代理失败: %s: %s", record.name, exc)
         from ..agent import LioriumAgent
-        from ..spec import AgentSpec
+        from ..spec import AgentSpec, RealmSpec
+        from .subagent_result import (
+            FINAL_RESULT_TOOL_NAME,
+            SUBAGENT_RESULT_REALM_ID,
+            SubagentResultRealm,
+        )
 
         # 继承父的 realm 装配，按各自声明的 instance_scope 落地：
         # - "tree"（memory / skills / mcp …）：借用根 Agent 的同一实例 —— 工具可用、
         #   挂载只做一次、状态文件唯一；
         # - "agent"（core / todo …）：在子代理自己的 inbox 下新建一份，天然隔离；
         # "subagents" 永不继承：否则子代理能再造兄弟，递归失控。
-        inherited = tuple(r for r in self.parent.spec.realms if r.id != self.id)
+        inherited = tuple(
+            r
+            for r in self.parent.spec.realms
+            if r.id not in (self.id, SUBAGENT_RESULT_REALM_ID)
+        )
+        # 每个子代理一份结论通道（``finalResultTool``），绑定它自己的记录。
+        realms = (*inherited, RealmSpec(id=SUBAGENT_RESULT_REALM_ID))
+        factories = dict(self.parent.realm_factories)
+
+        def _result_realm(realm_spec: Any) -> SubagentResultRealm:
+            return SubagentResultRealm(owner=self, record=record, spec=realm_spec)
+
+        factories[SUBAGENT_RESULT_REALM_ID] = _result_realm
         spec = AgentSpec(
             id=record.agent_id,
             inbox_dir=record.inbox,
             model=record.model or self.parent.spec.model,
             prompt_sources=(),
-            realms=inherited,
+            realms=realms,
             toolsets={"default": record.toolsets},
             limits=self.parent.spec.limits,
             boot=None,
@@ -682,12 +701,14 @@ class SubagentRealm(BaseRealm):
             compact_model_factory=self.parent.compact_model_factory,
             vfs=self.parent.vfs,
             memory=self.parent.memory,
-            realm_factories=self.parent.realm_factories,
+            realm_factories=factories,
             artifacts=self.parent.artifacts,
             root_agent=self.parent,
             api_format=self.parent.api_format,
             system_prompt_override=record.system_prompt or None,
-            tool_names=record.toolsets,
+            # toolsets 过滤在 Agent 装配末尾执行；结论工具不属于任何工具组，
+            # 但必须放行，否则子代理根本看不到 finalResultTool。
+            tool_names=(*record.toolsets, FINAL_RESULT_TOOL_NAME),
         )
         try:
             # 先登记再 start：启动期被取消时 remove/shutdown 仍能找到它并关掉这里
@@ -717,6 +738,7 @@ class SubagentRealm(BaseRealm):
         record.error = None
         record.output = ""
         record.final_result = ""
+        record.final_result_from_tool = False
         record.started_at = time.time()
         record.finished_at = None
         # 上一次的提醒已经过时（它又要开跑了），别让模型下回合看到旧状态。
@@ -739,6 +761,23 @@ class SubagentRealm(BaseRealm):
             {"ok": True, "name": name, "status": "running", "agent_id": record.agent_id},
             ensure_ascii=False,
         )
+
+    async def set_final_result(self, record: ChildRecord, text: str) -> None:
+        """``finalResultTool`` 的落点：结论进记录、发事件、立刻落盘。
+
+        落盘失败只记日志（``_safe_sync``）：磁盘问题不该让子代理的回合变 error，
+        更不该让模型以为结论没交上去。
+        """
+        record.final_result = str(text or "").strip()
+        record.final_result_from_tool = True
+        self._publish(
+            {
+                "type": "finalResult",
+                "agent_id": record.agent_id,
+                "content": record.final_result,
+            }
+        )
+        await self._safe_sync(record)
 
     async def _run_child(self, record: ChildRecord, message: str) -> None:
         agent_id = record.agent_id
@@ -803,7 +842,8 @@ class SubagentRealm(BaseRealm):
             )
         finally:
             record.finished_at = time.time()
-            if record.status == "done":
+            if record.status == "done" and not record.final_result_from_tool:
+                # 模型没调用 finalResultTool：退化为全文输出（结果总可读）。
                 record.final_result = record.output
                 self._publish({"type": "finalResult", "agent_id": agent_id, "content": record.final_result})
             # 终态平进 context 队列：父模型不主动轮询也能知道它跑完了。

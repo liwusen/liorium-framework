@@ -307,3 +307,55 @@ async def test_child_completion_is_pushed_as_context(agent_workspace: Path) -> N
         assert realm.context_items(TurnInfo(index=3, id="parent#3")) == []
     finally:
         await agent.close()
+
+
+def _final_result_call(text: str) -> AIMessage:
+    """子代理模型的一帧：调用 ``finalResultTool`` 交结论。"""
+    return AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "finalResultTool",
+                "args": {"result": text},
+                "id": "call-final",
+                "type": "tool_call",
+            }
+        ],
+    )
+
+
+@pytest.mark.asyncio
+async def test_child_reports_final_result_through_realm_tool(agent_workspace: Path) -> None:
+    """子代理用 ``finalResultTool`` 交结论：写进 finalResult.md，不被全文输出覆盖。"""
+    agent, _model = make_parent(agent_workspace, [_final_result_call("结论：42"), "补充说明"])
+    await agent.start()
+    try:
+        realm = agent._subagent_realm
+        assert realm is not None
+        queue = realm.subscribe()
+        tools = tools_by_name(agent)
+        await tools["newSubagent"].ainvoke({"name": "r1", "prompt": "p"})
+        await tools["invokeSubagent"].ainvoke({"name": "r1", "message": "m"})
+        waited = json.loads(
+            await tools["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 30})
+        )
+        assert waited["ok"] is True, waited
+        assert waited["final_result"] == "结论：42"
+
+        # 工具确实装配在子代理上（toolsets 过滤必须放行它）
+        child = realm.children["r1"].agent
+        assert child is not None
+        assert "finalResultTool" in {t.name for t in child.tools}
+
+        # 结论与转录分家：finalResult.md 是工具写的，output.md 仍是逐字转录
+        assert await agent.vfs.read_text("/subagents/r1/finalResult.md") == "结论：42"
+        assert "补充说明" in await agent.vfs.read_text("/subagents/r1/output.md")
+
+        seen: list[dict] = []
+        while not queue.empty():
+            seen.append(queue.get_nowait())
+        realm.unsubscribe(queue)
+        finals = [e for e in seen if e["type"] == "finalResult"]
+        assert [e["content"] for e in finals] == ["结论：42"]
+    finally:
+        await agent.close()

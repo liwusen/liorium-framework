@@ -323,3 +323,41 @@ async def test_restored_output_is_available_to_vfs(agent_workspace: Path) -> Non
         assert "逐字输出" in await second.vfs.read_text("/subagents/r1/output.md")
     finally:
         await second.close()
+
+
+@pytest.mark.asyncio
+async def test_final_result_tool_result_survives_restart(agent_workspace: Path) -> None:
+    """工具写的结论跨重启存活，且与 output.md 的逐字转录不同。"""
+    tool_call = AIMessage(
+        content="",
+        tool_calls=[
+            {
+                "name": "finalResultTool",
+                "args": {"result": "结论：42"},
+                "id": "call-final",
+                "type": "tool_call",
+            }
+        ],
+    )
+    first = make_parent(agent_workspace, [tool_call, "完整转录"])
+    await first.start()
+    try:
+        await run_child(first, name="r1")
+    finally:
+        await first.close()
+
+    child_dir = agent_workspace / "subagents" / "r1"
+    assert (child_dir / "finalResult.md").read_text(encoding="utf-8") == "结论：42"
+    assert (child_dir / "output.md").read_text(encoding="utf-8") == "完整转录"
+
+    second = make_parent(agent_workspace, ["x"])
+    await second.start()
+    try:
+        waited = json.loads(
+            await tools_of(second)["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 1})
+        )
+        assert waited["status"] == "done"
+        assert waited["final_result"] == "结论：42"
+        assert await second.vfs.read_text("/subagents/r1/finalResult.md") == "结论：42"
+    finally:
+        await second.close()

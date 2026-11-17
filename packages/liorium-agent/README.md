@@ -195,9 +195,13 @@ checkpoint 兼容旧库（`test_checkpoint.py`）、子代理（`test_subagent_r
 <inbox>/realm_state/subagents.json                  # 名册：名称 / 工具集 / 状态 / 时间戳
 <inbox>/subagents/<name>/TASK.md                    # 任务说明
 <inbox>/subagents/<name>/output.md                  # 本次转录
-<inbox>/subagents/<name>/finalResult.md             # 最终结果
+<inbox>/subagents/<name>/finalResult.md             # 结论：finalResultTool 写（漏调时退化为 output）
 <inbox>/subagents/<name>/checkpoint.db        # 子代理自己的对话
 ```
 
 先写正文、后写名册；重开进程后名册与 `subagents://` 投影都会回来，上次在跑的标
 `interrupted`，再次 `invokeSubagent` 会接着它自己的 checkpoint 继续对话。
+
+子代理的结论由它自己的 `SubagentResultRealm`（`finalResultTool`）写入：每个子代理一份
+实例、绑定自己的 `ChildRecord`，调用即落盘并发 `finalResult` 事件；模型没调用时
+`done` 退化为全文输出。

@@ -25,7 +25,7 @@
 └── subagents/<name>/
     ├── TASK.md                           # create 时写
     ├── output.md                         # 回合结束时写（流式增量不落盘）
-    ├── finalResult.md                    # done 时写
+    ├── finalResult.md                    # finalResultTool 写（未调用时 done 退化为 output）
     ├── checkpoint.db               # 已有：子代理对话
     └── realm_state/todo.json             # 已有：子代理自己的 realm 状态
 ```
@@ -43,6 +43,19 @@
 
 **结构化元数据进 JSON，正文进文件**：转录可以上百 KB，若塞进名册，每次转场都要重写
 一次全量 JSON；分开之后名册稳定在几百字节。
+
+### 2.1 结论通道：`finalResultTool`
+
+`finalResult.md` 不是转录的副本，而是子代理**自己整理的结论**。每个子代理 Agent 装配
+一份 `SubagentResultRealm`（`realm/subagent_result.py`，`instance_scope="agent"`），它只
+提供一个 `finalResultTool(result)`：
+
+- 工具绑定该子代理的 `ChildRecord`，写入 `final_result`、发 `finalResult` 事件
+  （CLI 的 `/subagent` 快照消费它）、立刻走「先正文、后名册」落盘；
+- 工具不属于任何工具集，但 `_ensure_agent()` 会把它加进 `tool_names` 放行名单 ——
+  否则 `AgentSpec.toolsets` 的过滤会把它从子代理的工具表里删掉；
+- 模型漏调工具时（弱模型 / 简单任务），`_run_child` 在 `done` 时退化为
+  `final_result = output`，父侧仍能拿到可读结果；工具一旦调用过就不再覆盖。
 
 ## 3. 写序：先正文、后名册
 
@@ -106,9 +119,10 @@ idle ──invoke──▶ running ──done───▶ done
 
 ## 8. 证据
 
-`packages/liorium-agent/tests/test_subagent_state.py`（9 条）：
+`packages/liorium-agent/tests/test_subagent_state.py`（10 条）：
 
 - 名册与三份正文活过重启，`listSubagents` / `wait_for_subagent` / `subagents://` 都能读到；
+- `finalResultTool` 写的结论与 `output.md` 的逐字转录不同，且跨重启存活；
 - 名册里**没有**转录正文（元数据与正文分家）；
 - 上次 `running` ⇒ 重启后 `interrupted`，且名册被回写；
 - 重启后 `invokeSubagent` 接着上次对话（子 Agent 历史里能看到重启前那条 user 消息）；

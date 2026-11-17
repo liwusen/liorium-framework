@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sys
 import time
 from pathlib import Path
@@ -15,7 +16,7 @@ from liorium.cli import profile as cli_profile
 from liorium.cli.app import run_cli
 from liorium.cli.providers import ProviderRegistry
 from liorium.cli.session import CliOptions, CliSession
-from liorium.cli.ui import _local_time, _memory_meta
+from liorium.cli.ui import Ui, _local_time, _memory_meta
 from liorium.core.types import Event, Text
 from liorium_testkit import ScriptedChatModel, write_workspace
 
@@ -877,3 +878,65 @@ def test_render_event_new_frames(tmp_path: Path, capsys) -> None:
     assert "本轮被打断" in out
     assert "[已中断]" in out
     assert "回合失败" in out and "TurnError: boom" in out
+
+
+@pytest.mark.asyncio
+async def test_run_cli_keeps_framework_logs_out_of_output(
+    tmp_path: Path, monkeypatch, capsys
+) -> None:
+    """宿主把 root 开到 INFO：CLI 仍只输出 JSON 事件，框架日志不混进来。"""
+    monkeypatch.setenv("LIORIUM_HOME", str(tmp_path / "home"))
+    monkeypatch.delenv("LIORIUM_LOG_LEVEL", raising=False)
+    config = write_config(tmp_path)
+
+    root = logging.getLogger()
+    saved_level = root.level
+    host = logging.StreamHandler()
+    root.addHandler(host)
+    root.setLevel(logging.INFO)
+    try:
+        code = await run_cli(
+            [
+                "--config",
+                str(config),
+                "-p",
+                "你好",
+                "--json",
+                "--workspace",
+                str(tmp_path / "ws"),
+            ],
+            model_factory=stub_factory(["安静回复"]),
+            install_signal=False,
+        )
+    finally:
+        root.removeHandler(host)
+        root.setLevel(saved_level)
+        # 别把"已接管"的 logger 留给后面的用例（handler 绑着已关闭的捕获流）。
+        liorium = logging.getLogger("liorium")
+        for handler in list(liorium.handlers):
+            liorium.removeHandler(handler)
+        liorium.setLevel(logging.NOTSET)
+        liorium.propagate = True
+
+    assert code == 0
+    captured = capsys.readouterr()
+    lines = [line for line in captured.out.splitlines() if line.strip()]
+    assert lines, "JSON 模式必须输出事件"
+    for line in lines:
+        json.loads(line)  # 非 JSON 行会直接抛错
+    assert "realm 启动" not in captured.err
+    assert "agent 启动" not in captured.err
+
+
+def test_ui_json_mode_diagnostics_go_to_stderr(capsys) -> None:
+    """``--json`` 的 stdout 只放事件；info / warn / error 走 stderr。"""
+    ui = Ui(color=False, json_mode=True)
+    ui.info("上下文已压缩")
+    ui.warn("memory 能力降级")
+    ui.error("回合失败")
+
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "上下文已压缩" in captured.err
+    assert "memory 能力降级" in captured.err
+    assert "回合失败" in captured.err

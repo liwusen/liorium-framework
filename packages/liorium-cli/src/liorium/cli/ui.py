@@ -81,13 +81,24 @@ class Ui:
         self.write(text + "\n")
 
     def info(self, text: str) -> None:
-        self.writeln(self.dim(text))
+        self._diagnostic(self.dim(text))
 
     def warn(self, text: str) -> None:
-        self.writeln(self.yellow(f"! {text}"))
+        self._diagnostic(self.yellow(f"! {text}"))
 
     def error(self, text: str) -> None:
-        self.writeln(self.red(f"{self.glyph('error')} {text}"))
+        self._diagnostic(self.red(f"{self.glyph('error')} {text}"))
+
+    def _diagnostic(self, line: str) -> None:
+        """诊断行（info / warn / error）：``--json`` 时走 stderr。
+
+        stdout 在 ``--json`` 下是 JSONL 流，任何纯文本都会破坏消费者的解析。
+        """
+        if self.json_mode:
+            sys.stderr.write(line + "\n")
+            sys.stderr.flush()
+            return
+        self.writeln(line)
 
     def ensure_newline(self) -> None:
         if not self._at_line_start:

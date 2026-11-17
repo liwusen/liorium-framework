@@ -11,29 +11,32 @@ from typing import Any
 
 LOGGER_PREFIX = "liorium"
 _DEFAULT_FORMAT = "%(asctime)s %(levelname)-7s %(name)s | %(message)s"
-_configured = False
+_OWNED = "_liorium_owned_handler"
+"""标记 :func:`configure` 自己挂的 handler：重配时先摘掉旧的，避免重复行。"""
 
 
 def configure(level: int | str | None = None) -> None:
-    """给 ``liorium`` 根 logger 挂一个 stderr handler（幂等，宿主可覆盖）。
+    """初始化 ``liorium`` 根 logger（幂等，重复调用可改级别/格式）。
 
     级别优先级：显式参数 > ``LIORIUM_LOG_LEVEL`` 环境变量 > ``INFO``。
+
+    语义是**接管**：每次调用都定下 ``liorium`` 的级别并设 ``propagate=False``，
+    否则宿主进程里一次 ``logging.basicConfig(level=INFO)`` 就会把框架日志混进
+    应用输出。handler：自己挂一个 stderr handler；宿主若已在 ``liorium`` 上挂了
+    handler 则尊重宿主，不再重复添加。
     """
-    global _configured
     root = logging.getLogger(LOGGER_PREFIX)
-    if _configured:
-        if level is not None:
-            root.setLevel(level)
-        return
     if level is None:
         level = os.environ.get("LIORIUM_LOG_LEVEL", "INFO")
     root.setLevel(level)
+    for handler in [h for h in root.handlers if getattr(h, _OWNED, False)]:
+        root.removeHandler(handler)
     if not root.handlers:
         handler = logging.StreamHandler()
         handler.setFormatter(logging.Formatter(_DEFAULT_FORMAT))
+        setattr(handler, _OWNED, True)
         root.addHandler(handler)
     root.propagate = False
-    _configured = True
 
 
 def get_logger(name: str | None = None) -> logging.Logger:

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import logging
 import os
 import signal
 import sys
@@ -23,6 +24,7 @@ from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
+from liorium.core.log import configure as configure_logging
 from liorium.provider import catalog_status, describe_thinking, ensure_catalog
 
 from . import config as cli_config
@@ -52,6 +54,26 @@ from .ui import Ui, configure_streams
 
 THINKING_CHOICES = cli_config.THINKING_LEVELS
 MODELS_DEV_CHOICES = ("off", "cache", "refresh")
+LOG_LEVEL_CHOICES = ("debug", "info", "warning", "error", "critical", "off")
+
+_OFF_LEVEL = logging.CRITICAL + 10
+"""``--log-level off``：高于 CRITICAL，等于全关。"""
+
+
+def _resolve_log_level(raw: str | None) -> int | str:
+    """``--log-level`` / ``LIORIUM_LOG_LEVEL`` → ``logging.setLevel`` 能吃的值。
+
+    空值 ⇒ ``WARNING``（CLI 默认安静；库自己的默认仍是 ``INFO``）。
+    """
+    value = (raw or "").strip().lower()
+    if not value:
+        return "WARNING"
+    if value in ("off", "none", "silent"):
+        return _OFF_LEVEL
+    if value.isdigit():
+        return int(value)
+    return value.upper()
+
 
 UNCONFIGURED_COMMANDS = [
     ("/setup [providers|memory]", "交互式配置 provider / 记忆系统"),
@@ -228,6 +250,12 @@ def build_parser(
         action="store_true",
         default=_opt_disabled(settings, "ui.color", "LIORIUM_NO_COLOR"),
         help="关闭 ANSI 颜色",
+    )
+    parser.add_argument(
+        "--log-level",
+        choices=LOG_LEVEL_CHOICES,
+        default=None,
+        help="框架日志级别（默认 WARNING；也可 LIORIUM_LOG_LEVEL；off 全关）",
     )
 
     parser.add_argument(
@@ -503,6 +531,28 @@ def _scan_config_arg(argv: Sequence[str]) -> Path | None:
     return _scan_flag_path(argv, "--config")
 
 
+def _scan_log_level_arg(argv: Sequence[str]) -> str | None:
+    """在 argparse 之前扫 ``--log-level``：启动期告警也要受它控制。
+
+    只接受已知取值；未知值交给 argparse 报错（这里提前调 ``setLevel`` 会炸成
+    ``ValueError`` 而不是正常用法提示）。
+    """
+    value: str | None = None
+    for index, item in enumerate(argv):
+        if item == "--log-level" and index + 1 < len(argv):
+            value = argv[index + 1]
+            break
+        if item.startswith("--log-level="):
+            value = item.split("=", 1)[1]
+            break
+    if value is None:
+        return None
+    raw = value.strip().lower()
+    if raw.isdigit() or raw in LOG_LEVEL_CHOICES or raw in ("none", "silent"):
+        return raw
+    return None
+
+
 def _migrate_profile(profile_path: Path, provider_hint: Path) -> Path | None:
     """首次启动：把旧 ``config.json`` 的装配字段迁到 profile（一次）。"""
     from .providers import load_registry
@@ -597,6 +647,16 @@ async def run_cli(
         for warning in env_report.warnings:
             print(f".env 提示: {warning}", file=sys.stderr)
 
+    # 在 load_config / profile 迁移之前就接管 `liorium.*`：这些启动步骤会解析
+    # provider 格式并打告警，晚于这里接管就会漏到宿主 root logger（或 lastResort）。
+    # `--log-level` 先手工扫一遍（argparse 还没跑）。
+    configure_streams()
+    configure_logging(
+        _resolve_log_level(
+            _scan_log_level_arg(raw_argv) or os.environ.get("LIORIUM_LOG_LEVEL")
+        )
+    )
+
     try:
         settings = cli_config.load_config()
     except ConfigError as exc:
@@ -643,7 +703,8 @@ async def run_cli(
         return 2
     args = parser.parse_args(raw_argv)
 
-    configure_streams()
+    # `--log-level` 覆盖环境变量（.env 已在函数开头装载）；默认 WARNING。
+    configure_logging(_resolve_log_level(args.log_level or os.environ.get("LIORIUM_LOG_LEVEL")))
     if os.name == "nt":
         os.system("")  # 打开 Windows 控制台的 ANSI 处理
 
@@ -790,6 +851,9 @@ async def run_cli(
 def main(argv: Sequence[str] | None = None) -> int:
     """命令入口：``setup …`` 走配置子命令，其余走正常的 CLI 会话。"""
     raw = list(argv) if argv is not None else sys.argv[1:]
+    # `setup` 子命令不经过 run_cli；在分发前先接管日志，否则框架日志会
+    # 冒泡到宿主 root logger（或 logging.lastResort）混进输出。
+    configure_logging(_resolve_log_level(os.environ.get("LIORIUM_LOG_LEVEL")))
     try:
         if raw and raw[0] == "setup":
             return cli_setup.main(raw[1:])

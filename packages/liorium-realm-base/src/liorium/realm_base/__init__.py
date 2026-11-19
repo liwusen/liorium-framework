@@ -30,15 +30,25 @@ from .base import (
     RealmRecord,
     RealmTaskScope,
     ToolCall,
+    TreeRealmContext,
     TurnInfo,
     TurnOutcome,
     overrides_hook,
     utc_stamp,
 )
+from .caller import (
+    Caller,
+    bind_caller,
+    current_caller,
+    peek_caller,
+    reset_caller,
+    set_caller,
+)
 from .tools import build_realm_tools, marked_methods, realm_tool
 
 __all__ = [
     "BaseRealm",
+    "Caller",
     "ContextSink",
     "HookOutcome",
     "JsonStateStore",
@@ -50,11 +60,17 @@ __all__ = [
     "RealmRecord",
     "RealmTaskScope",
     "ToolCall",
+    "TreeRealmContext",
     "TurnInfo",
     "TurnOutcome",
+    "bind_caller",
+    "current_caller",
     "overrides_hook",
     "build_realm_tools",
     "marked_methods",
+    "peek_caller",
     "realm_tool",
+    "reset_caller",
+    "set_caller",
     "utc_stamp",
 ]

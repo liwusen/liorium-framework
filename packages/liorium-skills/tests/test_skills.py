@@ -261,6 +261,27 @@ async def test_skill_file_larger_than_limit_is_truncated(tmp_path: Path) -> None
 
 
 @pytest.mark.asyncio
+async def test_mount_tree_is_rebuilt_in_place(tmp_path: Path) -> None:
+    """目录变化只重建节点，不换 VFS 对象：已下发到各 Agent 的挂载必须看到新内容。"""
+    skills_root = tmp_path / "skill.d"
+    write_skill(skills_root, "alpha")
+    realm = SkillsRealm()
+    await realm.start(make_ctx(tmp_path))
+    try:
+        first = realm.mounts()["/skills"].vfs
+        parent = VirtualFileSystem(owner_id="agent")
+        parent.mount(realm.mounts()["/skills"])
+        assert await parent.read_text("/skills/alpha/SKILL.md") == "# 用法\n"
+
+        write_skill(skills_root, "beta")
+        second = realm.mounts()["/skills"].vfs
+        assert second is first
+        assert await parent.read_text("/skills/beta/SKILL.md") == "# 用法\n"
+    finally:
+        await realm.stop(make_ctx(tmp_path))
+
+
+@pytest.mark.asyncio
 async def test_explicit_skills_dir_param(tmp_path: Path) -> None:
     custom = tmp_path / "elsewhere"
     write_skill(custom, "custom", frontmatter="description: 自定义目录")

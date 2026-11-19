@@ -16,8 +16,8 @@
 realm 实现 ``on_message()`` 接收；默认实现抛错（没实现 = 不接受消息）。
 
 **实例作用域**（2026-11-08）：``instance_scope="agent"``（默认，每个 Agent 一份、
-状态落各自 inbox）或 ``"tree"``（整棵 Agent 树一份，持有挂载/外部连接的 realm 必须选它）。
-框架强制不变式：``agent`` 级 realm 不许返回挂载点 —— 见 :class:`BaseRealm`。
+状态落各自 inbox）或 ``"tree"``（整棵 Agent 树一份，持有外部连接/全局存储的 realm 选它）。
+每个 Agent 有一棵私有 VFS：tree 实例的挂载下发到每棵树，agent 级挂载只在各自树里。
 
 写作 API（2026-11-07 起）：``@realm_tool`` + ``self.state`` + ``save()`` + ``on_start/on_stop``
 —— 子类不写 ``__init__`` / ``start`` / ``stop`` / ``tools`` 也能用。
@@ -352,6 +352,55 @@ class RealmContext:
         return self.host.turn_info()
 
 
+class TreeRealmContext(RealmContext):
+    """``instance_scope="tree"`` 的 ``RealmContext`` 视图：per-Agent 端口一律禁止。
+
+    树级实例整棵树只有一份，``ctx`` 绑的是**根** Agent；它的工具却会被不同 Agent
+    的回合调用。放行 ``ctx.vfs`` / ``ctx.host`` / ``ctx.inject*`` 只会把子代理的读写、
+    事件和上下文记到根 Agent 上，且 ``ctx`` 没有办法知道当前调用者是谁。
+
+    所以这些端口在 tree 模式下直接抛 ``RealmError``；要按调用者做事，用
+    :func:`liorium.realm_base.caller.current_caller`。剩下的字段
+    （``state`` / ``config`` / ``artifacts`` / ``spawn`` / ``model`` / ``inbox_dir`` …）
+    原样委托给根 Agent 的 ctx —— 它们是**树级服务**端口，不是调用者端口。
+
+    实现用 ``__getattribute__`` 而不是 ``__getattr__``：父类是 dataclass，带默认值的
+    字段（``inbox_dir=None``、``agent_id=""`` …）会成为**类属性**，``__getattr__`` 根本
+    不会被调用，代理会静默返回 ``None``。
+    """
+
+    _FORBIDDEN = frozenset(
+        {
+            "vfs",
+            "host",
+            "context",
+            "turn",
+            "emit",
+            "push",
+            "interrupt",
+            "inject",
+            "inject_items",
+        }
+    )
+
+    def __init__(self, inner: RealmContext) -> None:
+        # 不调父类 __init__：代理不复制任何字段，未禁止的属性全部委托给 inner。
+        self._inner = inner
+
+    def __getattribute__(self, name: str) -> Any:
+        if name.startswith("_"):
+            return object.__getattribute__(self, name)
+        if name in TreeRealmContext._FORBIDDEN:
+            raise RealmError(
+                f"tree 级 realm 的 ctx.{name} 不可用（ctx 绑的是根 Agent，不是当前调用者）；"
+                "按调用者做事请用 current_caller()（liorium.realm_base）"
+            )
+        return getattr(object.__getattribute__(self, "_inner"), name)
+
+    def __repr__(self) -> str:  # pragma: no cover - 调试用
+        return f"<TreeRealmContext {object.__getattribute__(self, '_inner').realm_id!r}>"
+
+
 class JsonStateStore:
     """realm 状态 store：``scope="agent"``，按 realm 一个 JSON 文件。
 
@@ -494,7 +543,7 @@ class Realm(Protocol):
     类属性 ``id`` / ``requires`` / ``state_scope`` / ``instance_scope``；方法见下。
 
     ``instance_scope``（2026-11-08）决定实例作用域：``"agent"`` = 每个 Agent 一份，
-    ``"tree"`` = 整棵 Agent 树一份（有挂载/外部连接/全局存储的必须选它）。
+    ``"tree"`` = 整棵 Agent 树一份（有外部连接/全局存储的选它；挂载两边都行）。
     详见 :class:`BaseRealm` 上的同名类属性说明。
 
     v1.1 追加两个**可选**钩子（实现能力包时才需要）：
@@ -560,11 +609,15 @@ class BaseRealm:
     """``"agent"``（默认）或 ``"tree"``。
 
     - ``"agent"``：每个 Agent（含子代理）各一份实例，状态落在它自己的
-      ``inbox_dir/realm_state/`` 下 ⇒ 天然隔离。**不允许有 VFS 挂载**（挂载点是全树共享的，
-      两条状态抢同一路径必然打架），``RealmManager`` 启动期会直接报错。
-    - ``"tree"``：整棵 Agent 树共享**同一个实例**（同一个状态文件、同一次挂载、同一条外部
-      连接）。持有 VFS 挂载点 / 外部连接 / 全局存储的 realm 必须选它；子代理借用它时只借
-      ``tools()``，不重复挂载、不重复消费 ``context_items`` 节奏、不重复生效中间件与提示词。
+      ``inbox_dir/realm_state/`` 下 ⇒ 天然隔离。**可以**返回挂载点：每个 Agent 有自己的
+      VFS，同一个 prefix 在不同树里就是不同状态，不会打架。
+    - ``"tree"``：整棵 Agent 树共享**同一个实例**（同一个状态文件、同一条外部连接）。
+      它的 ``mounts()`` 会下发到**每棵** Agent 的 VFS（同一份数据、各自的挂载边），
+      必须返回**稳定**的 VFS 对象（内容变化原地重建，别换实例）；子代理借用它时只借
+      ``tools()``，不重复 start、不重复消费 ``context_items`` 节奏、不重复生效中间件与提示词。
+    - tree 实例的 ``ctx`` 绑根 Agent：``ctx.vfs`` / ``ctx.host`` / ``ctx.inject*`` 会被
+      拒绝，要按调用者做事用 ``current_caller()``（见 ``realm_base.caller``）。
+    - 还有子 Agent 借用某个 tree realm 时，它不能 stop / restart / 开关（挂载会指向旧实例）。
     """
 
     # -- 第五拍：周期上下文（声明；节拍器由 RealmManager 驱动，见 docs/design/realm-context.md）--

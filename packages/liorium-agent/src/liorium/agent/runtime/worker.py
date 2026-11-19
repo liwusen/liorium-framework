@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any, Sequence
 from liorium.core.errors import TurnError, TurnInterrupted
 from liorium.core.log import get_logger
 from liorium.core.types import ContextItem, Event, ev_error, ev_input, ev_interrupted
+from liorium.realm_base import Caller, reset_caller, set_caller
 
 from ..realm.base import RealmTaskScope, TurnInfo, TurnOutcome
 from .inbox import Bucket, Entry, Flag, Inbox
@@ -300,6 +301,17 @@ class TurnWorker:
         turn = TurnInfo(index=index, id=turn_id, origin=entry.origin)
         self._turn_id = turn_id
         self._turn_info = turn
+        # tree 级 realm 的工具要知道"现在是谁在调用"：整回合绑一次，工具在子任务里继承。
+        caller_token = set_caller(
+            Caller(
+                agent_id=agent.spec.id,
+                vfs=agent.vfs,
+                inbox_dir=agent.spec.inbox_dir,
+                workspace_root=agent.spec.effective_workspace_root,
+                artifacts=agent.artifacts,
+                turn=lambda: self._turn_info,
+            )
+        )
         started = time.monotonic()
         self._interrupt.clear()
         self._interrupt_reason = ""
@@ -354,6 +366,7 @@ class TurnWorker:
                 await scope.cancel_all(timeout=5.0)
             self._slot.leave()
             self._turn_id = None
+            reset_caller(caller_token)
             await self._sync_message_count()
 
     async def _finish_turn(

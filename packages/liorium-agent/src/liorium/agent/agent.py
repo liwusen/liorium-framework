@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import asyncio
 import time
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, AsyncIterator, Callable, Mapping, Sequence
@@ -134,11 +135,14 @@ class LioriumAgent:
         self.parent = root_agent
         # 血缘树的根：`instance_scope="tree"` 的 realm 归根 Agent 那份实例。
         self._tree_root: LioriumAgent = root_agent._tree_root if root_agent is not None else self
+        # 存活的子 Agent（弱引用）：树级 realm 在有子 Agent 时不许停/重启/开关。
+        self._live_children: "weakref.WeakSet[LioriumAgent]" = weakref.WeakSet()
+        if root_agent is not None:
+            self._tree_root._live_children.add(self)
         self.memory = memory if memory is not None else (root_agent.memory if root_agent else None)
-        # 血缘根：独立顶层 Agent 各自一棵 VFS；Subagent 共享父的实例（§D2）
-        self.vfs = vfs if vfs is not None else (
-            root_agent.vfs if root_agent is not None else VirtualFileSystem(owner_id=spec.id)
-        )
+        # 私有 VFS：每个 Agent（含子代理）一棵，血缘根之间不共享（2026-11-18）。
+        # 树级 realm 的挂载由 RealmManager 逐棵下发；显式传 ``vfs=`` 才共享（嵌入方选择）。
+        self.vfs = vfs if vfs is not None else VirtualFileSystem(owner_id=spec.id)
         self.artifacts = artifacts if artifacts is not None else (
             root_agent.artifacts if root_agent is not None else None
         )
@@ -153,7 +157,7 @@ class LioriumAgent:
         """非 None ⇒ 只保留这些名字的工具（子代理的 ``toolsets`` 靠它真正生效）。
 
         2026-11-08：``AgentSpec.toolsets`` 在此之前只参与指纹/``profile`` 合并，**没有任何
-        代码拿它过滤工具** —— ``newSubagent(toolsets=...)`` 声明了却不生效。工具全部来自
+        代码拿它过滤工具** —— 子代理声明的 ``toolsets`` 曾经完全不生效。工具全部来自
         realm（见 ``_prepare_runtime``），所以过滤只能发生在装配末尾。
         """
 
@@ -174,6 +178,11 @@ class LioriumAgent:
             # realm 主动推送的端口（2026-11-14）：`ctx.emit/push/interrupt/turn`。
             # 用工厂而不是实例：端口要绑定 realm_id，而 realm 在 start() 时才逐一起。
             host_factory=self._make_realm_host,
+            # 树级 realm 的实例生命周期受**借用它的**子 Agent 约束（挂载会指向旧实例）；
+            # ``subagents`` 自己不会被继承，所以仍可在有子代理时开关。
+            borrowed_by_children=lambda realm_id: any(
+                child.realms.is_borrowed(realm_id) for child in self._live_children
+            ),
         )
 
         from .runtime.checkpoint import CheckpointStore
@@ -298,16 +307,13 @@ class LioriumAgent:
         )
 
     async def _mount_artifacts(self) -> None:
-        """把 OutputStore 投影到 VFS 的 ``/artifacts``（``artifact://`` 的真实入口）。
+        """把 OutputStore 投影到本 Agent VFS 的 ``/artifacts``（``artifact://`` 的入口）。
 
-        子代理共享父的 VFS：已存在同名挂载时直接复用，既不会重复挂载，也不会在
-        子代理关闭时把父的挂载卸掉。
+        每棵 VFS 各挂一份投影（同一 ``OutputStore`` 实例，子代理共享父的结果库）：
+        挂载边属于本 Agent，关闭时自己卸，不会碰到别人的树。
         """
         store = self.artifacts
         if store is None:
-            return
-        if await self.vfs.stat("/artifacts") is not None:
-            self._artifacts_mount_owned = False
             return
 
         from liorium.core.types import Image, Text
@@ -369,6 +375,8 @@ class LioriumAgent:
             # close() 要停 realm（等 record.send_lock），而 handler 正持着它 ⇒ 互锁
             raise TurnError("不能在 realm 消息处理（on_message）里 close() agent")
         self._closed = True
+        # 先摘掉"存活子 Agent"标记：树级 realm 的开关/重启只受**还在跑**的子 Agent 约束。
+        self._tree_root._live_children.discard(self)
         # 收当前回合（interrupted(close)）/ 丢 pending / 关流 / 停 worker
         await self._worker.close()
         self._started = False

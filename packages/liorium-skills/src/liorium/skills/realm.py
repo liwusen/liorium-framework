@@ -127,7 +127,7 @@ class SkillsRealm:
     def mounts(self) -> dict[str, VfsMount]:
         self._ensure_catalog()
         if self._vfs is None:
-            self._vfs = self._build_vfs([])
+            self._vfs = VirtualFileSystem(owner_id="skills")
         return {
             MOUNT_PREFIX: VfsMount(
                 prefix=MOUNT_PREFIX,
@@ -195,10 +195,18 @@ class SkillsRealm:
             return
         self._signature = signature
         self._catalog = discover_skills(self._root)
-        self._vfs = self._build_vfs(self._catalog)
+        if self._vfs is None:
+            self._vfs = VirtualFileSystem(owner_id="skills")
+        self._populate_root(self._vfs, self._catalog)
 
-    def _build_vfs(self, catalog: list[Skill]) -> VirtualFileSystem:
-        fs = VirtualFileSystem(owner_id="skills")
+    def _populate_root(self, fs: VirtualFileSystem, catalog: list[Skill]) -> None:
+        """原地重建树。
+
+        tree 级 realm 的挂载会被下发到**每棵** Agent 的 VFS（父子各自一条边）；
+        换 ``VirtualFileSystem`` 对象会让已挂载的树停在旧内容。所以内容变化只清空
+        根的子节点再重建，VFS 身份必须稳定。
+        """
+        fs.root.children.clear()
         for skill in catalog:
             node = VfsNode(
                 name=skill.slug,
@@ -208,7 +216,6 @@ class SkillsRealm:
             )
             fs.root.add_child(node)
             self._populate(node, skill.path, depth=0)
-        return fs
 
     def _populate(self, parent: VfsNode, directory: Path, *, depth: int) -> None:
         if depth >= _MAX_TREE_DEPTH:

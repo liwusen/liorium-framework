@@ -35,6 +35,12 @@ from liorium.core.errors import (
     ToolNameConflictError,
 )
 from liorium.core.types import Text
+from liorium.realm_base import (
+    RealmMessage,
+    TreeRealmContext,
+    current_caller,
+    peek_caller,
+)
 from liorium.vfs.fs import VirtualFileSystem
 from liorium.vfs.node import VfsMount
 
@@ -388,6 +394,34 @@ async def test_mounts_are_applied_and_removed_on_stop(tmp_path: Path) -> None:
     assert await manager.vfs.stat("/skills") is None
 
 
+async def test_same_tree_instance_mounts_into_two_vfs(tmp_path: Path) -> None:
+    """树级实例只有一个，挂载要能下发到两棵 VFS，且撤边按 manager 各管各的。"""
+    shared = VirtualFileSystem(owner_id="skills")
+    await shared.write("/my-skill/SKILL.md", Text("能力说明"))
+    realm = FakeRealm(
+        "skills", mounts={"/skills": VfsMount(prefix="/skills", vfs=shared, readonly=True)}
+    )
+    parent = build_manager(tmp_path / "parent", {"skills": realm})
+    child = build_manager(tmp_path / "child", {"skills": realm})
+
+    parent._mounts_for("skills", realm)  # noqa: SLF001 - 直接验记账原语
+    child._mounts_for("skills", realm)  # noqa: SLF001
+    try:
+        assert "/skills" in parent.vfs.mounts and "/skills" in child.vfs.mounts
+        rows = {row.id: row for row in child.status()}
+        assert rows["skills"].mounts == ("/skills",)
+        assert await child.vfs.read_text("/skills/my-skill/SKILL.md") == "能力说明"
+
+        # 子树的边撤掉不影响父树（旧实现把记账写在实例上，这里会连带拆掉父的）
+        child._unmount_instance("skills")  # noqa: SLF001
+        assert "/skills" not in child.vfs.mounts
+        assert "/skills" in parent.vfs.mounts
+        assert await parent.vfs.read_text("/skills/my-skill/SKILL.md") == "能力说明"
+    finally:
+        parent._unmount_instance("skills")  # noqa: SLF001
+        child._unmount_instance("skills")  # noqa: SLF001
+
+
 async def test_spawned_background_task_is_cancelled_on_stop(tmp_path: Path) -> None:
     """``ctx.spawn`` 托管的后台任务必须在 ``stop`` 时被取消（§C4）。"""
     realm = FakeRealm("worker", background=True)
@@ -673,3 +707,69 @@ async def test_reset_conversation_state_restarts_only_conversation_realms(tmp_pa
     assert conv.started == 2 and conv.stopped == 1
     assert agent_scope.started == 1 and agent_scope.stopped == 0
     await manager.stop_all()
+
+
+class CallerEchoRealm(FakeRealm):
+    """把 ``current_caller()`` 读出来当返回值。"""
+
+    async def on_message(self, message: RealmMessage) -> str:
+        return current_caller().agent_id
+
+
+async def test_send_binds_caller_and_restores_it(tmp_path: Path) -> None:
+    """树级 realm 的 ``on_message`` 也要能知道发消息的是哪个 Agent。"""
+    realm = CallerEchoRealm("echo")
+    manager = build_manager(tmp_path, {"echo": realm})
+    await manager.start_all()
+    try:
+        reply = await manager.send("echo", RealmMessage(realm_id="echo", name="echo.ping"))
+        assert reply == "main"
+        assert peek_caller() is None
+    finally:
+        await manager.stop_all()
+
+
+async def test_tree_realm_context_forbids_per_agent_ports(tmp_path: Path) -> None:
+    """tree 级实例的 ctx 拒绝 vfs / host / inject*：那是根 Agent 的，不是调用者的。"""
+    seen: dict[str, str] = {}
+
+    class ProbeRealm(FakeRealm):
+        async def start(self, ctx: RealmContext) -> None:
+            for name in ("vfs", "host", "context", "turn"):
+                with pytest.raises(RealmError) as caught:
+                    getattr(ctx, name)
+                seen[name] = str(caught.value)
+            for name, args in {
+                "emit": ("x",),
+                "push": ("x",),
+                "interrupt": (),
+                "inject": ("x",),
+                "inject_items": ([],),
+            }.items():
+                with pytest.raises(RealmError) as caught:
+                    getattr(ctx, name)(*args)
+                seen[name] = str(caught.value)
+            # 树级服务端口照旧可用（memory 的索引器 / 抽取靠它们）
+            assert ctx.spawn is not None and ctx.state is not None
+            assert ctx.inbox_dir is not None and ctx.model is None
+            await super().start(ctx)
+
+    realm = ProbeRealm("probe", scope="tree")
+    manager = build_manager(tmp_path, {"probe": realm})
+    await manager.start_all()
+    try:
+        assert set(seen) == {
+            "vfs",
+            "host",
+            "context",
+            "turn",
+            "emit",
+            "push",
+            "interrupt",
+            "inject",
+            "inject_items",
+        }
+        assert all("current_caller" in message for message in seen.values())
+        assert isinstance(manager.record("probe").context, TreeRealmContext)
+    finally:
+        await manager.stop_all()

@@ -27,7 +27,14 @@ from liorium.core.errors import (
 )
 from liorium.core.log import get_logger
 from liorium.core.types import ContextItem, Event
-from liorium.realm_base import RealmMessage, overrides_hook
+from liorium.realm_base import (
+    Caller,
+    RealmMessage,
+    TreeRealmContext,
+    overrides_hook,
+    reset_caller,
+    set_caller,
+)
 from liorium.vfs.fs import VirtualFileSystem
 from liorium.vfs.node import VfsMount
 
@@ -69,11 +76,13 @@ class RealmManager:
     ``instance_scope`` 决定"一棵 Agent 树里有几份实例"。
 
     - ``"agent"``：本 manager 用工厂新建一份，状态落在自己的 ``state_dir`` 下；
-    - ``"tree"``：**借用**树根 manager 已有的那条 ``RealmRecord``（同一实例、同一状态、
-      同一挂载），只贡献 ``tools()``；挂载/提示词/中间件/周期上下文都归所有者。
+      它的挂载只装进本 Agent 的私有 VFS；
+    - ``"tree"``：**借用**树根 manager 已有的那条 ``RealmRecord``（同一实例、同一状态），
+      只贡献 ``tools()``；挂载由各 manager **逐棵下发**（同一份数据、各自的挂载边），
+      提示词/中间件/周期上下文仍归所有者。
 
-    由此得到一个结构性保证：同一棵 Agent 树里，每个 tree realm 恰好一个实例、一个状态
-    文件、一次挂载 —— 「两套状态抢同一路径」不再可能发生。
+    由此得到：同一棵 Agent 树里，每个 tree realm 恰好一个实例、一个状态文件；挂载边
+    每棵树一条，谁挂谁卸。
     """
 
     def __init__(
@@ -91,6 +100,7 @@ class RealmManager:
         workspace_root: Path | None = None,
         artifacts: Any = None,
         host_factory: Callable[[str], Any] | None = None,
+        borrowed_by_children: Callable[[str], bool] | None = None,
     ) -> None:
         self.agent_id = agent_id
         self.vfs = vfs
@@ -109,11 +119,23 @@ class RealmManager:
         self._order: list[str] = []
         self._borrowed: set[str] = set()
         """本 manager 借用（而不是自己启动）的 realm id。"""
+        self._mount_prefixes: dict[str, tuple[str, ...]] = {}
+        """``realm_id -> 本 manager 实际挂上的前缀``。
+
+        记账**必须按 manager**：树级实例只有一个，但它的挂载要下发到每棵 Agent 的
+        VFS。写在实例上会被后挂的那棵树覆盖，卸载时还会拆掉别人的边。
+        """
         self._on_turn_event = on_turn_event
         self._host_factory = host_factory
         """``realm_id -> RealmHost``：realm 主动推送的端口（``ctx.emit/push/interrupt/turn``）。
 
         独立使用 ``RealmManager``（测试）时为 ``None``，``ctx.host`` 就是 ``None``。
+        """
+        self._borrowed_by_children = borrowed_by_children
+        """``realm_id -> bool``：还有存活子 Agent 借用它吗（树级 realm 停/重启/开关前检查）。
+
+        只看"有没有子 Agent"太粗：``subagents`` 自己也是 tree 级，但它从不被继承，
+        有子代理时照样要能开关。判据是**子树里真的挂了这个实例**。
         """
         self._aux_model_factory: Callable[[], Any] | None = None
         """零参 aux 模型工厂（``ctx.model`` 用）；由 :meth:`configure` 注入。"""
@@ -145,6 +167,15 @@ class RealmManager:
         factory = self._aux_model_factory
         return factory() if factory is not None else None
 
+    def _caller(self) -> Caller:
+        """本 manager 所属 Agent 的调用者视图（tree 级 realm 的 ``on_message`` 用）。"""
+        return Caller(
+            agent_id=self.agent_id,
+            vfs=self.vfs,
+            inbox_dir=self.state_dir.parent,
+            workspace_root=self._workspace_root,
+            artifacts=self._artifacts,
+        )
 
     # ------------------------------------------------------------------
     # 装配
@@ -154,7 +185,8 @@ class RealmManager:
         """按 ``AgentSpec.realms`` 建实例并算启动顺序（不调 ``start``）。
 
         ``instance_scope="tree"`` 且树根已装配同名 realm ⇒ **借用**那条记录（不调工厂、
-        不重新 start）：同一实例、同一状态文件、同一次挂载；子 Agent 只是多一套工具引用。
+        不重新 start）：同一实例、同一状态文件；挂载由 ``_mount_borrowed`` 在本 Agent
+        的 VFS 上单独安装。子 Agent 只是多一套工具引用。
         """
         spec_list = list(specs)
         ids = {s.id for s in spec_list}
@@ -257,6 +289,29 @@ class RealmManager:
             if rid in self._borrowed:  # 树级实例归根 Agent 管
                 continue
             await self.start(rid)
+        await self._mount_borrowed()
+
+    async def _mount_borrowed(self) -> None:
+        """把借用来的树级实例的挂载装进**本 Agent** 的 VFS（实例本身不 start）。
+
+        每棵 VFS 各挂一条边：父、子看到同一份数据，但卸载只拆自己的。安装失败
+        （前缀冲突 / ``mounts()`` 抛错）直接让本 Agent 启动失败 —— 少了挂载还继续跑，
+        模型会在 ``read`` 里看到"资源不存在"的假故障。
+        """
+        for rid in self._order:
+            if rid not in self._borrowed or rid in self._mount_prefixes:
+                continue
+            if self._parent is not None and self._parent.vfs is self.vfs:
+                # 嵌入方显式把同一棵 VFS 传给父子（``vfs=...``）：挂载边也已共享，
+                # 根 manager 已经挂过；这里再挂只会冲突，也不能记账（卸载会拆掉根那条）。
+                continue
+            instance = self._records[rid].instance
+            try:
+                self._mounts_for(rid, instance)
+            except Exception as exc:  # noqa: BLE001 - 借用的实例不能标 failed（会污染根）
+                raise RealmError(
+                    f"借用 realm {rid!r} 的挂载在本 Agent 的 VFS 上安装失败: {exc}"
+                ) from exc
 
     async def start(self, realm_id: str) -> None:
         record = self._record(realm_id)
@@ -294,9 +349,12 @@ class RealmManager:
                 ),
             )
             ctx.state.load()
-            record.context = ctx
+            # tree 级实例整棵树只有一份：它的 ctx 绑根 Agent，per-Agent 端口必须拒绝。
+            scope = str(getattr(instance, "instance_scope", "agent") or "agent")
+            view: RealmContext = TreeRealmContext(ctx) if scope == "tree" else ctx
+            record.context = view
             record.context_due = None  # 新实例：相位从 state 重新读回
-            await instance.start(ctx)
+            await instance.start(view)
             self._assert_mount_scope(realm_id, instance)
             self._mounts_for(realm_id, instance)
             record.tools = list(instance.tools() or [])
@@ -314,7 +372,7 @@ class RealmManager:
             self.log.error("realm 启动失败（降级但可用）: %s: %s", realm_id, exc, exc_info=exc)
             await self._safe_stop_context(record)
             # 回滚它留下的挂载（并清空记账，避免显示/回滚指向已卸的挂载）
-            self._unmount_instance(instance)
+            self._unmount_instance(realm_id)
 
     async def stop(self, realm_id: str) -> None:
         record = self._record(realm_id)
@@ -323,6 +381,7 @@ class RealmManager:
                 f"realm {realm_id!r} 是树级共享实例（instance_scope=\"tree\"）："
                 "只能由根 Agent 停止"
             )
+        self._assert_tree_mutable(realm_id, record.instance)
         # 与宿主消息互斥：先等手上那条消息处理完，再拆 ctx / 撤挂载
         async with record.send_lock:
             await self._stop_locked(record)
@@ -338,15 +397,23 @@ class RealmManager:
             self.log.error("realm 停止失败: %s: %s", realm_id, exc, exc_info=exc)
         finally:
             await self._safe_stop_context(record)
-            self._unmount_instance(record.instance)
+            self._unmount_instance(realm_id)
             record.state = "stopped"
             record.tools = []
 
     async def stop_all(self) -> None:
+        # 关闭是本 Agent 的最终动作：即使还有子 Agent（宿主绕过 SubagentRealm 手工建的），
+        # 也必须收干净 —— 所以这里绕过 ``_assert_tree_mutable``，直接停。
         for rid in reversed(self._order):
             if rid in self._borrowed:  # 借用来的实例不归本 Agent 停
                 continue
-            await self.stop(rid)
+            record = self._records[rid]
+            async with record.send_lock:
+                await self._stop_locked(record)
+        # 借用来的实例不停（归根 Agent），但**本 manager 挂的边归自己撤**：
+        # 每棵 Agent 的 VFS 各自挂同一实例，子 Agent 关闭只拆自己那几条。
+        for rid in self._borrowed:
+            self._unmount_instance(rid)
 
     async def restart(self, realm_id: str, *, spec: Any = None) -> None:
         """热重载单个 realm：先停旧 → 起新 → 失败时保持 ``failed``。"""
@@ -354,6 +421,7 @@ class RealmManager:
             raise RealmError(
                 f"realm {realm_id!r} 是树级共享实例（instance_scope=\"tree\"）：只能由根 Agent 重载"
             )
+        self._assert_tree_mutable(realm_id, self._record(realm_id).instance)
         await self.stop(realm_id)
         if spec is not None:
             record = self._record(realm_id)
@@ -376,6 +444,7 @@ class RealmManager:
                 "请在根 Agent 上开关"
             )
         record = self._record(realm_id)
+        self._assert_tree_mutable(realm_id, record.instance)
         if (record.state == "running") == enabled:
             return False
         if enabled:
@@ -431,6 +500,8 @@ class RealmManager:
             # 等锁期间可能被停用/重启，进 handler 前再确认一次
             self._assert_running(record)
             token = CURRENT_REALM_MESSAGE.set(message)
+            # 树级 realm 的 on_message 也要知道是谁发来的（工具里读 current_caller）。
+            caller_token = set_caller(self._caller())
             try:
                 result = handler(message)
                 if inspect.isawaitable(result):
@@ -455,6 +526,7 @@ class RealmManager:
                 )
                 raise
             finally:
+                reset_caller(caller_token)
                 CURRENT_REALM_MESSAGE.reset(token)
 
     @staticmethod
@@ -513,7 +585,7 @@ class RealmManager:
                 record.state = "failed"
                 record.error = f"{type(exc).__name__}: {exc}"
                 record.tools = []
-                self._unmount_instance(instance)
+                self._unmount_instance(rid)
                 self._clear_dirty(instance)
                 self.log.error("realm 刷新失败（降级但可用）: %s: %s", rid, exc, exc_info=exc)
         return changed
@@ -766,24 +838,33 @@ class RealmManager:
                 out.append(record.instance)
         return out
 
-    def _assert_mount_scope(self, realm_id: str, instance: Any) -> None:
-        """不变式：只有树级实例可以占 VFS 挂载点。
+    def _assert_tree_mutable(self, realm_id: str, instance: Any) -> None:
+        """树级实例在还有子 Agent 时不许停 / 重启 / 开关。
 
-        挂载点是**全树共享**的（子代理看见父的文件），同一个 scheme 不可能同时指向两套
-        状态。所以 ``instance_scope="agent"`` 的 realm 一旦返回挂载点，就是设计错误 ——
-        启动期直接报错，而不是等到父子抢占时才炸。
+        子树的挂载边指向**这个实例**的 VFS（``_mount_borrowed``）；换实例或把 VFS
+        置空，子代理就会继续读旧树，而工具已经换成新的 —— 「工具是新的、数据是旧的」。
+        子 Agent 关闭时会拆掉自己的边，之后再动就不受影响。
+        """
+        if str(getattr(instance, "instance_scope", "agent") or "agent") != "tree":
+            return
+        if self._borrowed_by_children is None or not self._borrowed_by_children(realm_id):
+            return
+        raise RealmError(
+            f"realm {realm_id!r} 是树级共享实例：还有子 Agent 存活，不能停止 / 重启 / 开关"
+            "（先 close 子 Agent，否则它们的挂载会指向旧实例）"
+        )
+
+    def _assert_mount_scope(self, realm_id: str, instance: Any) -> None:
+        """只校验 ``instance_scope`` 取值；挂载点不再要求 tree。
+
+        2026-11-18 起每个 Agent 有自己的 VFS：agent 级 realm 的挂载只落在**它自己**的树里，
+        同一个 prefix 在不同树里就是不同状态，不会互相覆盖。tree 级仍由
+        ``_mount_borrowed`` 逐棵下发。
         """
         scope = str(getattr(instance, "instance_scope", "agent") or "agent")
         if scope not in ("agent", "tree"):
             raise RealmError(
                 f"realm {realm_id!r} 的 instance_scope 非法: {scope!r}（允许 agent / tree）"
-            )
-        mounts = instance.mounts() or {}
-        if mounts and scope != "tree":
-            raise RealmError(
-                f"realm {realm_id!r} 声明 instance_scope=\"agent\" 却返回了挂载点"
-                f"（{', '.join(sorted(str(k) for k in mounts))}）：挂载点是全树共享的，"
-                "同一路径不可能有两份状态 ⇒ 持有挂载点的 realm 必须声明 instance_scope=\"tree\""
             )
 
     def _mounts_for(self, realm_id: str, instance: Any) -> None:
@@ -802,19 +883,25 @@ class RealmManager:
             for prefix in applied:
                 self.vfs.unmount(prefix)
             raise
-        instance._liorium_mounts = applied
+        if applied:
+            self._mount_prefixes[realm_id] = tuple(applied)
+        else:
+            self._mount_prefixes.pop(realm_id, None)
 
-    def _unmount_instance(self, instance: Any) -> None:
-        for prefix in list(getattr(instance, "_liorium_mounts", ())):
+    def _unmount_instance(self, realm_id: str) -> None:
+        """撤掉**本 manager** 为 ``realm_id`` 挂上的边。
+
+        同一树级实例可能同时挂在父、子两棵 VFS 上；撤边只影响自己这棵。
+        """
+        for prefix in self._mount_prefixes.pop(realm_id, ()):
             try:
                 self.vfs.unmount(prefix)
             except Exception as exc:  # noqa: BLE001 - 撤挂载失败也要继续撤其余的
                 self.log.error("撤挂载失败: %s: %s", prefix, exc)
-        instance._liorium_mounts = []
 
     def _remount(self, realm_id: str, instance: Any) -> None:
         """先撤旧挂载再按当前 ``mounts()`` 重挂（dirty 刷新用）。"""
-        self._unmount_instance(instance)
+        self._unmount_instance(realm_id)
         self._mounts_for(realm_id, instance)
 
     @staticmethod
@@ -884,7 +971,7 @@ class RealmManager:
         out = []
         for rid in self._order:
             record = self._records[rid]
-            mounts = tuple(getattr(record.instance, "_liorium_mounts", ()))
+            mounts = tuple(self._mount_prefixes.get(rid, ()))
             out.append(
                 RealmStatus(
                     id=rid,

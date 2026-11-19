@@ -90,7 +90,7 @@ class TodoRealm(BaseRealm):
 - 关键字参数原样转给 `langchain_core.tools.tool`：
 
   ```python
-  @realm_tool(name="todo_list", description="列出全部待办", return_direct=True)
+  @realm_tool(name="list_items", description="列出全部条目", return_direct=True)
   def list_all(self) -> str: ...
   ```
 

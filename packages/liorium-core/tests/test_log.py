@@ -9,15 +9,25 @@ import pytest
 from liorium.core.log import configure, get_logger
 
 
-@pytest.fixture(autouse=True)
-def pristine_logger():
-    """每个用例结束后把 ``liorium`` logger 恢复成出厂状态（不残留 handler）。"""
+def _reset_liorium_logger() -> None:
     logger = logging.getLogger("liorium")
-    yield
     for handler in list(logger.handlers):
         logger.removeHandler(handler)
     logger.setLevel(logging.NOTSET)
     logger.propagate = True
+
+
+@pytest.fixture(autouse=True)
+def pristine_logger():
+    """每个用例**前后**都把 ``liorium`` logger 恢复成出厂状态（不残留 handler）。
+
+    只清 teardown 不够：别的测试模块可能挂了非 ``configure`` 的 handler（例如 pytest
+    的 ``LogCaptureHandler``），``configure`` 会"尊重宿主"而不添加自己的 stderr handler，
+    于是本文件的断言读到空输出。
+    """
+    _reset_liorium_logger()
+    yield
+    _reset_liorium_logger()
 
 
 class _Collector(logging.Handler):

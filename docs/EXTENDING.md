@@ -27,9 +27,11 @@ graph TD
 | 何时投递 / 能不能被抢 / 满了丢不丢 | `push(bucket=..., flags=...)` | 库只保证**同一个 Agent** 内串行（单执行位）；跨 Agent 并发由调用方 semaphore 包住 |
 | 模型实例的构造与缓存 | `model_factory` | `(label) -> BaseChatModel`；实例不进 spec |
 | 新工具 | `Realm.tools()` 返回 `@tool` | 名字全局唯一；输出会被 `OutputStore` 包装 |
-| 主动通知宿主 / 叫停回合 | `ctx.emit` / `ctx.push` / `ctx.interrupt` | `emit` 不开回合；`push` 默认 `environment` 不开回合，显式 `major` 才开；没有宿主时后两者抛 `RealmError` |
+| 主动通知宿主 / 叫停回合 | `ctx.emit` / `ctx.push` / `ctx.interrupt` | `emit` 不开回合；`push` 默认 `environment` 不开回合，显式 `major` 才开；没有宿主时后两者抛 `RealmError`；**tree 级实例禁用**（绑根 Agent） |
+| tree 工具感知调用者 | `current_caller()`（`liorium.realm_base`） | 每个回合 / 宿主消息绑定；给 `agent_id` / `vfs` / `inbox_dir` / `artifacts` / `turn` |
 | 回合/模型/工具的观测 | `BaseRealm` 的六个 `on_*` 钩子 | **只读**：进入声明序、退出反序，无 `nxt()`、无返回值、抛异常只记日志；不许改写请求 |
 | 外部事件/命令直接给 realm | `agent.send_to_realm(...)` + `on_message()` | 立即执行、等结果；不进模型、不排队；handler 里别调维护操作（会互锁） |
+| 外部通道（微信 / Web / 小游戏渲染…） | `Frontend`（`liorium.frontend`）+ `pool.json` | **不在 Agent 内部**：1 个实例 = 1 条会话；不拥有 Agent；见 §8 |
 
 ---
 
@@ -216,7 +218,7 @@ asyncio.run(main())
 | `id` | 是 | 必须等于 `RealmSpec.id`（不一致 `RealmError`） |
 | `requires` | 否 | 依赖的 realm id；`RealmManager` 拓扑排序，成环/缺依赖 `RealmDependencyError` |
 | `state_scope` | 否 | `"agent"`（默认，跨对话）或 `"conversation"`（按 thread 分桶，`reset_dialog()` 清空）；其它值 `RealmError` |
-| `instance_scope` | 否 | `"agent"`（默认：每个 Agent 一份、状态在各自 inbox、**不许**返回挂载点）或 `"tree"`（整棵树一份实例，子 Agent 只借工具）；见 [design/realm-scope.md](design/realm-scope.md) |
+| `instance_scope` | 否 | `"agent"`（默认：每个 Agent 一份、状态在各自 inbox；挂载只进自己的 VFS）或 `"tree"`（整棵树一份实例、一个状态文件；挂载下发到每棵树，子 Agent 只借工具）；见 [design/realm-scope.md](design/realm-scope.md) |
 | `tools()` | 否 | 返回 LangChain 工具；默认实现收集 `@realm_tool` 方法（§1.3）；同名工具与别的 realm/基座冲突 ⇒ **整个装配报 `ToolNameConflictError`** |
 | `mounts()` | 否 | 返回 `dict[prefix, VfsMount]`；非 `VfsMount` 抛 `RealmError`；挂载冲突会回滚已挂的部分 |
 | `prompt_fragment()` | 否 | 进 system prompt 的「realm 片段」段（按启动顺序，`<!-- realm:<id> -->` 包裹） |
@@ -234,7 +236,7 @@ asyncio.run(main())
 
 | 成员 | 用途 |
 |---|---|
-| `ctx.vfs` | 本 Agent 的 `VirtualFileSystem`（读别的挂载点、做投影） |
+| `ctx.vfs` | 本 Agent 的 `VirtualFileSystem`（读别的挂载点、做投影）；**tree 级禁用**（ctx 绑根 Agent），改用 `current_caller().vfs` |
 | `ctx.state` | `JsonStateStore`：`async get/set/delete/all/update_many`，同步 `load()/flush()`；值必须可 JSON 化 |
 | `ctx.config` | `RealmSpec.config` 的副本（已校验可指纹化）；`ctx.params` 是只读别名 |
 | `ctx.inbox_dir` | Agent 根目录（能力包用它定位 `<inbox>/memory`、`<inbox>/skill.d`） |
@@ -250,6 +252,23 @@ asyncio.run(main())
 | `ctx.turn` | 当前回合 `TurnInfo`；没有回合为 `None` |
 | `ctx.model` | 宿主的 aux 模型（compact 工厂：不思考、无工具），**每次访问新建**、归工厂关；独立使用时为 `None`（2026-11-14） |
 | `ctx.agent_id` / `ctx.realm_id` / `ctx.log` | 标识与 logger |
+
+**tree 级实例的 ctx**（`instance_scope="tree"`）：`vfs` / `host`（emit / push / interrupt /
+turn）/ `inject*` 一律抛 `RealmError` —— 它们绑的是根 Agent，工具服务整棵树。按调用者
+做事用 `current_caller()`：
+
+```python
+from liorium.realm_base import current_caller
+
+@realm_tool
+def where(self) -> str:
+    caller = current_caller()      # 正在执行这个工具的 Agent（父 / 某个子代理）
+    return f"{caller.agent_id} → {caller.vfs.owner_id}"
+```
+
+`TurnWorker` 每回合、`RealmManager.send()` 每条消息绑定调用者；不在回合里直接调 tree 工具
+⇒ `RealmError`（不回落根 Agent）。树级资产（`ctx.state` / `ctx.spawn` / `ctx.model` /
+`ctx.inbox_dir`）仍是**树级**语义。
 
 ### 1.3 写作 API：把脚手架删掉（2026-11-07）
 
@@ -477,8 +496,9 @@ class TodoRealm(BaseRealm):
    `RealmError`；
 5. **不进事件流**：不新增事件类型、不自动发帧；想广播就让 handler 自己 `ctx.emit(...)`
    （那会落成 `realm` 帧，和第六拍同一条管道）；
-6. **树级 realm 落在树根**：子 Agent 上发送也由根的那份实例处理，所以它的
-   `ctx.emit` / `ctx.push` 都作用在根 Agent 上；
+6. **树级 realm 落在树根**：子 Agent 上发送也由根的那份实例处理；它的 `ctx.vfs` /
+   `ctx.emit` / `ctx.push` 因此是**禁用**的（绑定在根 Agent 上）—— 要按调用者做事，
+   用 `current_caller()`（那里会绑定发消息的那个 Agent）；
 7. **不许互锁**：handler 里调 `refresh_realms` / `set_realm_enabled` / `reset_dialog` /
    `close` 会抛 `TurnError`（那些操作要维护队列，而消息正持着 realm 锁）；也不要向同一个
    realm 递归 `send_to_realm`。
@@ -741,9 +761,10 @@ class WordCountRealm(BaseRealm):
 - `AgentSpec.toolsets["default"]` 只筛**六个核心工具**（由 `core` realm 读取，
   `build_core_tools(names=...)`），不会隐藏 realm 工具；未知核心工具名在装配时 `ValueError`；
 - **`instance_scope` 要先想清楚**：默认 `"agent"` = 每个 Agent（含子代理）一份，状态落在
-  各自 `inbox/realm_state/` 下；一旦你的 `mounts()` 非空，就必须声明 `"tree"`
-  （整棵树共享一份实例、一次挂载、一个状态文件），否则启动期 `RealmError` ——
-  见 [design/realm-scope.md](design/realm-scope.md)；
+  各自 `inbox/realm_state/` 下，挂载只进自己的 VFS；持有全树唯一资源（全局库 / 外部连接）
+  才用 `"tree"`（一份实例、一个状态文件，挂载下发到每棵树；`mounts()` 必须返回稳定 VFS，
+  `ctx.vfs` / `ctx.host` / `ctx.inject*` 被禁用）—— 见
+  [design/realm-scope.md](design/realm-scope.md)；
 - 工具返回 `str` / `dict` / `list` 都可以：Agent 的包装层把长结果（超过
   `limits.max_tool_output_chars` 且含换行）存进 `OutputStore`，模型只看到摘要 +
   artifact 引用；工具抛异常会变成 `工具执行出错\n[完整输出: artifact://<id>]`；
@@ -786,3 +807,78 @@ class WordCountRealm(BaseRealm):
   这是排查"能力装上了但没生效"的第一站；
 - 日志走 `liorium.*` 命名空间：`liorium.core.log.configure(level="DEBUG")` 或环境变量
   `LIORIUM_LOG_LEVEL`。
+
+
+## 8. 写一个 Frontend（外部通道）
+
+Frontend 是**挂在一条会话上的附件**：把外部通道的收发翻译成 `Inbound` / `Outbound`。
+它不拥有 Agent、不改 spec，因此可以和别的前端组合（例如“聊天天前端 + 只渲染
+`create_game` realm 帧的 HTML 小游戏前端”）。完整契约见
+[`design/frontend.md`](design/frontend.md)。
+
+```python
+# my_frontend.py
+from pydantic import BaseModel
+from liorium.frontend import FrontendBase, Inbound
+
+
+class Config(BaseModel):
+    account: str
+
+
+class MyFrontend(FrontendBase):
+    id = "mine"
+    Config = Config
+
+    async def on_start(self, handle):
+        self.spawn(self._pump(handle))         # 异常自动写进 state/error
+        self._inbound = handle                 # 外部通道的收消息回调里 await self._inbound.deliver(...)
+
+    async def _pump(self, handle):
+        async for msg in handle.outbound(kinds=("reply", "error", "notice"), max_chars=2000):
+            await self._send(msg.text)         # 你自己的传输
+
+    async def on_stop(self):
+        return None
+```
+
+三种组合方式，都只是订阅过滤器：
+
+```python
+async for msg in handle.outbound(realms=("create_game",)):   # 只要某个 realm 的帧
+async for msg in handle.outbound(kinds=("reply",)):          # 只要人话
+async for event in handle.events():                          # 原始 14 类帧，自己处理
+```
+
+profile 里声明：
+
+```jsonc
+"frontends": [
+  { "id": "mine", "source": "./my_frontend.py:MyFrontend", "config": { "account": "a" } }
+]
+```
+
+工厂模式（共享客户端时用）：
+
+```python
+def make(spec):                      # spec = FrontendSpec(id, conversation, config)
+    return MyFrontend(spec)
+make.id = "mine"
+make.Config = Config                 # 加载期校验，工厂只在启动期调用
+```
+
+约束：
+
+- 共享资源（HTTP 客户端、长轮询）放在**前端包自己的模块级缓存**里，按引用计数启停；
+  框架不提供缓存原语；
+- 工厂每个会话必须返回**新实例**（池会检查实例重复）；
+- 入站去重（游标 / message_id）是前端的责任；`deliver()` 只提供 Inbox 的“同 id 原位替换”；
+- `handle.deliver()` 对图片写 VFS 的 `/uploads/...`，文本里留 `[附件] <uri>` 指针；
+  模型用 `read` 工具读它时由 `mm_bridge` 还原成多模态块。**非图片**（文件 / 音频 / 视频）
+  不进 VFS，直接写磁盘 `<inbox_dir>/uploads/...`，文本里给绝对路径；
+- 用 `agent.send_to_realm(...)` 的等价物（`handle.send_to_realm`）做“结构化输入直达 realm”，
+  不要让所有输入都变成回合。
+
+装配与启停由 `liorium.pool` 负责（`pool.json` → `AgentPool`），命令行外壳是
+`liorium-gateway`。单测可以用假的 `ConversationHandle`（只需要 `events` / `outbound` /
+`deliver` 三个方法），不需要起真 Agent。

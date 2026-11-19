@@ -9,7 +9,7 @@
 ```powershell
 git clone https://github.com/liwusen/liorium-framework.git
 cd liorium-framework
-# 建 .venv 并安装 13 个模块（可编辑模式）+ 全部 extra
+# 建 .venv 并安装 17 个模块（可编辑模式）+ 全部 extra
 uv sync --all-packages --all-extras
 
 # 本机 PyPI 慢时用离线模式（依赖已缓存过才行）
@@ -19,7 +19,7 @@ uv sync --all-packages --all-extras --offline
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
-Python 3.11+。开发期 13 个模块各自是可编辑安装的**命名空间包**：每个模块只有
+Python 3.11+。开发期 17 个模块各自是可编辑安装的**命名空间包**：每个模块只有
 `packages/<包>/src/liorium/<sub>/__init__.py`，那些 `src/liorium/` 下没有 `__init__.py`
 （`tests/test_architecture.py` 会检查）；发布版则合并成**一个** `liorium` 发行版
 （`pip install "liorium[all]"`），导入前缀与下表完全一致。
@@ -42,7 +42,7 @@ liorium-cli --help
 | `liorium-memory` | `liorium.memory` | `memories://` 投影 + 混合检索 + 实体图谱（extra `[memory]`） |
 | `liorium-skills` | `liorium.skills` | `skills://` 只读挂载 + `list_skills`（extra `[skills]`） |
 | `liorium-mcp` | `liorium.mcp` | 运行时发现 MCP 工具（extra `[mcp]`） |
-| `liorium-todo-realm` | `liorium.todo_realm` | 状态化待办 `todo` / `todo_list` + 每 50 回合提醒（extra `[todo]`） |
+| `liorium-todo-realm` | `liorium.todo_realm` | 可写待办文档 `todo://todo.md` + 每 50 回合提醒（extra `[todo]`） |
 | `liorium-provider-manager` | `liorium.provider` | Provider schema / 四种 API 格式 / 思考 / 模型构建 / `ChatModelPool` |
 | `liorium-profile` | `liorium.profile` | Agent Profile：`profile.json` → `AgentSpec` + realm 工厂表 + 模型池 |
 | `liorium-cli` | `liorium.cli` | 官方命令行 Agent（`liorium-cli` / `python -m liorium.cli`） |
@@ -812,11 +812,11 @@ asyncio.run(main())
 | `liorium-memory` | `/memories`（`memories://`，可写）+ `memory_search` / `memory_list` / `memory_delete` / `memory_tag` / `memory_score` / `memory_graph` / `memory_attach` | `<inbox>/memory/memory.sqlite`（与旧库同 schema）+ `content/<path>` | `config["dir"]`、`config["db_path"]`、`config["content_dir"]`、`config["list_limit"]`（默认 200）；`config["embed"]` 打开语义检索 |
 | `liorium-skills` | `/skills`（`skills://`，只读）+ `list_skills` | `<inbox>/skill.d/<slug>/SKILL.md` | `config["skills_dir"]`、`config["max_prompt_skills"]`（默认 20） |
 | `liorium-mcp` | 无挂载，工具名 `<server>_<tool>` | 运行中的 MCP server | `config["servers"]`、`config["strict"]`（默认 `False`）、`config["prefix_tools"]`（默认 `True`） |
-| `subagents` | `/subagents`（`subagents://`，可写）+ 7 个子代理工具 | 子 Agent 的 inbox + `realm_state/subagents.json`（名册） | `config["default_toolsets"]`、`config["max_depth"]`、`config["max_children"]`（默认 0 = 不限） |
+| `subagents` | `/subagents`（`subagents://`：写 `TASK.md` / `input.md` / `toolsets.md`）+ 4 个子代理工具（wait ×2 / stop / remove） | 子 Agent 的 inbox + `realm_state/subagents.json`（名册） | `config["default_toolsets"]`、`config["max_depth"]`、`config["max_children"]`（默认 0 = 不限） |
 
 子代理有状态：名册与 `TASK.md` / `output.md` / `finalResult.md` 落盘，重启后 `/subagent`、
-`subagents://` 仍在；上次跑到一半的标 `interrupted`，再次 `invokeSubagent` 接着它自己的
-对话继续（见 [`design/subagent-state.md`](design/subagent-state.md)）。
+`subagents://` 仍在；上次跑到一半的标 `interrupted`，再次写 `subagents://<name>/input.md`
+接着它自己的对话继续（见 [`design/subagent-state.md`](design/subagent-state.md)）。
 
 `realm_factories` 必须覆盖 spec 里出现的每个 realm id，否则 `start()` 抛
 `RealmNotFoundError`（`subagents` 例外：Agent 会自动注册工厂）。

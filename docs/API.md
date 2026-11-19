@@ -6,7 +6,7 @@
 
 约定：
 
-- 13 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 13 个目录
+- 17 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 17 个目录
   各自是可编辑安装的命名空间包；发布版把它们打进同一个 wheel，`liorium/__init__.py` 提供
   `__version__`。两种情况下的导入路径完全一致；
 - 所有 dataclass 都是 frozen（除 `RealmContext`、`RealmRecord`、`ToolRuntime` 等运行期对象）；
@@ -121,8 +121,9 @@
 VirtualFileSystem(*, root_name: str = "", owner_id: str = "")
 ```
 
-读模型 / 操作界面，不是状态存储。所有权单位是**血缘根**：独立顶层 Agent 各自一棵树，
-子代理共享父实例。所有读写走写者优先的 `AsyncRWLock`。
+读模型 / 操作界面，不是状态存储。所有权单位是**Agent**：每个 Agent（含子代理）一棵树；
+显式把同一个实例传给父子才共享。tree 级 realm 的挂载会下发到每棵树（各自的挂载边）。
+所有读写走写者优先的 `AsyncRWLock`。
 
 | 方法 | 签名 | 语义与不变量 |
 |---|---|---|
@@ -387,7 +388,7 @@ LioriumAgent(
 | `spec` | `AgentSpec` | 当前装配（`apply()` 后是最新的） |
 | `model_factory` | `Callable[[str], Any]` | 可运行时替换（测试常用） |
 | `compact_model_factory` | `Callable[[str], Any] \| None` | 摘要专用模型工厂；`None` = 复用主模型。用于让 compact 调用不启用思考 |
-| `vfs` | `VirtualFileSystem` | 未传则新建，`owner_id=spec.id`；传给 `root_agent` 则共享父的树 |
+| `vfs` | `VirtualFileSystem` | 未传则新建，`owner_id=spec.id`（每个 Agent 一棵）；显式传同一实例才共享 |
 | `realms` | `RealmManager` | 装配、生命周期、dirty 刷新 |
 | `context_channel` | `ContextChannel` | `inject()` 的队列与审计记录 |
 | `checkpoint` | `CheckpointStore` | `AsyncSqliteSaver` 生命周期；默认 `<inbox>/checkpoint.db` |
@@ -407,6 +408,7 @@ LioriumAgent(
 | `refresh_realms` | `async refresh_realms(*, force: bool = True) -> bool` | 返回是否真的刷新过；未 start 抛 `TurnError` |
 | `set_realm_enabled` | `async set_realm_enabled(realm_id: str, enabled: bool) -> bool` | 运行期开/关一个**已装配**的 realm 并重建运行时：工具 / 挂载 / prompt 段随之撤下或恢复，`epoch` 相应 +1。返回调用后是否在运行（启动失败按 §C5 降级为 `failed`，原因见 `status()`）；未装配抛 `RealmNotFoundError` |
 | `reset_dialog` | `async reset_dialog() -> None` | 清空对话 + 重写 system 段（不调模型）；清 `conversation` scope 状态 |
+| `compact_now` | `async compact_now() -> bool` | 手动压缩一次历史（`/compact`），无视阈值；与自动压缩共用 `CompactMiddleware.force_compact`，返回是否写回摘要 |
 | `status` | `status() -> AgentStatus` | 可序列化快照 |
 
 刻意不存在：`run()`（2026-11-12 删除，改 `push()` + `stream()`）、`invoke()` / `submit()` /
@@ -655,6 +657,11 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
 `ContextSink` 是**结构协议**（只要求 `queue`）：`liorium.realm_base` 不许 import
 `liorium.agent`，所以不能直接标注 `ContextChannel`；`ContextChannel` 天然满足它。
 
+**tree 级实例**拿到的是 `TreeRealmContext`（仍是 `RealmContext` 子类）：
+`vfs` / `host` / `context` / `turn` / `emit` / `push` / `interrupt` / `inject` /
+`inject_items` 一律抛 `RealmError` —— 它们绑的是根 Agent。其余成员委托给根 ctx，
+按调用者做事用 §10.4 的 `current_caller()`。
+
 #### 只读钩子（2026-11-14）
 
 `BaseRealm` 上的六个 `async` 方法，全部默认空实现，覆盖即生效（`overrides_hook()` 判定）；
@@ -732,8 +739,16 @@ RealmManager(*, agent_id: str, vfs: VirtualFileSystem, state_dir: Path,
              factories: dict[str, RealmFactory] | None = None,
              on_turn_event: Callable[[Event], None] | None = None,
              conversation_id: str = "main",
-             context_channel: ContextChannel | None = None)
+             context_channel: ContextChannel | None = None,
+             parent: RealmManager | None = None,
+             host_factory: Callable[[str], Any] | None = None,
+             borrowed_by_children: Callable[[str], bool] | None = None)
 ```
+
+挂载记账按 manager（`self._mount_prefixes`）：同一个 tree 实例挂进父子两棵树时，
+各自的边各管各的；`stop_all()` 只拆本 manager 的边，不停别人的实例。
+`borrowed_by_children(realm_id)` 为真时，tree realm 的 `stop` / `restart` /
+`set_enabled` 抛 `RealmError`（子树的挂载会指向旧实例）。
 
 | 方法 | 签名 | 语义 |
 |---|---|---|
@@ -795,7 +810,8 @@ SubagentRealm(*, parent: LioriumAgent, config: dict[str, Any] | None = None)
 |---|---|---|
 | `params` | `{"default_toolsets": tuple, "max_depth": int, "max_children": int}` | 默认工具集是 `("read","search","find","write","edit")`；`max_depth` 默认取 `limits.max_subagent_depth`；`max_children` 默认 `0` = 不限制 |
 | `mounts` | `mounts() -> dict[str, VfsMount]` | `/subagents`（可写） |
-| `tools` | `tools() -> list[Any]` | `newSubagent`、`invokeSubagent`、`wait_for_subagent`、`wait_for_subagents`、`stopSubagent`、`removeSubagent`、`listSubagents` |
+| `tools` | `tools() -> list[Any]` | `wait_for_subagent`、`wait_for_subagents`、`stopSubagent`、`removeSubagent`（建 / 启动 / 改工具集 / 列表走 `subagents://` 的写接口） |
+| `subagents://` 写接口 | `TASK.md` / `input.md` / `toolsets.md` | 写 `TASK.md` = 建子代理或改任务；写 `input.md` = 启动一回合；写 `toolsets.md` = 改工具集；`read subagents://` = 列表 |
 | `children` | `dict[str, ChildRecord]` | 子代理记录；`max_children` 为上限（含重启后恢复的）；进程重启后由名册重建 |
 | `create_child` | `async create_child(name: str, prompt: str, *, toolsets: str = "") -> str` | 名字必须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`；返回 JSON（`resumed` = 目录里已有旧 checkpoint） |
 | `invoke_child` | `async invoke_child(name: str, message: str) -> str` | 异步启动（走 `ctx.spawn`），先落盘再起跑 |
@@ -1262,6 +1278,8 @@ realm 的契约与写作 API（2026-11-07 从 `liorium-agent` 搬出）。模块
 | `ContextSink` | 结构协议：`queue(items: Sequence[ContextItem]) -> None`；`RealmContext.context` 的类型，`ContextChannel` 天然满足 |
 | `realm_tool` | 见 §10.3 |
 | `build_realm_tools(realm)` / `marked_methods(cls)` | 自定义 `tools()` 时复用收集逻辑 |
+| `Caller` / `current_caller()` / `peek_caller()` / `bind_caller()` / `set_caller()` / `reset_caller()` | 见 §10.4：tree 级 realm 感知调用者 |
+| `TreeRealmContext` | tree 级实例的 ctx 代理（禁止 per-Agent 端口），见 §4.6 |
 
 ### 10.2 `BaseRealm` 的写作 API
 
@@ -1304,44 +1322,73 @@ realm_tool(fn=None, *, name=None, description=None, **tool_kwargs)
 - `liorium.realm_base` 不许 import `liorium.agent`（否则 agent → 它 → agent 成环，守卫 `test_liorium_dependency_direction`）；
 - `liorium.agent` re-export 的名字与 `liorium.realm_base` 是同一对象（`is` 相同）。
 
+### 10.4 `current_caller()`（tree 级工具感知调用者）
+
+```python
+Caller(agent_id: str, vfs: VirtualFileSystem, inbox_dir: Path | None = None,
+       workspace_root: Path | None = None, artifacts: Any = None,
+       turn: Callable[[], TurnInfo | None] | None = None)
+current_caller() -> Caller      # 没有绑定 ⇒ RealmError
+peek_caller() -> Caller | None
+bind_caller(caller)             # 上下文管理器
+set_caller / reset_caller       # 低层 token 配对（回合级绑定用）
+```
+
+tree 级实例整棵树只有一份，`ctx` 绑的是根 Agent；它的工具会被不同 Agent 的回合调用。
+框架在 `TurnWorker`（整回合）与 `RealmManager.send()`（宿主消息）绑定调用者，
+ContextVar 随 asyncio 子任务继承。所以：
+
+```python
+from liorium.realm_base import current_caller
+
+vfs = current_caller().vfs       # 正在执行这个工具的那个 Agent 的树
+inbox = current_caller().inbox_dir
+```
+
+不在任何回合 / 消息里调用 tree 工具 ⇒ `RealmError`，**不会**静默回落到根 Agent。
+
 ## 11. `liorium.todo_realm`
 
 状态化待办能力包（extra `[todo]`）。模块 `liorium.todo_realm`；只依赖
-`liorium-core` + `liorium-realm-base`（**不** import `liorium.agent` / `liorium-vfs`）。
+`liorium-core` + `liorium-vfs` + `liorium-realm-base`（**不** import `liorium.agent`）。
 
 ### 11.1 公开面
 
 | 名字 | 说明 |
 |---|---|
-| `TodoRealm` | `BaseRealm` 子类：`id="todo"`、`state_scope="agent"`、`context_every=50`、`context_first=True` |
+| `TodoRealm` | `BaseRealm` 子类：`id="todo"`、`instance_scope="agent"`、`state_scope="agent"`、`context_every=50`、`context_first=True` |
+| `MOUNT_PREFIX` / `DOC_NAME` / `DOC_TITLE` | `/todo`、`todo.md`、`# 待办` |
 | `Todo` | dataclass：`id` / `text` / `state` / `created_at` / `updated_at`；`to_dict()` / `from_dict()`（严格：未知状态抛 `ValueError`） |
 | `TodoState` / `STATES` / `ACTIVE_STATES` | `Literal["pending","processing","blocked","finished"]`；`ACTIVE_STATES = ("pending","processing")` |
 | `parse_state(value)` | 大小写不敏感归一；非法值抛 `ValueError`（带允许值） |
-| `render_list` / `render_context` / `CONTEXT_REMINDER` | 渲染工具输出 / 注入正文 / 固定的行为提醒句 |
+| `render_document` / `parse_document` / `ParsedItem` | `todo://todo.md` 的规范渲染 / 严格解析（格式错误抛 `ValueError`，调用方保证不落盘） |
+| `render_list` / `render_context` / `CONTEXT_REMINDER` | 宿主消息列表 / 注入正文 / 固定的行为提醒句 |
 
-### 11.2 工具
+### 11.2 VFS 文档
 
-```python
-async def todo(action: str, text: str = "", id: str = "", status: str = "") -> str
-def todo_list(include_finished: bool = False) -> str
+没有专用工具：`todo://todo.md` 是可写 VFS 节点（`readonly=False`，不参与 `search` / `find`）。
+
+```text
+# 待办
+
+- [processing] t2 回邮件
+- [pending] t1 写周报
 ```
 
-| 输入 | 返回 |
+| 操作 | 语义 |
 |---|---|
-| `action="add"` + 非空 `text` | `已添加 t3 [pending] 写周报`（`status` 可省略，默认 pending） |
-| `action="update"` + `id` + 至少一个 `text`/`status` | `已更新 t3 [processing] 写周报` |
-| `action="remove"` + `id` | `已删除 t3：写周报` |
-| 任何非法输入（未知 action / 未知 id / 空 text / 非法状态） | `错误：…` 文本；**不抛异常**、不改状态 |
-
-`action` / `status` 声明成 `str` 而不是 `Literal`：schema 里由 docstring 说明取值，
-入参大小写都收（与 `liorium-memory` 的 `return_mode` 同一取向）。
+| `read todo://todo.md` | 规范正文（按 processing → pending → blocked → finished 排序） |
+| `write todo://todo.md` | 整份替换；`#` 标题与空行忽略，其它非法行 / 未知 id / 重复 id ⇒ 抛错，状态不动 |
+| `edit todo://todo.md` | 行内替换；删行 = 删待办；不存在的 id 视为错误 |
+| 不带 id 的条目 | 自动分配下一个 `tN`；删除后的 id **不复用** |
+| 成功 ACK | `counts_line()`：`未完成 N 条（pending … / processing … / blocked …），已完成 M 条` |
 
 ### 11.3 状态与节奏
 
 - 状态文件：`<inbox>/realm_state/todo.json`（`state_scope="agent"`，`reset_dialog()` 不清空）；
 - 键：`items`（`Todo.to_dict()` 列表）、`next_id`（下一个 id，删除后**不复用**）、
   `__context_due__`（框架保留，realm 不读写）；
-- 每次工具写操作 `save()` 立即落盘；
+- 每次 VFS 写入 `save()` 立即落盘；
 - `context_items()`：只读内存；仅当存在 `pending` / `processing` 时返回一条
   `ContextItem(source="realm:todo", meta={"open": n, "ids": [...]})`，正文按
   「processing → pending → blocked」排序并附「按状态更新」提醒；否则返回 `None`（不消费周期）；
@@ -1415,3 +1462,118 @@ ProfileBuild(profile, spec, realm_factories, registry, pool)
 
 CLI 侧的 profile 接口见 §8.3：`--profile`、`setup profile show|path|init|validate|edit|migrate`、
 以及"`config.json` 只剩 UI"的迁移规则。
+
+
+## 13. `liorium.frontend`（2026-11-18，第 14 个包）
+
+前端是**挂在一条会话上的附件**：不拥有 Agent、不改 spec；多个前端可同时加载，也可以和
+宿主自己的 `agent.stream()` 并存。实现细节见 [`design/frontend.md`](design/frontend.md)。
+
+### 13.1 协议
+
+```python
+class Frontend(Protocol):
+    id: str
+    Config: type[pydantic.BaseModel] | None   # 可选
+    async def start(self, handle: ConversationHandle) -> None: ...
+    async def stop(self) -> None: ...         # 必须幂等、可被取消
+```
+
+`FrontendBase`（`liorium.frontend.base`）是可选的骨架：`spawn(coro)` 托管后台任务，
+异常写进 `state="failed"` / `error`，池的 `status()` 直接读这两个字段。
+
+### 13.2 `ConversationHandle`
+
+| 成员 | 签名 | 语义 |
+|---|---|---|
+| `conversation` | `str` | 池注入的会话键（不透明） |
+| `events` | `events(*, ids=None) -> AsyncIterator[Event]` | `agent.stream()` 直通：零转换、不回放、可多订阅 |
+| `outbound` | `outbound(*, sources=None, kinds=("reply","error","notice"), realms=None, streaming=False, max_chars=0, steps=False) -> AsyncIterator[Outbound]` | 带来源的信封 + 订阅期过滤；`realms=` 非空时自动允许 `kind="realm"` |
+| `deliver` | `async deliver(inbound, *, origin=None) -> str` | 图片写 VFS（`/uploads/<id>/...`）；非图片文件直接写磁盘 `<inbox>/uploads/<id>/...` → `push()` 入队；**不等回合结束** |
+| `send_to_realm` | `async send_to_realm(realm_id, name, data=None) -> Any` | 宿主 → realm 直达（不进历史/事件流） |
+| `interrupt` | `async interrupt(*, reason="user") -> bool` | 转发 `agent.interrupt()` |
+| `reset_dialog` | `async reset_dialog() -> None` | 清空对话（保留 system prompt）；转发 `agent.reset_dialog()` |
+| `compact` | `async compact() -> bool` | 手动压缩一次历史；转发 `agent.compact_now()`，返回是否写回摘要 |
+| `workspace` | `workspace -> Path` | Agent 工作区根（裸路径相对它解析；前端做 outbox 等文件约定用） |
+| `status` | `status() -> AgentStatus` | 转发 `agent.status()` |
+
+### 13.3 `Inbound` / `Outbound` / `Attachment`
+
+```python
+Inbound(conversation, message_id, sender, text="", data={}, attachments=(), meta={})
+Outbound(conversation, id, source: "turn"|"realm", kind, text="", data={},
+         realm=None, name=None, attachments=())
+Attachment(kind: "image"|"file"|"audio"|"video", name=None, mime=None,
+           data=None, path=None, meta={})
+```
+
+`kind`：`reply`（整回合文本，`max_chars` 可分片）/ `delta`（`streaming=True`）/
+`progress`（`steps=True` 的工具/压缩进度）/ `notice`（打断）/ `error` / `realm`。
+`source="realm"` 的帧**原样透传**（`realm`/`name`/`data` 不改），`id` 形如
+`realm:<realm_id>:<seq>`；终态帧每回合最多一条产物。
+
+### 13.4 配置条目与工厂
+
+```python
+FrontendEntry(id, source, config={})          # profile.frontends[]
+FrontendBinding(id, factory, config).make(conversation) -> 实例
+resolve_entries(entries, *, source, resolve_source, validate_config)
+```
+
+`source` 可以是类或工厂 `factory(spec: FrontendSpec)`；`Config`/`id`/`requires` 可选，
+加载期校验；工厂**只在启动期调用**，并且每个会话必须返回新实例。
+
+`AgentProfile.load(..., vars={...})` 注入的变量覆盖环境（`${inbox}` 等）；池自动注入
+`conversation`，用户 `vars` 不许覆盖它；同一份 profile 的多条路由必须解析出不同
+`inbox_dir`（加载期校验）。
+
+### 13.5 `ProfileBuild.frontends`
+
+`build.frontends: tuple[FrontendBinding, ...]` 按 profile 声明序给出；森林装配由
+`liorium.pool` 在启动期按会话实例化。
+
+## 14. `liorium.pool`（2026-11-18，第 15 个包）与两个 CLI
+
+### 14.1 `pool.json`
+
+```jsonc
+{ "version": 1,
+  "routes": [ { "conversation": "wxid_a", "profile": "personas/a.json",
+                "vars": { "inbox": "agents/a" } } ],
+  "limits": { "max_sessions": 8, "start_timeout": 30 } }
+```
+
+`PoolFile` / `PoolRoute` / `PoolLimits` 是 pydantic（`frozen`、`extra="forbid"`）。
+加载期：profile 加载（含 `frontends` 导入与 `Config` 校验）、变量展开、`conversation`
+唯一、`inbox_dir` 两两不同、路由数 ≤ `max_sessions`。
+
+### 14.2 `AgentPool`
+
+| 成员 | 签名 | 语义 |
+|---|---|---|
+| `load` | `AgentPool.load(path, *, env=None) -> AgentPool` | 只加载校验（不启动、不连网、不调工厂） |
+| `start` | `async start() -> StartReport` | 逐 route 启动；失败隔离 |
+| `stop` | `async stop() -> None` | 反序：前端 → Agent → 模型池 |
+| `add` | `async add(route: PoolRoute) -> None` | 运行期新增（同一条启动路径） |
+| `remove` | `async remove(conversation) -> None` | 停止并移除 |
+| `reload` | `async reload() -> ReloadReport` | 重读文件：新增/删除/变更差量 |
+| `status` | `status() -> PoolStatus` | 每会话 `ConversationStatus(agent_id, running, frontends, realms, error)` |
+| `conversations` | `conversations() -> tuple[str, ...]` | 配置里声明的会话 |
+| `routes` / `limits` | 属性 | 当前配置 |
+
+`StartReport(started, failed)`；`ReloadReport(applied, failed)`；失败项是
+`(conversation, "类名: 消息")`。`reload()` 的前端对账：条目增/删/改才停/起对应前端，
+配置没变的不重启；Agent 走 `apply(new_spec, force=True)`，`model_factory` 先切到新池、
+失败回滚。
+
+### 14.3 命令行
+
+| 命令 | 说明 |
+|---|---|
+| `liorium-gateway [--pool PATH] [--log-level LEVEL] [--check]` | 起停一片森林；`--check` 只校验。退出码 `0` 正常 / `1` 配置失败 / `2` 部分 route 启动失败 |
+| `liorium-wechat login\|recognize\|status\|logout --account ...` | 微信 iLink Bot 凭证（`~/.liorium/wechat/<account>.json` + `<account>/cursor.json`）；`recognize` 打印第一条入站消息的 wxid 且不推进游标 |
+
+微信前端配置：`WechatConfig{account, base_url, peer, max_chars, typing, outbox, replay_backlog,
+request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/pool.md) §8。
+`outbox` 是工作区里的相对目录（默认 `outbox`）：回合结束后其中的文件会被上传发送并删除；
+置空串关闭。斜杠命令 `/help` `/status` `/clear` `/compact` `/stop` 由前端本地处理。

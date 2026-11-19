@@ -18,6 +18,10 @@ graph TD
     realmbase["liorium-realm-base<br/>Realm / BaseRealm / RealmContext / @realm_tool"]
     provider["liorium-provider-manager<br/>schema / formats / thinking / models.dev / ChatModelPool"]
     profile["liorium-profile<br/>AgentProfile / load / build / ProfileBuild"]
+    frontend["liorium-frontend-base<br/>Inbound/Outbound / ConversationHandle / 条目解析"]
+    pool["liorium-pool<br/>AgentPool / pool.json / 差量 reload"]
+    wechat["liorium-frontend-wechat<br/>iLink Bot 客户端 / 每会话前端"]
+    gateway["liorium-gateway<br/>liorium-gateway CLI"]
     agent["liorium-agent<br/>LioriumAgent / runtime / realm / scheduler"]
     cli["liorium-cli<br/>REPL / 斜杠命令 / 子代理事件"]
 
@@ -47,6 +51,12 @@ graph TD
     agent -.-> todo
     profile --> agent
     profile --> provider
+    profile --> frontend
+    pool --> agent
+    pool --> profile
+    pool --> frontend
+    wechat --> frontend
+    gateway --> pool
     cli --> agent
     cli --> provider
     cli --> profile
@@ -70,10 +80,28 @@ realm 类并校验其 `Config`，然后把一份声明编译成 `AgentSpec` + re
 （`--profile` / `.liorium/profile.json`）。旧的 `Profile` / `AgentSpec.with_profile` 语法糖
 已删除：`extends` 的合并语义是当年删掉它的原因，复用改为复制一份 profile 文件。
 
+`liorium-frontend-base`（2026-11-18，第 14 个包）是**外部通道的契约层**：`Inbound` /
+`Outbound` / `Attachment` 纯数据、`ConversationHandle`（`events()` 直通 + 可选信封桥 +
+`deliver()` + `send_to_realm()`）、`frontends` 条目解析（类或工厂，规则与 realm 一致）。
+它只依赖 `core` + `agent`，**不**依赖 profile / pool；前端实例拿不到 Agent 内部对象。
+
+`liorium-pool`（第 15 个包）是**森林装配层**：读 `pool.json`（`routes` + `limits`），
+按会话加载人格 profile（注入 `conversation` 变量）、建 Agent、按 profile 的 `frontends`
+创建前端实例，并负责启停顺序（Agent 先起、前端后起；停止反序）与差量 `reload()`
+（Agent 走 `apply`，前端按条目增删改停/起）。它共享 `ProviderRegistry`，每个会话一个
+`ChatModelPool`（思考强度/温度属于 profile）。没有自动淘汰，`max_sessions` 只是硬保护。
+
+`liorium-frontend-wechat`（第 16 个包）是第一个通道实现：官方 iLink Bot API 的薄客户端
+（扫码登录、`getupdates` 长轮询、`context_token` 回带、typing、媒体 AES-128-ECB），
+按 `account` 用模块级缓存 + 引用计数共享客户端；每会话一个 `WechatFrontend` 实例。
+`liorium-gateway`（第 17 个包）只是命令行外壳：`--check` 校验或常驻运行，信号触发
+反序停机，退出码 `0` / `1` / `2`。三者都不改 Agent 的公共面。
+
 `tests/test_architecture.py` 用 AST 守这条线：core 只依赖标准库；任何包不许 import
 旧后端模块或旧插件系统；能力包之间互不依赖；裸 `asyncio.create_task` 只允许在
-`liorium/realm_base/base.py`（`RealmTaskScope`）与 `cli/subagents.py`（CLI 宿主自己托管的
-事件监控任务）。
+`liorium/realm_base/base.py`（`RealmTaskScope`）、`cli/subagents.py`（CLI 宿主自己托管的
+事件监控任务）、`frontend/base.py`（前端受管任务）与 `frontend_wechat/client.py`
+（iLink 长轮询）四处。
 
 > 2026-11-06 决策：能力包（`liorium-core-tool` / `liorium-memory` / `liorium-skills` /
 > `liorium-mcp`）**可以** import `liorium.agent` 的 realm 契约（取消反向依赖禁令，
@@ -86,9 +114,10 @@ realm 类并校验其 `Config`，然后把一份声明编译成 `AgentSpec` + re
 所以第三方 realm 作者不必为了写一个 realm 装下整个 Agent 运行时。`liorium-agent` 依赖它并
 re-export 旧名字（`from liorium.agent import BaseRealm` 仍可用，且是同一个对象）。
 
-`liorium-todo-realm` 是**只有 realm 的能力包**：只依赖 `core` + `realm_base`（连
-`liorium.agent` / `liorium-vfs` 都不 import），提供 `todo` / `todo_list` 两个工具、四个状态
-（`pending` / `processing` / `blocked` / `finished`），并用第五拍每 50 回合提醒一次未完成事项。
+`liorium-todo-realm` 是**只有 realm 的能力包**：只依赖 `core` + `vfs` + `realm_base`（连
+`liorium.agent` 都不 import），提供可写 VFS 文档 `todo://todo.md`（read / write / edit）、
+四个状态（`pending` / `processing` / `blocked` / `finished`），并用第五拍每 50 回合提醒一次
+未完成事项。
 
 `liorium-core-tool-realm`（2026-11-08）是六个核心工具的 realm 壳，**`liorium-agent` 不再依赖
 `liorium-core-tool`**：工具实现留在 `liorium-core-tool`，装配成 `RealmSpec(id="core")` 才生效。
@@ -155,11 +184,11 @@ sequenceDiagram
 | `agent.py` | `LioriumAgent`：`start/close/push/stream/inject/interrupt/send_to_realm/apply/reset_dialog/status` |
 | `context.py` | `ContextChannel`：待物化队列 + 审计记录 |
 | `status.py` | `AgentStatus` / `ApplyResult` / `CacheEpoch` |
-| `realm/base.py` | **re-export**（实体在 `liorium.realm_base`）：`Realm` 协议、`RealmContext`（`vfs/state/config/inbox/conversation/spawn/log/emit/push/interrupt/turn/model`）、`JsonStateStore`、`RealmTaskScope`、`TurnInfo`、六个只读钩子与其数据对象 |
+| `realm/base.py` | **re-export**（实体在 `liorium.realm_base`）：`Realm` 协议、`RealmContext`（`vfs/state/config/inbox/conversation/spawn/log/emit/push/interrupt/turn/model`）、tree 级实例的 `TreeRealmContext` 守卫、`Caller` / `current_caller()`、`JsonStateStore`、`RealmTaskScope`、`TurnInfo`、六个只读钩子与其数据对象 |
 | `realm/host.py` | `RealmHostPort`：把 `ctx.emit` / `ctx.push` / `ctx.interrupt` / `ctx.turn` 接到 `EventHub` / `Agent.push` / `TurnWorker`（第六拍） |
 | `realm/hooks.py` | `RealmHooksMiddleware`：每个覆写了模型/工具钩子的 realm 一个适配中间件，进入发 `*_start`、返回/异常发 `*_end`；钩子异常只记日志（第六拍） |
 | `realm/manager.py` | 装配、`requires` 拓扑排序、start/stop、工具名冲突、失败降级、挂载回滚、dirty 刷新、conversation scope、第五拍（`context_for_turn` + 相位落盘）、第七拍（`send` + `send_lock` + `CURRENT_REALM_MESSAGE`） |
-| `realm/subagent.py` | `SubagentRealm`：`newSubagent` / `invokeSubagent` / `wait_for_subagent` / `stopSubagent` / `removeSubagent` / `listSubagents`，`subagents://` 投影，名册与正文落盘（[`design/subagent-state.md`](design/subagent-state.md)） |
+| `realm/subagent.py` | `SubagentRealm`：`subagents://` 写接口（`TASK.md` 建/改任务、`input.md` 启动、`toolsets.md` 改工具集）+ `wait_for_subagent` / `wait_for_subagents` / `stopSubagent` / `removeSubagent`，名册与正文落盘（[`design/subagent-state.md`](design/subagent-state.md)） |
 | `runtime/loop.py` | `execute_turn`：拼 input、跑图、翻译事件、`max_turns` 保护、`IMMEDIATE` 抢占的安全点裁决 |
 | `runtime/stream.py` | LangGraph 事件 → Liorium 事件（四种 API 格式；`call_id` = run_id） |
 | `runtime/state.py` | `LioriumState`（`messages` + `context` channel） |
@@ -299,7 +328,7 @@ realm 可选实现三个钩子（`BaseRealm` 有默认空实现）：
 | `liorium-memory` | `store.py`（schema 与旧 `memory.sqlite` 一致）、`fts.py`、`vectors.py`、`embeddings.py`、`search.py`、`indexer.py`、`graph.py`、`extract.py`、`migrate.py`、`realm.py`、`tools.py` | `memories://` 懒加载投影 + 混合检索（FTS5/向量/图谱 RRF）+ 实体抽取；写走 `write_handler` / `create_handler`，读走 `provider`（详见 [MEMORY](MEMORY.md)） |
 | `liorium-skills` | `catalog.py`（`SKILL.md` 发现 + mtime 指纹）、`frontmatter.py`、`realm.py`、`tools.py` | `skills://` 只读挂载 + `list_skills` + prompt 技能清单 |
 | `liorium-mcp` | `client.py`（stdio/sse/streamable-http，SDK 延迟导入）、`schema.py`（JSON Schema→pydantic）、`realm.py`、`tools.py` | 运行时发现工具（`<server>_<tool>`）+ `set_servers`/`mark_dirty` 重连 |
-| `liorium-todo-realm` | `model.py`（状态机 + 渲染）、`realm.py` | `todo`（add/update/remove）/ `todo_list` + 每 50 回合的未完成清单提醒（只在有 `pending`/`processing` 时） |
+| `liorium-todo-realm` | `model.py`（状态机 + 文档渲染/解析）、`realm.py` | 可写 `todo://todo.md`（每 Agent 一份）+ 每 50 回合的未完成清单提醒（只在有 `pending`/`processing` 时） |
 
 **投影目录的写入**：`VfsNode.create_handler`（v1.1 新增）让"本树里还不存在的路径"交给
 目录节点处理（例如 memory 写进 SQLite），而不是在 VFS 里凭空建一个临时的、重启即丢的节点；

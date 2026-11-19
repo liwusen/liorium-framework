@@ -2,9 +2,11 @@
 
 - 模块：`liorium.core` / `liorium.vfs` / `liorium.realm_base` / `liorium.core_tool` /
   `liorium.core_tool_realm` / `liorium.agent` / `liorium.memory` / `liorium.skills` /
-  `liorium.mcp` / `liorium.todo_realm` / `liorium.provider` / `liorium.profile` / `liorium.cli`
+  `liorium.mcp` / `liorium.todo_realm` / `liorium.provider` / `liorium.profile` / `liorium.cli` /
+  `liorium.frontend` / `liorium.pool` / `liorium.frontend_wechat` / `liorium.gateway`
 - 安装：`pip install "liorium[all]"`
   只要框架运行时用 `pip install liorium`；单独选装见下
+- 微信通道：`pip install "liorium[wechat]"`（cryptography / qrcode；不装也能跑，媒体与二维码降级）
 - 仓库：<https://github.com/liwusen/liorium-framework>
 
 ## 文档
@@ -17,6 +19,8 @@
 | [`docs/API.md`](docs/API.md)                   | API 介绍                                                                 |
 | [`docs/EXTENDING.md`](docs/EXTENDING.md)       | 自定义 Realm / 主动推送与只读钩子 / 宿主向 realm 发消息 / Middleware / 入站调度（`Bucket` / `Flag`）/ model_factory / 工具 |
 | [`docs/design/event-stream.md`](docs/design/event-stream.md) | 事件流原生：`push` / `stream` / bucket / 终态帧 / `realm` 帧（权威文档）              |
+| [`docs/design/frontend.md`](docs/design/frontend.md) | Frontend 扩展点：非侵入附件、`Inbound`/`Outbound`、realm 帧直通、工厂模式（2026-11-18 已实现）        |
+| [`docs/design/pool.md`](docs/design/pool.md)   | Agent 池（森林）：`pool.json` 路由、`AgentPool`、差量 reload、微信 iLink 与 `liorium-gateway`（2026-11-18 已实现） |
 | [`docs/MEMORY.md`](docs/MEMORY.md)             | 记忆自系统                                                                  |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 架构介绍                                                                   |
 
@@ -29,6 +33,12 @@ liorium-cli setup show            # 配置一览（密钥打码）
 liorium-cli setup profile show    # Agent 装配：模型 / realm / 工具集（profile.json）
 liorium-cli setup doctor          # 体检：文件 / key / 目录 / 依赖
 liorium-cli                       # 进入 REPL；/setup 也能配
+
+# 多会话 / 外部通道（可选）
+liorium-wechat login --account bot1    # 微信扫码登录（官方 iLink Bot API）
+liorium-wechat recognize --account bot1  # 打印第一条消息的 wxid（填池路由用）
+liorium-gateway --check                # 校验 pool.json 与全部 profile
+liorium-gateway --pool ~/.liorium/pool.json
 ```
 
 配置在 `~/.liorium/`：`providers.json`（provider + 密钥，0600）、`profile.json`

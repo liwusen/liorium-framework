@@ -1032,7 +1032,7 @@ def profile_show(ctx: Ctx) -> int:
     status: bool | str = True
     if target.is_file():
         try:
-            AgentProfile.load(target)
+            prof.load(target)
         except Exception as exc:  # noqa: BLE001 - profile 会执行代码，错误要完整显示
             status = str(exc)
     else:
@@ -1103,7 +1103,7 @@ def profile_validate(ctx: Ctx, *, schema_only: bool = False, provider: bool = Fa
         if schema_only:
             AgentProfile.model_validate(prof.load_raw(target))
         else:
-            AgentProfile.load(target)
+            prof.load(target)
     except Exception as exc:  # noqa: BLE001 - 校验失败要把原始错误完整展示
         _fail(ctx, f"profile 不合法: {type(exc).__name__}: {exc}")
         return 2
@@ -1216,7 +1216,7 @@ def overview(ctx: Ctx) -> dict[str, Any]:
     valid: bool | str = False
     if profile_path.is_file():
         try:
-            AgentProfile.load(profile_path)
+            prof.load(profile_path)
             valid = True
         except (ProfileError, Exception) as exc:  # noqa: BLE001
             valid = str(exc)
@@ -1345,7 +1345,7 @@ def run_checks(ctx: Ctx) -> list[Check]:
     profile_data = ctx.load_profile()
     try:
         if ctx.profile_path().is_file():
-            AgentProfile.load(ctx.profile_path())
+            prof.load(ctx.profile_path())
             checks.append(Check("ok", "profile.json", str(ctx.profile_path())))
         else:
             checks.append(

@@ -23,6 +23,8 @@ from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from liorium.frontend import FrontendEntry, FrontendEntryError, resolve_entries
+
 from .errors import ProfileSchemaError, ProfileSourceError
 from .schema import BUILTIN_REALMS, AgentProfile, RealmEntry
 
@@ -76,8 +78,17 @@ def expand_environment(value: Any, *, env: Mapping[str, str], path: str = "") ->
 # ---------------------------------------------------------------------------
 
 
-def load(path: Path | str, *, env: Mapping[str, str] | None = None) -> AgentProfile:
-    """读一个 profile 文件并完成全部加载期校验。"""
+def load(
+    path: Path | str,
+    *,
+    env: Mapping[str, str] | None = None,
+    vars: Mapping[str, str] | None = None,
+) -> AgentProfile:
+    """读一个 profile 文件并完成全部加载期校验。
+
+    ``vars`` 是池/宿主注入的变量（``conversation`` 等），**覆盖** ``env`` 与进程环境；
+    未定义变量仍然报错（不静默留空）。
+    """
     target = Path(path).expanduser()
     try:
         raw = json.loads(target.read_text(encoding="utf-8"))
@@ -93,6 +104,7 @@ def load(path: Path | str, *, env: Mapping[str, str] | None = None) -> AgentProf
         env=env,
         default_id=target.stem,
         source=str(target),
+        vars=vars,
     )
 
 
@@ -103,12 +115,14 @@ def from_dict(
     env: Mapping[str, str] | None = None,
     default_id: str | None = None,
     source: str = "<dict>",
+    vars: Mapping[str, str] | None = None,
 ) -> AgentProfile:
-    """从已解析的 JSON 对象加载（测试 / "配置存在数据库里"的宿主用）。"""
+    """从已解析的 JSON 对象加载（测试 / "配置存在数据库里的宿主用）。"""
     if not isinstance(raw, Mapping):
         raise ProfileSchemaError(f"{source}: profile 顶层必须是对象，收到 {type(raw).__name__}")
     base = Path(base_dir).expanduser().resolve() if base_dir is not None else Path.cwd()
-    environment = os.environ if env is None else env
+    base_env: Mapping[str, str] = os.environ if env is None else env
+    environment = {**base_env, **vars} if vars else base_env
 
     expanded = expand_environment(raw, env=environment)
     try:
@@ -128,6 +142,9 @@ def from_dict(
     profile = profile.model_copy(update={"realms": realms})
     profile._realm_factories = factories  # noqa: SLF001
     profile._realm_requires = requires  # noqa: SLF001
+    frontends, bindings = _resolve_frontends(profile, base=base, source=source)
+    profile = profile.model_copy(update={"frontends": frontends})
+    profile._frontend_bindings = bindings  # noqa: SLF001
     return profile
 
 
@@ -176,6 +193,30 @@ def _resolve_realms(
     return resolved, factories, requires
 
 
+def _resolve_frontends(
+    profile: AgentProfile, *, base: Path, source: str
+) -> tuple[list[FrontendEntry], dict[str, Any]]:
+    """解析 ``frontends``：导入工厂 + 校验 Config（规则与 realm 一致）。"""
+    if not profile.frontends:
+        return [], {}
+
+    def resolve(name: str, location: str) -> Any:
+        return _import_source(name, base=base, location=location)
+
+    def validate(target: Any, raw: Mapping[str, Any], location: str) -> dict[str, Any]:
+        return _validate_config(target, raw, location=location)
+
+    try:
+        return resolve_entries(
+            profile.frontends,
+            source=source,
+            resolve_source=resolve,
+            validate_config=validate,
+        )
+    except FrontendEntryError as exc:
+        raise ProfileSourceError(str(exc)) from exc
+
+
 def _validate_config(target: Any, raw: Mapping[str, Any], *, location: str) -> dict[str, Any]:
     config_cls = getattr(target, "Config", None)
     if config_cls is None:
@@ -217,7 +258,7 @@ def _import_source(source: str, *, base: Path, location: str) -> Any:
                 f"{location}.source: {module_part!r} 里没有 {attr_path!r}"
             ) from exc
     if not callable(target):
-        raise ProfileSourceError(f"{location}.source: {source!r} 不是可调用对象（realm 类）")
+        raise ProfileSourceError(f"{location}.source: {source!r} 不是可调用对象（类或工厂）")
     return target
 
 

@@ -10,6 +10,8 @@
 - ``liorium.memory`` / ``liorium.skills`` / ``liorium.mcp`` / ``liorium.todo_realm`` —— 能力包
 - ``liorium.provider`` —— LLM provider 管理（schema / 四种 API 格式 / models.dev）
 - ``liorium.cli`` —— 命令行 Agent（``liorium-cli`` 入口）
+- ``liorium.frontend`` / ``liorium.frontend_wechat`` —— 外部通道附件（微信 iLink Bot）
+- ``liorium.pool`` / ``liorium.gateway`` —— Agent 池（森林）与 ``liorium-gateway`` 入口
 
 依赖分档（只有第三方库才需要选装）：
 

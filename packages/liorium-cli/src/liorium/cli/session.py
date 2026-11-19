@@ -182,7 +182,7 @@ class CliSession:
         from . import profile as cli_profile
 
         path = self.options.profile_path or cli_profile.resolve_profile_path()
-        return AgentProfile.load(path)
+        return cli_profile.load(path)
 
     def _apply_overrides(self, profile: AgentProfile) -> AgentProfile:
         """把本次运行的 flag 覆盖到 profile 副本上（绝不写回文件，G5）。"""

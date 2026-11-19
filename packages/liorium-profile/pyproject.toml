@@ -18,6 +18,7 @@ classifiers = [
 ]
 dependencies = [
     "liorium-agent",
+    "liorium-frontend-base",
     "liorium-provider-manager",
     # 严格 schema：profile 会执行本地代码，拼错的键必须炸。
     "pydantic>=2.7,<3",
@@ -25,6 +26,7 @@ dependencies = [
 
 [tool.uv.sources]
 liorium-agent = { workspace = true }
+liorium-frontend-base = { workspace = true }
 liorium-provider-manager = { workspace = true }
 
 [build-system]

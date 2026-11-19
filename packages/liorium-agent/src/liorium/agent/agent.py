@@ -1029,6 +1029,34 @@ class LioriumAgent:
 
         await self._worker.run_maintenance(_do, name="reset_dialog")
 
+    async def compact_now(self) -> bool:
+        """手动压缩一次会话历史（``/compact``）；返回是否真的写回摘要。
+
+        与自动压缩共用同一个 ``CompactMiddleware``，区别是无视阈值。压缩产生的
+        ``compact_*`` 事件照常经 EventHub 发出；写回 checkpoint 必须显式
+        ``as_node="model"``（图有 model/tools 两节点）。
+        """
+        if self._graph is None:
+            raise TurnError("agent 未 start()")
+        if self._compact is None:
+            raise TurnError("压缩中间件未装配")
+        self._assert_maintenance_allowed()
+
+        async def _do() -> bool:
+            if self._closed:
+                raise TurnError("agent 已 close，不能 compact_now()")
+            assert self._graph is not None
+            messages = await self.checkpoint.messages(self._graph, self._thread_config())
+            update = await self._compact.force_compact(messages)
+            if not update:
+                return False
+            await self._graph.aupdate_state(
+                self._thread_config(), update, as_node="model"
+            )
+            return True
+
+        return bool(await self._worker.run_maintenance(_do, name="compact"))
+
     # ------------------------------------------------------------------
     # status
     # ------------------------------------------------------------------

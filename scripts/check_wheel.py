@@ -1,6 +1,6 @@
-"""校验发布用的 wheel 里真的装了全部 13 个模块（CI / 本地都能跑）。
+"""校验发布用的 wheel 里真的装了全部 17 个模块（CI / 本地都能跑）。
 
-发布单元只有一个 ``liorium``，13 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
+发布单元只有一个 ``liorium``，17 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
 从各自的 ``packages/<包>/src/liorium/<子包>`` 注入。少写一条映射不会让构建失败，
 只会让 wheel 里悄无声息地缺一个模块 —— 所以用一个断言把它钉住。
 
@@ -19,7 +19,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 PACKAGES_DIR = REPO_ROOT / "packages"
 
 #: 命令行入口（``[project.scripts]``）与它在 wheel 里的期望内容。
-EXPECTED_SCRIPT = "liorium-cli = liorium.cli.app:main"
+EXPECTED_SCRIPTS = (
+    "liorium-cli = liorium.cli.app:main",
+    "liorium-gateway = liorium.gateway.app:main",
+    "liorium-wechat = liorium.frontend_wechat.cli:main",
+)
 
 
 def expected_modules() -> dict[str, Path]:
@@ -65,8 +69,9 @@ def main(argv: list[str] | None = None) -> int:
 
     dist_info = [name for name in names if name.endswith("entry_points.txt")]
     entry_points = zipfile.ZipFile(wheel).read(dist_info[0]).decode() if dist_info else ""
-    if EXPECTED_SCRIPT not in entry_points:
-        problems.append(f"entry_points.txt 里缺 `{EXPECTED_SCRIPT}`（实际: {entry_points!r}）")
+    for script in EXPECTED_SCRIPTS:
+        if script not in entry_points:
+            problems.append(f"entry_points.txt 里缺 `{script}`（实际: {entry_points!r}）")
 
     metadata = [name for name in names if name.endswith("METADATA")]
     if not metadata:

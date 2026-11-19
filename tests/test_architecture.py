@@ -13,7 +13,8 @@
 2. 能力包（``liorium-core-tool`` / ``liorium-memory`` / ``liorium-skills`` / ``liorium-mcp``）
    **允许** import ``liorium.agent``（2026-11-06 决策：取消反向依赖禁令）；能力包之间
    仍然互不依赖，也不许 import 旧后端 / 旧插件系统。``liorium-todo-realm``（2026-11-07）
-   是另一条更轻的路：只 import ``liorium.realm_base``，连 ``liorium.agent`` 都不需要；
+   是另一条更轻的路：只 import ``liorium.realm_base`` + ``liorium.vfs``，连
+   ``liorium.agent`` 都不需要；
 3. 任何包不许 import 旧式 hook 插件框架 ``pluggy``（只有一个扩展机制：realm）；
 4. 全局禁止裸 ``asyncio.create_task``，唯一白名单
    ``packages/liorium-realm-base/src/liorium/realm_base/base.py``（§8.4）；
@@ -60,8 +61,8 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
         "liorium.realm_base",
     },
     "liorium-mcp": {"liorium.core", "liorium.vfs", "liorium.mcp", "liorium.agent", "liorium.realm_base"},
-    # 只写 realm 的能力包：core + 契约包就够了，**不**需要 agent / vfs。
-    "liorium-todo-realm": {"liorium.core", "liorium.realm_base"},
+    # 只写 realm 的能力包：core + vfs（可写挂载）+ 契约包，**不**需要 agent。
+    "liorium-todo-realm": {"liorium.core", "liorium.vfs", "liorium.realm_base"},
     # 核心工具的 realm 外壳：调 core_tool 的 ToolRuntime + 契约包，**不**背 agent。
     "liorium-core-tool-realm": {
         "liorium.core",
@@ -74,10 +75,25 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     "liorium-profile": {
         "liorium.agent",
         "liorium.core",
+        "liorium.frontend",
         "liorium.provider",
         "liorium.realm_base",
         "liorium.vfs",
     },
+    # 前端契约层：只认 core + agent（schema/句柄/桥），不反向依赖 profile/pool。
+    "liorium-frontend-base": {"liorium.core", "liorium.agent", "liorium.frontend"},
+    # 森林装配层：profile 编译 + 前端实例化 + provider 注册表缓存。
+    "liorium-pool": {
+        "liorium.agent",
+        "liorium.frontend",
+        "liorium.profile",
+        "liorium.provider",
+        "liorium.pool",
+    },
+    # 具体通道：只依赖契约层（不碰 pool，也不碰 agent 内部）。
+    "liorium-frontend-wechat": {"liorium.frontend", "liorium.frontend_wechat"},
+    # 命令行外壳：只依赖 pool。
+    "liorium-gateway": {"liorium.pool", "liorium.gateway"},
 }
 
 #: 零第三方依赖的叶子包（计划 §3.8）：import 只能是标准库或白名单里的 liorium 包。
@@ -94,6 +110,12 @@ ASYNCIO_CREATE_TASK_WHITELIST = frozenset(
         "packages/liorium-realm-base/src/liorium/realm_base/base.py",
         "packages/liorium-cli/src/liorium/cli/subagents.py",
         "packages/liorium-agent/src/liorium/agent/runtime/worker.py",
+        # 宿主侧的前端任务：FrontendBase.spawn 统一托管“前端自己的常驻循环”，
+        # 异常写进 state/error 由池汇报（docs/design/frontend.md §9）。
+        "packages/liorium-frontend-base/src/liorium/frontend/base.py",
+        # iLink 长轮询：一个账号一个轮询任务，扇出给多个 peer 订阅者
+        # （docs/design/pool.md §8.3）。
+        "packages/liorium-frontend-wechat/src/liorium/frontend_wechat/client.py",
     }
 )
 
@@ -303,8 +325,12 @@ def test_capability_packages_may_import_agent() -> None:
     for name in ("liorium-core-tool", "liorium-memory", "liorium-skills", "liorium-mcp"):
         assert "liorium.agent" in LIORIUM_ALLOWED[name], f"{name} 不允许 import liorium.agent"
         assert "liorium.realm_base" in LIORIUM_ALLOWED[name], f"{name} 不允许 import liorium.realm_base"
-    # 只写 realm 的包不需要 agent：todo-realm 的允许面就只有 core + realm_base。
-    assert LIORIUM_ALLOWED["liorium-todo-realm"] == {"liorium.core", "liorium.realm_base"}
+    # 只写 realm 的包不需要 agent：todo-realm 的允许面只有 core + vfs + realm_base。
+    assert LIORIUM_ALLOWED["liorium-todo-realm"] == {
+        "liorium.core",
+        "liorium.vfs",
+        "liorium.realm_base",
+    }
 
 
 # 2026-11-06：能力包（core-tool / memory / skills / mcp）允许 import ``liorium.agent``。

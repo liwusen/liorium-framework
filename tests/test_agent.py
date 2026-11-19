@@ -489,6 +489,28 @@ async def test_reset_dialog_keeps_only_system(agent_workspace: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_compact_now_compresses_history(agent_workspace: Path) -> None:
+    agent, _model = make_agent(agent_workspace, ["好"])
+    await agent.start()
+    try:
+        for index in range(6):
+            await collect(agent, f"第 {index} 轮")
+        before = await graph_messages(agent)
+        changed = await agent.compact_now()
+        after = await graph_messages(agent)
+        assert changed is True
+        assert len(after) < len(before)
+        from liorium.agent.runtime.middleware.compact import COMPACT_MARKER_START
+
+        assert any(
+            isinstance(message, SystemMessage) and COMPACT_MARKER_START in message.content
+            for message in after
+        )
+    finally:
+        await agent.close()
+
+
+@pytest.mark.asyncio
 async def test_shared_vfs_between_parent_and_child(agent_workspace: Path) -> None:
     shared = VirtualFileSystem(owner_id="shared")
     agent, _model = make_agent(agent_workspace, ["好"], vfs=shared)

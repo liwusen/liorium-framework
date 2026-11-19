@@ -235,13 +235,13 @@ def build_parser(
         "--no-todo",
         action="store_true",
         default=env_bool("LIORIUM_NO_TODO"),
-        help="本次不装配待办（todo / todo_list 工具，及每 50 回合的待办提醒）",
+        help="本次不装配待办（todo://todo.md，及每 50 回合的待办提醒）",
     )
     parser.add_argument(
         "--no-subagents",
         action="store_true",
         default=env_bool("LIORIUM_NO_SUBAGENTS"),
-        help="本次不装配子代理（newSubagent / invokeSubagent）",
+        help="本次不装配子代理（subagents:// 写接口）",
     )
     parser.add_argument("-p", "--prompt", default=env_str("LIORIUM_PROMPT") or None, help="单轮模式：执行一次后退出")
     parser.add_argument("--json", action="store_true", default=env_bool("LIORIUM_JSON"), help="事件以 JSON Lines 输出（不渲染）")
@@ -691,7 +691,7 @@ async def run_cli(
         created["profile"] = profile_path
 
     try:
-        profile = AgentProfile.load(profile_path)
+        profile = cli_profile.load(profile_path)
     except Exception as exc:  # noqa: BLE001 - ProfileError
         print(f"profile 错误: {exc}", file=sys.stderr)
         return 2
@@ -743,7 +743,7 @@ async def run_cli(
         registry = outcome
         # 向导可能刚刚写好 / 迁移好 profile：重新读一次。
         try:
-            profile = AgentProfile.load(profile_path)
+            profile = cli_profile.load(profile_path)
         except Exception as exc:  # noqa: BLE001
             print(f"profile 错误: {exc}", file=sys.stderr)
             return 2

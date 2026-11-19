@@ -1,0 +1,41 @@
+[project]
+name = "liorium-frontend-base"
+version = "0.3.1"
+description = "Liorium Frontend 契约：Inbound/Outbound、ConversationHandle、工厂解析与可选会话桥"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "liwusen" }]
+keywords = ["agent", "llm", "frontend", "adapter", "framework"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+]
+dependencies = [
+    "liorium-core",
+    "liorium-agent",
+    "pydantic>=2.7,<3",
+]
+
+[tool.uv.sources]
+liorium-core = { workspace = true }
+liorium-agent = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/liorium"]
+sources = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/liwusen/liorium-framework"
+Repository = "https://github.com/liwusen/liorium-framework"
+Documentation = "https://github.com/liwusen/liorium-framework/tree/main/docs"
+Issues = "https://github.com/liwusen/liorium-framework/issues"

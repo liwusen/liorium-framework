@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, field_validator
 
 from liorium.agent.spec import Limits
+from liorium.frontend import FrontendEntry
 
 if TYPE_CHECKING:  # pragma: no cover - 只用于类型
     from liorium.agent import AgentSpec
@@ -89,12 +90,15 @@ class AgentProfile(BaseModel):
     limits: LimitsConfig = Field(default_factory=LimitsConfig)  # type: ignore[assignment]
     toolsets: dict[str, list[str]] = Field(default_factory=dict)
     realms: list[RealmEntry] = Field(default_factory=list)
+    frontends: list[FrontendEntry] = Field(default_factory=list)
 
     _base_dir: Path = PrivateAttr(default_factory=Path.cwd)
     """``load()`` 时定稿：相对路径的基准目录（profile 文件所在目录）。"""
     _realm_factories: dict[str, Any] = PrivateAttr(default_factory=dict)
     """``load()`` 解析出的 ``id -> 类或工厂``（内置 realm 不在里面）。"""
     _realm_requires: dict[str, tuple[str, ...]] = PrivateAttr(default_factory=dict)
+    _frontend_bindings: dict[str, Any] = PrivateAttr(default_factory=dict)
+    """``load()`` 解析出的 ``id -> FrontendBinding``（未 load 的 profile 是空 dict）。"""
 
     @field_validator("id")
     @classmethod
@@ -116,15 +120,29 @@ class AgentProfile(BaseModel):
             if realm.id in seen:
                 raise ValueError(f"realms[{index}].id 重复: {realm.id!r}")
             seen.add(realm.id)
+        seen_frontends: set[str] = set()
+        for index, frontend in enumerate(self.frontends):
+            if frontend.id in seen_frontends:
+                raise ValueError(f"frontends[{index}].id 重复: {frontend.id!r}")
+            seen_frontends.add(frontend.id)
 
     # -- 入口 -----------------------------------------------------------
 
     @classmethod
-    def load(cls, path: str | Path, *, env: Any = None) -> "AgentProfile":
-        """读一个 profile 文件并完成全部加载期校验（决策 D1）。"""
+    def load(
+        cls,
+        path: str | Path,
+        *,
+        env: Any = None,
+        vars: Any = None,
+    ) -> "AgentProfile":
+        """读一个 profile 文件并完成全部加载期校验（决策 D1）。
+
+        ``vars`` 由池注入（``conversation`` 必注入），优先级高于 ``env`` / 进程环境。
+        """
         from .loader import load
 
-        return load(path, env=env)
+        return load(path, env=env, vars=vars)
 
     @classmethod
     def from_dict(
@@ -134,11 +152,14 @@ class AgentProfile(BaseModel):
         base_dir: str | Path | None = None,
         env: Any = None,
         default_id: str | None = None,
+        vars: Any = None,
     ) -> "AgentProfile":
         """从已解析的 JSON 对象加载（测试 / 配置存在数据库里的宿主用）。"""
         from .loader import from_dict
 
-        return from_dict(raw, base_dir=base_dir, env=env, default_id=default_id)
+        return from_dict(
+            raw, base_dir=base_dir, env=env, default_id=default_id, vars=vars
+        )
 
     # -- 派生 -----------------------------------------------------------
 
@@ -153,6 +174,15 @@ class AgentProfile(BaseModel):
 
     def realm_ids(self) -> tuple[str, ...]:
         return tuple(realm.id for realm in self.realms)
+
+    @property
+    def frontend_bindings(self) -> dict[str, Any]:
+        """``load()`` 解析出的 ``id -> FrontendBinding``（按 profile 声明序）。"""
+        return {entry.id: self._frontend_bindings[entry.id] for entry in self.frontends
+                if entry.id in self._frontend_bindings}
+
+    def frontend_ids(self) -> tuple[str, ...]:
+        return tuple(entry.id for entry in self.frontends)
 
     # -- 出口 -----------------------------------------------------------
 
@@ -182,6 +212,7 @@ __all__ = [
     "AgentProfile",
     "BUILTIN_REALMS",
     "BootConfig",
+    "FrontendEntry",
     "LimitsConfig",
     "RealmEntry",
     "THINKING_LEVELS",

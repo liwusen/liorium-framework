@@ -13,6 +13,9 @@ from typing import Any
 
 from liorium.profile import AgentProfile
 
+LOCAL_VARS: dict[str, str] = {"conversation": "local"}
+"""CLI 直接跑单 Agent 时注入的变量（与 pool 的会话键互不相干）。"""
+
 from . import config as cfg
 
 PROFILE_NAME = "profile.json"
@@ -118,7 +121,7 @@ def ensure_profile(path: Path | str, *, provider_file: str | None = None) -> tup
 
 def load(path: Path | str, *, env: Mapping[str, str] | None = None) -> AgentProfile:
     """加载 + 全量校验（等价 ``AgentProfile.load``，留一个 CLI 入口便于 patch）。"""
-    return AgentProfile.load(path, env=env)
+    return AgentProfile.load(path, env=env, vars=LOCAL_VARS)
 
 
 # ---------------------------------------------------------------------------

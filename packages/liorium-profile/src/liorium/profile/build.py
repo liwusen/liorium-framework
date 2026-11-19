@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from liorium.agent import AgentSpec, BootSpec, LioriumAgent, Limits, RealmSpec
+from liorium.frontend import FrontendBinding
 from liorium.provider import ChatModelPool, ProviderConfigError, ProviderRegistry
 
 from .errors import ProfileBuildError
@@ -25,6 +26,8 @@ class ProfileBuild:
     realm_factories: dict[str, Any]
     registry: ProviderRegistry
     pool: ChatModelPool
+    frontends: tuple[FrontendBinding, ...] = ()
+    """profile 里解析出的前端条目（按声明序）；实例由池在启动期按会话创建。"""
 
     def create_agent(self, **ports: Any) -> LioriumAgent:
         """按这份编译结果创建 Agent（未 ``start()``）；``ports`` 转发给 ``LioriumAgent``。"""
@@ -105,6 +108,7 @@ def build_profile(
         realm_factories=dict(profile.realm_factories),
         registry=registry,
         pool=pool,
+        frontends=tuple(profile.frontend_bindings.values()),
     )
 
 

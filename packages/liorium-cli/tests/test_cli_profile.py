@@ -149,3 +149,14 @@ def test_realm_helpers(tmp_path: Path) -> None:
     assert prof.find_realm(data, "todo") is None
     prof.set_realm_enabled(data, "todo", True, prof.TODO_REALM)
     assert prof.find_realm(data, "todo") is not None
+
+
+def test_load_profile_injects_local_conversation(tmp_path: Path) -> None:
+    """单 Agent 模式也支持 ``${conversation}``（池里由路由注入，CLI 注入 local）。"""
+    path = tmp_path / "profile.json"
+    path.write_text(
+        json.dumps({"version": 1, "id": "cli", "inbox": "agents/${conversation}"}),
+        encoding="utf-8",
+    )
+    profile = prof.load(path)
+    assert profile.inbox == "agents/local"

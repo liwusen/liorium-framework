@@ -19,8 +19,12 @@ members = [
     "liorium-core",
     "liorium-core-tool",
     "liorium-core-tool-realm",
+    "liorium-frontend-base",
+    "liorium-frontend-wechat",
+    "liorium-gateway",
     "liorium-mcp",
     "liorium-memory",
+    "liorium-pool",
     "liorium-profile",
     "liorium-provider-manager",
     "liorium-realm-base",
@@ -966,6 +970,7 @@ dependencies = [
 
 [package.optional-dependencies]
 all = [
+    { name = "cryptography" },
     { name = "langchain-anthropic" },
     { name = "langchain-google-genai" },
     { name = "langchain-openai" },
@@ -974,6 +979,7 @@ all = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "pillow" },
+    { name = "qrcode" },
 ]
 anthropic = [
     { name = "langchain-anthropic" },
@@ -995,6 +1001,10 @@ vector = [
     { name = "numpy", version = "2.4.6", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "numpy", version = "2.5.4", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
 ]
+wechat = [
+    { name = "cryptography" },
+    { name = "qrcode" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -1003,8 +1013,12 @@ dev = [
     { name = "liorium-core" },
     { name = "liorium-core-tool" },
     { name = "liorium-core-tool-realm" },
+    { name = "liorium-frontend-base" },
+    { name = "liorium-frontend-wechat", extra = ["media", "qr"] },
+    { name = "liorium-gateway" },
     { name = "liorium-mcp" },
     { name = "liorium-memory", extra = ["vector"] },
+    { name = "liorium-pool" },
     { name = "liorium-profile" },
     { name = "liorium-provider-manager", extra = ["all"] },
     { name = "liorium-realm-base" },
@@ -1018,6 +1032,8 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite" },
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=42" },
+    { name = "cryptography", marker = "extra == 'wechat'", specifier = ">=42" },
     { name = "httpx", specifier = ">=0.27,<1" },
     { name = "langchain", specifier = ">=1.4,<1.5" },
     { name = "langchain-anthropic", marker = "extra == 'all'", specifier = ">=1.7,<2" },
@@ -1040,8 +1056,10 @@ requires-dist = [
     { name = "pillow", marker = "extra == 'images'", specifier = ">=10" },
     { name = "pydantic", specifier = ">=2.7,<3" },
     { name = "pyyaml", specifier = ">=6" },
+    { name = "qrcode", marker = "extra == 'all'", specifier = ">=7" },
+    { name = "qrcode", marker = "extra == 'wechat'", specifier = ">=7" },
 ]
-provides-extras = ["mcp", "vector", "openai", "anthropic", "google", "images", "all"]
+provides-extras = ["mcp", "vector", "openai", "anthropic", "google", "images", "wechat", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -1050,8 +1068,12 @@ dev = [
     { name = "liorium-core", editable = "packages/liorium-core" },
     { name = "liorium-core-tool", editable = "packages/liorium-core-tool" },
     { name = "liorium-core-tool-realm", editable = "packages/liorium-core-tool-realm" },
+    { name = "liorium-frontend-base", editable = "packages/liorium-frontend-base" },
+    { name = "liorium-frontend-wechat", extras = ["qr", "media"], editable = "packages/liorium-frontend-wechat" },
+    { name = "liorium-gateway", editable = "packages/liorium-gateway" },
     { name = "liorium-mcp", editable = "packages/liorium-mcp" },
     { name = "liorium-memory", extras = ["vector"], editable = "packages/liorium-memory" },
+    { name = "liorium-pool", editable = "packages/liorium-pool" },
     { name = "liorium-profile", editable = "packages/liorium-profile" },
     { name = "liorium-provider-manager", extras = ["all"], editable = "packages/liorium-provider-manager" },
     { name = "liorium-realm-base", editable = "packages/liorium-realm-base" },
@@ -1205,6 +1227,60 @@ requires-dist = [
 ]
 
 [[package]]
+name = "liorium-frontend-base"
+version = "0.3.1"
+source = { editable = "packages/liorium-frontend-base" }
+dependencies = [
+    { name = "liorium-agent" },
+    { name = "liorium-core" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "liorium-agent", editable = "packages/liorium-agent" },
+    { name = "liorium-core", editable = "packages/liorium-core" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "liorium-frontend-wechat"
+version = "0.3.1"
+source = { editable = "packages/liorium-frontend-wechat" }
+dependencies = [
+    { name = "httpx" },
+    { name = "liorium-frontend-base" },
+]
+
+[package.optional-dependencies]
+media = [
+    { name = "cryptography" },
+]
+qr = [
+    { name = "qrcode" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "cryptography", marker = "extra == 'media'", specifier = ">=42" },
+    { name = "httpx", specifier = ">=0.27,<1" },
+    { name = "liorium-frontend-base", editable = "packages/liorium-frontend-base" },
+    { name = "qrcode", marker = "extra == 'qr'", specifier = ">=7" },
+]
+provides-extras = ["qr", "media"]
+
+[[package]]
+name = "liorium-gateway"
+version = "0.3.1"
+source = { editable = "packages/liorium-gateway" }
+dependencies = [
+    { name = "liorium-pool" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "liorium-pool", editable = "packages/liorium-pool" }]
+
+[[package]]
 name = "liorium-mcp"
 version = "0.3.1"
 source = { editable = "packages/liorium-mcp" }
@@ -1253,11 +1329,13 @@ requires-dist = [
 provides-extras = ["vector"]
 
 [[package]]
-name = "liorium-profile"
+name = "liorium-pool"
 version = "0.3.1"
-source = { editable = "packages/liorium-profile" }
+source = { editable = "packages/liorium-pool" }
 dependencies = [
     { name = "liorium-agent" },
+    { name = "liorium-frontend-base" },
+    { name = "liorium-profile" },
     { name = "liorium-provider-manager" },
     { name = "pydantic" },
 ]
@@ -1265,6 +1343,27 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "liorium-agent", editable = "packages/liorium-agent" },
+    { name = "liorium-frontend-base", editable = "packages/liorium-frontend-base" },
+    { name = "liorium-profile", editable = "packages/liorium-profile" },
+    { name = "liorium-provider-manager", editable = "packages/liorium-provider-manager" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
+
+[[package]]
+name = "liorium-profile"
+version = "0.3.1"
+source = { editable = "packages/liorium-profile" }
+dependencies = [
+    { name = "liorium-agent" },
+    { name = "liorium-frontend-base" },
+    { name = "liorium-provider-manager" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "liorium-agent", editable = "packages/liorium-agent" },
+    { name = "liorium-frontend-base", editable = "packages/liorium-frontend-base" },
     { name = "liorium-provider-manager", editable = "packages/liorium-provider-manager" },
     { name = "pydantic", specifier = ">=2.7,<3" },
 ]
@@ -1358,6 +1457,7 @@ dependencies = [
     { name = "langchain-core" },
     { name = "liorium-core" },
     { name = "liorium-realm-base" },
+    { name = "liorium-vfs" },
 ]
 
 [package.metadata]
@@ -1365,6 +1465,7 @@ requires-dist = [
     { name = "langchain-core", specifier = ">=1.6,<1.7" },
     { name = "liorium-core", editable = "packages/liorium-core" },
     { name = "liorium-realm-base", editable = "packages/liorium-realm-base" },
+    { name = "liorium-vfs", editable = "packages/liorium-vfs" },
 ]
 
 [[package]]
@@ -2172,6 +2273,18 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/da/92/1446574745d74df0c92e6aa4a7b0b3130706a4142b2d1a5869f2eaa423c6/pyyaml-6.0.3-cp314-cp314t-musllinux_1_2_x86_64.whl", hash = "sha256:16249ee61e95f858e83976573de0f5b2893b3677ba71c9dd36b9cf8be9ac6d65", size = 829923, upload-time = "2025-09-25T21:32:54.537Z" },
     { url = "https://files.pythonhosted.org/packages/f0/7a/1c7270340330e575b92f397352af856a8c06f230aa3e76f86b39d01b416a/pyyaml-6.0.3-cp314-cp314t-win_amd64.whl", hash = "sha256:4ad1906908f2f5ae4e5a8ddfce73c320c2a1429ec52eafd27138b7f1cbe341c9", size = 174062, upload-time = "2025-09-25T21:32:55.767Z" },
     { url = "https://files.pythonhosted.org/packages/f1/12/de94a39c2ef588c7e6455cfbe7343d3b2dc9d6b6b2f40c4c6565744c873d/pyyaml-6.0.3-cp314-cp314t-win_arm64.whl", hash = "sha256:ebc55a14a21cb14062aa4162f906cd962b28e2e9ea38f9b4391244cd8de4ae0b", size = 149341, upload-time = "2025-09-25T21:32:56.828Z" },
+]
+
+[[package]]
+name = "qrcode"
+version = "8.2"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "colorama", marker = "sys_platform == 'win32'" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/8f/b2/7fc2931bfae0af02d5f53b174e9cf701adbb35f39d69c2af63d4a39f81a9/qrcode-8.2.tar.gz", hash = "sha256:35c3f2a4172b33136ab9f6b3ef1c00260dd2f66f858f24d88418a015f446506c", size = 43317, upload-time = "2025-05-01T15:44:24.726Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/dd/b8/d2d6d731733f51684bbf76bf34dab3b70a9148e8f2cef2bb544fccec681a/qrcode-8.2-py3-none-any.whl", hash = "sha256:16e64e0716c14960108e85d853062c9e8bba5ca8252c0b4d0231b9df4060ff4f", size = 45986, upload-time = "2025-05-01T15:44:22.781Z" },
 ]
 
 [[package]]

@@ -17,6 +17,7 @@ class LioriumAgent:
     async def refresh_realms(self, *, force=True) -> bool
     async def set_realm_enabled(self, realm_id, enabled) -> bool
     async def reset_dialog(self) -> None
+    async def compact_now(self) -> bool
     async def send_to_realm(self, realm_id, name, data=None, *,
                             origin="host", timeout=None) -> Any   # 2026-11-14
     def status(self) -> AgentStatus

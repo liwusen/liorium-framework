@@ -264,8 +264,9 @@ class ToolRuntime:
             found = self.vfs.resolve(path)
         except NodeNotFoundError:
             await self._assert_creatable(path)
-            # 新建路径的 ACK 由目录节点的 create_handler 返回（v1.1 投影目录）
-            ack = await self.vfs.write(path, content)
+            # 新建路径的 ACK 由目录节点的 create_handler 返回（v1.1 投影目录）。
+            # 必须走 write_async：能力包的 handler 往往要 await 落盘（todo / 子代理）。
+            ack = await self.vfs.write_async(path, content)
             return ack if isinstance(ack, str) and ack else None
         node = found.node
         if node.is_directory:

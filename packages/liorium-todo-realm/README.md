@@ -1,6 +1,6 @@
 # liorium-todo-realm
 
-状态化待办能力包：两个工具 + 一次持久的清单 + **每 50 个回合**的上下文提醒。
+状态化待办能力包：一个可写 VFS 文档 `todo://todo.md` + 一次持久的清单 + **每 50 个回合**的上下文提醒。
 
 ```bash
 uv add liorium-todo-realm
@@ -30,21 +30,33 @@ agent = LioriumAgent(
 realms=[RealmSpec(id="todo", config={"context_every": 10, "context_first": False})]
 ```
 
-## 两个工具
+## VFS 文档：`todo://todo.md`
 
-| 工具 | 作用 | 主要参数 |
-|---|---|---|
-| `todo` | 增 / 改 / 删 | `action`（`add`/`update`/`remove`）、`text`、`id`、`status` |
-| `todo_list` | 查 | `include_finished`（默认 `False`） |
+没有专用工具 —— 核心的 `read` / `write` / `edit` 就是操作界面（每个 Agent 有自己的 VFS，
+所以每个 Agent 也有自己的清单）：
 
 ```text
-todo(action="add", text="写周报")                  → 已添加 t1 [pending] 写周报
-todo(action="update", id="t1", status="processing") → 已更新 t1 [processing] 写周报
-todo(action="update", id="t1", status="finished")   → 已更新 t1 [finished] 写周报
-todo(action="remove", id="t1")                      → 已删除 t1：写周报
+read("todo://todo.md")                                    # 看清单
+write("todo://todo.md", 整份新内容)                        # 整份替换
+edit("todo://todo.md", "- [pending] t1 写周报", "- [processing] t1 写周报")   # 改状态
+edit("todo://todo.md", "- [pending] t1 写周报\n", "")      # 删掉这一条
 ```
 
-失败一律返回 `错误：…` 文本（不抛异常、不中断回合）——模型看得到原因，能自己改参数。
+规范格式（解析时忽略空行与 `#` 标题；其它行格式不对**整份拒绝**、状态不动）：
+
+```text
+# 待办
+
+- [processing] t2 回邮件
+- [pending] t1 写周报
+- [blocked] t3 等审批
+- [finished] t4 已完成
+```
+
+- 新条目可以不写 id（自动分配 `tN`）；已有条目必须保留 id，否则视为新条目；
+- 文档里删掉的行 = 删除待办；id 删除后**不复用**；
+- 写入成功返回一行计数（如 `未完成 3 条（pending 1 / processing 1 / blocked 1），已完成 1 条`）；
+  格式错误抛 `ValueError`，由 `write` / `edit` 显示成「写入失败」文本，不中断回合。
 
 ## 宿主消息：不经模型直接改待办（2026-11-14）
 
@@ -52,7 +64,7 @@ todo(action="remove", id="t1")                      → 已删除 t1：写周报
 
 ```python
 reply = await agent.send_to_realm("todo", "todo.add", {"text": "写周报"})
-# → "已添加 t1 [pending] 写周报"（与工具返回值一致）
+# → "已添加 t1 [pending] 写周报"（与 VFS 读出来的状态一致）
 
 await agent.send_to_realm("todo", "todo.update", {"id": "t1", "status": "finished"})
 await agent.send_to_realm("todo", "todo.remove", {"id": "t1"})
@@ -74,7 +86,7 @@ await agent.send_to_realm("todo", "todo.list", {"include_finished": False})
 | `blocked` | 卡在外部条件上 | 否（但注入时会一起列出来） |
 | `finished` | 完成 | 否 |
 
-工具入参大小写都收（`PROCESSING` / `processing` 等价）；状态文件里统一小写。
+文档里的状态大小写都收（`PROCESSING` / `processing` 等价）；状态文件里统一小写。
 
 ## 每 50 回合注入一次：只在真的有活时
 
@@ -105,7 +117,7 @@ user:      <context source="realm:todo" at="18:20">待办提醒：2 条未完成
            - [processing] t1 写周报
            - [pending] t2 回邮件
 
-           请按实际进度用 `todo` 工具更新状态：开始做 → processing；卡住 → blocked；做完 → finished。</context>
+           请按实际进度更新 `todo://todo.md` 里的状态：开始做 → processing；卡住 → blocked；做完 → finished。</context>
 assistant: …
 ```
 
@@ -127,22 +139,20 @@ assistant: …
 
 - `items` / `next_id` 由本包维护；`next_id` 保证删除后的 id **不复用**；
 - `__context_due__` 是框架保留键（双下划线前缀），realm 不要读写；
-- 每次工具写操作立刻落盘（`save()` = `update_many` + `flush`）；
+- 每次 VFS 写入立刻落盘（`save()` = `update_many` + `flush`）；
 - 状态文件损坏（未知状态 / 缺字段）⇒ `on_start()` 抛错，该 realm 标 `failed`
   并在 `status().realms[*].error` 里可见，其它 realm 照常。
 
 ## 依赖
 
 ```text
-liorium-core  ←  liorium-realm-base  ←  liorium-todo-realm
+liorium-core  ←  liorium-vfs  ←  liorium-realm-base  ←  liorium-todo-realm
 ```
 
-不依赖 `liorium.agent`、不依赖 `liorium-vfs`（本 realm 没有 VFS 挂载）。它是"能力包不必背
-Agent 运行时"的示范：`tests/test_architecture.py` 把允许面钉死在
-`{liorium.core, liorium.realm_base}`。
+不依赖 `liorium.agent`。它是"能力包不必背 Agent 运行时"的示范：
+`tests/test_architecture.py` 把允许面钉死在 `{liorium.core, liorium.vfs, liorium.realm_base}`。
 
 ## 不做
 
-- 没有 `todo://` 只读挂载（读走 `todo_list`）；
 - 没有优先级 / 截止时间 / 负责人（需要就扩 `Todo` 字段，或另写一个 realm —— 一个节奏一个 realm）；
-- 框架不会替你改状态：状态迁移由模型通过 `todo` 工具完成，提醒只是提醒。
+- 框架不会替你改状态：状态迁移由模型通过 `write` / `edit` 完成，提醒只是提醒。

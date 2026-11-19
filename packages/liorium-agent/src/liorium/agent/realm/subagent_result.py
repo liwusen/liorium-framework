@@ -5,7 +5,7 @@ faust 的 ``finalResultTool`` 对应物：每个子代理 Agent 装配**一份**
 立刻落盘（``subagents://<name>/finalResult.md``）并发 ``finalResult`` 事件。
 
 为什么不放进父的 ``SubagentRealm``：工具表是按 Agent 装配的 —— 父的
-``newSubagent`` / ``invokeSubagent`` 不该出现在子代理的工具里；而每个子代理
+建 / 启动子代理的写接口（``TASK.md`` / ``input.md``）不该出现在子代理的工具里；而每个子代理
 必须绑定到**自己的** ``ChildRecord``。所以它是 ``instance_scope="agent"``
 的独立 realm，由 ``SubagentRealm._ensure_agent()`` 用闭包工厂按子代理构造。
 """

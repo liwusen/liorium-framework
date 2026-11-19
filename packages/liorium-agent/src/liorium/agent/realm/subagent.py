@@ -1,31 +1,36 @@
-"""``SubagentRealm`` —— 子代理也是 ``LioriumAgent``，共享父的 vfs / memory。
+"""``SubagentRealm`` —— 子代理也是 ``LioriumAgent``，自带私有 VFS，共享记忆库。
 
 计划 §B1：顶层 Agent 与 Subagent 是**关系**差别，不是类别差别。
-计划 §D2：Subagent 共享父的 ``VirtualFileSystem`` 实例，靠命名空间约定隔离
-（子代理写 ``/subagents/<name>/``）。
+2026-11-18（替代 §D2）：每个 Agent 一棵私有 ``VirtualFileSystem``；树级 realm 的
+挂载由各自的 ``RealmManager`` 下发（数据同一份，挂载边各管各的）。子代理**看不到**
+父的 ``agent://`` 与 ``/subagents``。
 计划 §E2：没有通用 ``notify()`` 通道；需要对外报事的 realm 自己暴露 ``events()``。
 
-父工具（名字保持稳定，前端/模型侧不用改）：
+父侧界面（2026-11-18 改为 VFS 写接口）：
 
-- ``newSubagent`` / ``invokeSubagent`` / ``wait_for_subagent`` / ``stopSubagent`` / ``removeSubagent``
-- ``updateSubagent``（2026-11-08）：改工具集，**不用删库重建**
+- 建子代理：写 ``subagents://<name>/TASK.md``（内容即任务说明）；
+- 启动一回合：写 ``subagents://<name>/input.md``；
+- 改工具集：写 ``subagents://<name>/toolsets.md``；列表：``read subagents://``；
+- 工具只剩等待 / 叫停 / 删除：``wait_for_subagent`` / ``wait_for_subagents`` /
+  ``stopSubagent`` / ``removeSubagent``（无法用读或写表达的操作）。
 
 **完成通知**（2026-11-08）：子代理进入终态（done/error/stopped）时不再只走宿主侧
 ``events()``，还会排一条 ``ContextItem``；``context_every = 1`` 让它在下一回合自动
-以 context 出现在父模型的上下文里 —— 否则模型不主动 ``listSubagents`` 就永远不知道
+以 context 出现在父模型的上下文里 —— 否则模型不主动 ``read subagents://`` 就永远不知道
 子代理已经跑完了。
 
 **状态持久化**（2026-11-08，见 ``docs/design/subagent-state.md``）：名册与正文分开落盘 ——
 结构化元数据进 ``inbox/realm_state/subagents.json``（框架的 ``JsonStateStore``），
 任务 / 转录 / 结果进 ``inbox/subagents/<name>/{TASK,output,finalResult}.md``。
 写序固定为「先正文、后名册」：崩在中间只会状态旧一点，不会出现"done 但结果空"。
-进程重启后上次仍在跑的记录标 ``interrupted``，再次 ``invokeSubagent`` 会接着它自己的
+进程重启后上次仍在跑的记录标 ``interrupted``，再次写 ``input.md`` 会接着它自己的
 ``checkpoint.db`` 继续对话。
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import gc
 import json
 import re
@@ -38,7 +43,7 @@ from typing import TYPE_CHECKING, Any, AsyncIterator, Mapping
 from langchain_core.tools import tool
 
 from liorium.core.log import get_logger
-from liorium.core.types import ContextItem, Text
+from liorium.core.types import ContextItem, Text, VfsContent, content_to_text
 from liorium.vfs.fs import VirtualFileSystem
 from liorium.vfs.node import VfsMount, VfsNode
 
@@ -64,8 +69,10 @@ _CHILDREN_KEY = "children"
 _TASK_FILE = "TASK.md"
 _OUTPUT_FILE = "output.md"
 _RESULT_FILE = "finalResult.md"
+_INPUT_FILE = "input.md"
+_TOOLSETS_FILE = "toolsets.md"
 
-_RESTART_ERROR = "进程重启，该回合已中断（可再次 invokeSubagent 接着对话继续）"
+_RESTART_ERROR = "进程重启，该回合已中断（可再次写 subagents://<name>/input.md 接着对话继续）"
 
 
 def _as_float(value: Any) -> float | None:
@@ -73,6 +80,16 @@ def _as_float(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
     return float(value)
+
+
+def _payload(raw: str) -> dict[str, Any]:
+    """解析内部 JSON 返回；``ok=False`` 变成可读异常（VFS 写入会显示它）。"""
+    data = json.loads(raw)
+    if not isinstance(data, dict):
+        raise ValueError(f"内部返回不是 JSON 对象: {raw!r}")
+    if not data.get("ok"):
+        raise ValueError(str(data.get("error") or "未知错误"))
+    return data
 
 
 def _write_text(path: Path, text: str) -> None:
@@ -98,6 +115,8 @@ class ChildRecord:
     final_result: str = ""
     final_result_from_tool: bool = False
     """本回合是否由 ``finalResultTool`` 显式写过结论（运行期字段，不落名册）。"""
+    last_input: str = ""
+    """最近一次 ``input.md`` 的消息（运行期字段，不落名册）。"""
     created_at: float | None = None
     started_at: float | None = None
     finished_at: float | None = None
@@ -189,6 +208,8 @@ class SubagentRealm(BaseRealm):
         # 挂载点 /subagents 直接挂这个 VFS：它的根就是子代理命名空间，
         # 所以每个子代理目录直接是 root.children[name]（不要再套一层 "subagents" 目录）。
         self._vfs.root.description = "子代理命名空间"
+        # 写 ``subagents://<name>/TASK.md`` = 建子代理（不需要专用工具）。
+        self._vfs.root.create_handler = self._create_from_vfs
 
     # ------------------------------------------------------------------
     # Realm 协议
@@ -200,20 +221,27 @@ class SubagentRealm(BaseRealm):
     def prompt_fragment(self) -> str:
         return (
             "## 子代理\n\n"
-            "- `newSubagent(name, prompt)` 建一个子代理：它是同类的 Agent，只听你给的任务，"
-            "产出写在 `subagents://<name>/finalResult.md`。\n"
-            "- `invokeSubagent(name, message)` 启动它（异步，立刻返回）；之后可以用 "
-            "`wait_for_subagent(name)` 等一个，或 `wait_for_subagents(names)` 一次等多个，"
-            "也可以先干别的。\n"
+            "- 建子代理：`write subagents://<name>/TASK.md`，内容是它的完整任务说明"
+            "（它看不到你的对话历史，任务必须自包含）。`name` 只能含字母、数字、`_`、`-`，"
+            "字母数字开头，≤32 字符。\n"
+            "- 启动：`write subagents://<name>/input.md`（内容即一条消息），异步返回；之后可以用 "
+            "`wait_for_subagent(name)` 等一个，或 `wait_for_subagents(names, mode=\"all\"|\"any\")` "
+            "一次等多个，也可以先干别的。\n"
+            "- 查看：`read subagents://` 列全部；`read subagents://<name>/overview.md` 看状态与工具集，"
+            "`output.md` 是逐字转录（运行中会增长），`finalResult.md` 是结论（跑完才完整）。\n"
+            "- 改工具集：写 `subagents://<name>/toolsets.md`（逗号分隔，例如 "
+            "`read,search,find,write,edit`）；改任务说明：再写 `TASK.md`。"
+            "**运行中写这两个、或再写 `input.md`，都会被拒绝**（先等结束或 `stopSubagent`），"
+            "改动下次启动生效。\n"
+            "- 子代理有自己的 VFS：看不到你的 `agent://` 节点、`/subagents` 和你的 `todo://`；"
+            "工作区文件、`/memories`、`/skills` 是共享的。要让它读某份内容，就写进 "
+            "`TASK.md`/`input.md`，或先落到工作区文件。\n"
             "- 多个子代理可以同时运行（没有数量上限）；给它们互不依赖的任务才能真并行。\n"
-            "- `stopSubagent(name)` 叫停，`removeSubagent(name)` 删除，"
-            "`updateSubagent(name, toolsets)` 改它的工具集（不用删库重建，对话历史保留）。\n"
-            "- 给子代理的任务要**自包含**：它看不到你的对话历史，只知道你写在 `prompt` 里的内容。\n"
+            "- `stopSubagent(name)` 叫停（已产生的输出保留），`removeSubagent(name)` 删除（不可恢复）。\n"
             "- 任务 / 转录 / 结果都在 `subagents://<name>/` 下，**进程重启后仍在**；"
-            "同名子代理再次 invoke 会接着它上次的对话继续。\n"
-            "- 适用条件：任务能独立完成、且过程不需要你逐句看到；简单的读文件/搜索别开子代理。\n"
-            "- 子代理跑完（完成 / 失败 / 被叫停）会自动给你一条 `context` 提示，不用反复 "
-            "`listSubagents` 查进度。"
+            "同名子代理再次写 `input.md` 会接着它上次的对话继续。\n"
+            "- 子代理跑完（完成 / 失败 / 被叫停）会自动给你一条 `context` 提示，不用反复查进度。\n"
+            "- 适用条件：任务能独立完成、且过程不需要你逐句看到；简单的读文件/搜索别开子代理。"
         )
 
     def context_items(self, turn: TurnInfo) -> list[ContextItem]:
@@ -439,16 +467,6 @@ class SubagentRealm(BaseRealm):
         realm = self
 
         @tool
-        async def newSubagent(name: str, prompt: str, toolsets: str = "") -> str:
-            """创建子代理。name 只能含字母数字下划线连字符；prompt 是它的完整任务说明（它看不到你的历史）。工具集用逗号分隔，默认 read,search,find,write,edit。同名子代理若目录已存在，会接着它上次的对话继续。"""
-            return await realm.create_child(name, prompt, toolsets=toolsets)
-
-        @tool
-        async def invokeSubagent(name: str, message: str) -> str:
-            """启动子代理执行任务（异步返回）。结果稍后用 wait_for_subagent 取，或读 subagents://<name>/finalResult.md。"""
-            return await realm.invoke_child(name, message)
-
-        @tool
         async def wait_for_subagent(name: str, timeout: float = 600.0) -> str:
             """等待子代理完成并返回最终结果（超时返回当前状态与已有输出）。"""
             return await realm.wait_child(name, timeout=timeout)
@@ -470,29 +488,7 @@ class SubagentRealm(BaseRealm):
             """删除子代理及其目录（含对话记录与产出，不可恢复）。"""
             return await realm.remove_child(name)
 
-        @tool
-        async def updateSubagent(name: str, toolsets: str) -> str:
-            """改子代理的工具集（不用删库重建）。toolsets 逗号分隔，如 `read,search,find,write,edit,execute`；下次 invokeSubagent 生效，已有对话历史保留。"""
-            return await realm.update_child(name, toolsets=toolsets)
-
-        @tool
-        async def listSubagents() -> str:
-            """列出所有子代理的名称、状态与输出长度（含进程重启后恢复的）。"""
-            return json.dumps(
-                {"subagents": [r.overview() for r in realm.children.values()]},
-                ensure_ascii=False,
-            )
-
-        return [
-            newSubagent,
-            invokeSubagent,
-            wait_for_subagent,
-            wait_for_subagents,
-            stopSubagent,
-            removeSubagent,
-            updateSubagent,
-            listSubagents,
-        ]
+        return [wait_for_subagent, wait_for_subagents, stopSubagent, removeSubagent]
 
     # ------------------------------------------------------------------
     # 生命周期实现
@@ -642,10 +638,99 @@ class SubagentRealm(BaseRealm):
         node.add_child(
             VfsNode(
                 name="TASK.md",
+                description="任务说明：写它 = 改任务（空闲时重建 Agent）",
                 provider=lambda _n, r=record: Text(r.system_prompt),
+                write_handler=functools.partial(self._write_task, record),
             )
         )
+        node.add_child(
+            VfsNode(
+                name="input.md",
+                description="写它 = 启动一回合（内容即消息）",
+                provider=lambda _n, r=record: Text(r.last_input or "（尚未启动）"),
+                write_handler=functools.partial(self._write_input, record),
+            )
+        )
+        node.add_child(
+            VfsNode(
+                name="toolsets.md",
+                description="工具集（逗号分隔）：写它 = 改工具集",
+                provider=lambda _n, r=record: Text(", ".join(r.toolsets)),
+                write_handler=functools.partial(self._write_toolsets, record),
+            )
+        )
+        # 子代理目录是投影：只接受上面三个文件名，别让临时节点混进来（它们不会落盘）。
+        node.create_handler = functools.partial(self._reject_unknown_child_file, record)
         self._vfs.root.add_child(node)
+
+    # ------------------------------------------------------------------
+    # VFS 写入口：不需要专用工具
+    # ------------------------------------------------------------------
+
+    async def _create_from_vfs(self, _node: VfsNode, relative: str, content: VfsContent) -> str:
+        """写 ``subagents://<name>/TASK.md`` = 建子代理。"""
+        parts = [part for part in relative.split("/") if part]
+        if len(parts) != 2 or parts[1] != _TASK_FILE:
+            raise ValueError(
+                f"只能写 subagents://<name>/{_TASK_FILE} 来创建子代理（收到 {relative!r}）"
+            )
+        result = _payload(await self.create_child(parts[0], self._require_text(content, _TASK_FILE)))
+        message = f"已创建子代理 {result.get('name')}（工具集 {', '.join(result.get('toolsets') or [])}）"
+        if result.get("resumed"):
+            message += "；目录已存在，接着上次的对话"
+        if result.get("warning"):
+            message += f"\n⚠ {result['warning']}"
+        return message
+
+    async def _write_task(self, record: ChildRecord, _node: VfsNode, content: VfsContent) -> str:
+        """改任务说明：空闲时重建 Agent（下次 invoke 用新提示词），运行中拒绝。"""
+        text = self._require_text(content, f"{record.name}/{_TASK_FILE}")
+        if record.status == "running":
+            raise ValueError(f"子代理正在运行: {record.name}；先 stopSubagent 或等它结束")
+        record.system_prompt = text
+        if record.agent is not None:
+            agent, record.agent = record.agent, None
+            await self._close_agent(agent)
+        await self._safe_sync(record)
+        return f"已更新 {record.name} 的任务说明（下次 invoke 生效）"
+
+    async def _write_input(self, record: ChildRecord, _node: VfsNode, content: VfsContent) -> str:
+        """写 input.md = 启动一回合（异步；结果到 finalResult.md / wait_for_subagent）。"""
+        text = self._require_text(content, f"{record.name}/{_INPUT_FILE}")
+        result = _payload(await self.invoke_child(record.name, text))
+        record.last_input = text
+        return f"已启动子代理 {record.name}（{result.get('agent_id')}）"
+
+    async def _write_toolsets(
+        self, record: ChildRecord, _node: VfsNode, content: VfsContent
+    ) -> str:
+        """写 toolsets.md = 改工具集（不删目录、对话历史保留）。"""
+        text = self._require_text(content, f"{record.name}/{_TOOLSETS_FILE}")
+        data = _payload(await self.update_child(record.name, toolsets=text))
+        names = ", ".join(data.get("toolsets") or [])
+        message = (
+            f"子代理 {record.name} 的工具集未变化: {names}"
+            if data.get("changed") is False
+            else f"已更新子代理 {record.name} 的工具集: {names}"
+        )
+        if data.get("warning"):
+            message += f"\n⚠ {data['warning']}"
+        return message
+
+    async def _reject_unknown_child_file(
+        self, record: ChildRecord, _node: VfsNode, relative: str, _content: VfsContent
+    ) -> str:
+        raise ValueError(
+            f"子代理 {record.name} 的目录只接受 {_TASK_FILE} / {_INPUT_FILE} / "
+            f"{_TOOLSETS_FILE}（收到 {relative!r}）"
+        )
+
+    @staticmethod
+    def _require_text(content: VfsContent, label: str) -> str:
+        text = content_to_text(content) if content is not None else None
+        if text is None or not text.strip():
+            raise ValueError(f"{label} 需要非空文本内容")
+        return text.strip()
 
     async def _ensure_agent(self, record: ChildRecord) -> "LioriumAgent":
         existing = record.agent
@@ -699,7 +784,8 @@ class SubagentRealm(BaseRealm):
             spec=spec,
             model_factory=self.parent.model_factory,
             compact_model_factory=self.parent.compact_model_factory,
-            vfs=self.parent.vfs,
+            # 私有 VFS：树级 realm 的挂载由它自己的 manager 逐条下发；
+            # ``/subagents`` 与父的 ``agent://`` 都不继承（2026-11-18）。
             memory=self.parent.memory,
             realm_factories=factories,
             artifacts=self.parent.artifacts,

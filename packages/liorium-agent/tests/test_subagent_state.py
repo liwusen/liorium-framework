@@ -3,6 +3,7 @@
 设计见 ``docs/design/subagent-state.md``：结构化元数据进
 ``inbox/realm_state/subagents.json``，任务/转录/结果进
 ``inbox/subagents/<name>/{TASK,output,finalResult}.md``。
+父侧操作走 ``subagents://``：写 ``TASK.md`` 建/改任务、写 ``input.md`` 启动。
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ import pytest
 from langchain_core.messages import AIMessage, HumanMessage
 
 from liorium.agent import AgentSpec, Limits, RealmSpec, LioriumAgent
+from liorium.core.types import Text
 from liorium_testkit import collect_turn, make_scripted_factory
 
 
@@ -53,6 +55,19 @@ def realm_status(agent: LioriumAgent, realm_id: str = "subagents"):
     return next(item for item in agent.status().realms if item.id == realm_id)
 
 
+async def create_child(
+    agent: LioriumAgent, name: str, prompt: str, *, toolsets: str = ""
+) -> str:
+    ack = await agent.vfs.write_async(f"/subagents/{name}/TASK.md", Text(prompt))
+    if toolsets:
+        await agent.vfs.write_async(f"/subagents/{name}/toolsets.md", Text(toolsets))
+    return ack
+
+
+async def invoke_child(agent: LioriumAgent, name: str, message: str) -> str:
+    return await agent.vfs.write_async(f"/subagents/{name}/input.md", Text(message))
+
+
 async def run_child(
     agent: LioriumAgent,
     *,
@@ -62,16 +77,10 @@ async def run_child(
     toolsets: str = "read,find",
 ) -> dict:
     """建一个子代理并跑完一个回合，返回 ``wait_for_subagent`` 的结果。"""
-    tools = tools_of(agent)
-    created = json.loads(
-        await tools["newSubagent"].ainvoke(
-            {"name": name, "prompt": prompt, "toolsets": toolsets}
-        )
-    )
-    assert created["ok"] is True, created
-    await tools["invokeSubagent"].ainvoke({"name": name, "message": message})
+    assert "已创建子代理" in await create_child(agent, name, prompt, toolsets=toolsets)
+    assert "已启动子代理" in await invoke_child(agent, name, message)
     waited = json.loads(
-        await tools["wait_for_subagent"].ainvoke({"name": name, "timeout": 30})
+        await tools_of(agent)["wait_for_subagent"].ainvoke({"name": name, "timeout": 30})
     )
     assert waited["ok"] is True, waited
     return waited
@@ -103,10 +112,11 @@ async def test_registry_and_texts_survive_restart(agent_workspace: Path) -> None
     second = make_parent(agent_workspace, ["不该被调用"])
     await second.start()
     try:
-        listed = json.loads(await tools_of(second)["listSubagents"].ainvoke({}))
-        assert [item["name"] for item in listed["subagents"]] == ["r1"]
-        assert listed["subagents"][0]["status"] == "done"
-        assert listed["subagents"][0]["toolsets"] == ["read", "find"]
+        overview = json.loads(await second.vfs.read_text("/subagents/r1/overview.md"))
+        assert overview["name"] == "r1"
+        assert overview["status"] == "done"
+        assert overview["toolsets"] == ["read", "find"]
+        assert "r1" in [node.name for node in await second.vfs.list("/subagents")]
 
         # 重启后不用重跑就能拿到结果（VFS 投影与工具返回一致）
         assert "42" in await second.vfs.read_text("/subagents/r1/finalResult.md")
@@ -163,13 +173,9 @@ async def test_invoke_after_restart_continues_conversation(agent_workspace: Path
     second = make_parent(agent_workspace, ["再来一次：49"])
     await second.start()
     try:
-        tools = tools_of(second)
-        started = json.loads(
-            await tools["invokeSubagent"].ainvoke({"name": "r1", "message": "再查 7x7"})
-        )
-        assert started["ok"] is True
+        assert "已启动子代理" in await invoke_child(second, "r1", "再查 7x7")
         waited = json.loads(
-            await tools["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 30})
+            await tools_of(second)["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 30})
         )
         assert waited["ok"] is True and "49" in waited["final_result"]
 
@@ -205,15 +211,8 @@ async def test_new_subagent_reports_resumed_when_directory_exists(
     await second.start()
     try:
         assert second._subagent_realm.children == {}
-        created = json.loads(
-            await tools_of(second)["newSubagent"].ainvoke({"name": "r1", "prompt": "再来"})
-        )
-        assert created["ok"] is True
-        assert created["resumed"] is True
-        fresh = json.loads(
-            await tools_of(second)["newSubagent"].ainvoke({"name": "r2", "prompt": "新的"})
-        )
-        assert fresh["resumed"] is False
+        assert "接着上次的对话" in await create_child(second, "r1", "再来")
+        assert "接着上次的对话" not in await create_child(second, "r2", "新的")
     finally:
         await second.close()
 
@@ -250,10 +249,8 @@ async def test_restored_children_count_against_max_children(agent_workspace: Pat
     await second.start()
     try:
         assert list(second._subagent_realm.children) == ["only"]
-        too_many = json.loads(
-            await tools_of(second)["newSubagent"].ainvoke({"name": "extra", "prompt": "p"})
-        )
-        assert too_many["ok"] is False and "上限" in too_many["error"]
+        with pytest.raises(ValueError, match="上限"):
+            await create_child(second, "extra", "p")
     finally:
         await second.close()
 
@@ -293,10 +290,9 @@ async def test_realm_toggle_keeps_children(agent_workspace: Path) -> None:
         assert sorted(agent._subagent_realm._vfs.root.children) == ["r1"]
         assert "42" in await agent.vfs.read_text("/subagents/r1/finalResult.md")
 
-        tools = tools_of(agent)
-        await tools["invokeSubagent"].ainvoke({"name": "r1", "message": "第二轮"})
+        assert "已启动子代理" in await invoke_child(agent, "r1", "第二轮")
         waited = json.loads(
-            await tools["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 30})
+            await tools_of(agent)["wait_for_subagent"].ainvoke({"name": "r1", "timeout": 30})
         )
         assert waited["ok"] is True and "第二轮回答" in waited["final_result"]
     finally:

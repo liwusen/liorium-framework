@@ -331,7 +331,9 @@ publish(event) -> None                     # 广播
 ## 7. 重写对齐结论
 
 1. **子代理 = 关系，不是类别**（B1）：同一 `LioriumAgent`，差异只在 `parent`/`lifecycle_owner`/`accepts_external_turns`；`SubagentManager` 收敛为 `SubagentRealm`，五个工具的语义与返回结构按 §2 保持兼容。
-2. **共享 VFS、独立身份**（D2）：共享父实例；`/subagents/<name>/` 命名空间约定取代"无隔离"，但不靠权限检查；`subagents://` 成为挂载点，投影惰性求值。
+2. **私有 VFS、独立身份**（D2，2026-11-18 修订）：每个 Agent 一棵 `VirtualFileSystem`；
+   子代理看不到父的 `agent://` 与 `/subagents`。树级 realm（memory / skills / mcp）仍是
+   同一实例，挂载由各 manager 逐棵下发（一份数据、各自的边）。
 3. **`run()` 取代进程级广播**（E1/E2）：§3.2 的 13 种 `type` 与字段是前端契约（计划 §3.5 已冻结），`agent_id` 由宿主注入；`events.py` 这 60 行**不迁移**。
 4. **`subagents.json` 不冻结**（§3.7）：建议只留 `finalResult`/`lastError` 这类结论，过程事件不落盘；若保留恢复能力，必须先修 P1（先快照后关停）。
 5. **测试是可转移资产**（F6）：§5 的断言（尤其 5.1-5、5.1-6、5.2-4、5.2-5、5.2-6）应原样跑绿 —— 它们是"事件归一化格式"、"VFS 文本格式"、"广播与重建解耦"、"慢消费者保最新"的回归锁。

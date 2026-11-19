@@ -196,8 +196,10 @@ async def test_capability_realms_wired_by_default(tmp_path: Path) -> None:
         assert session.agent.spec.realm_ids == ("core", "memory", "skills", "todo", "subagents")
         names = {tool.name for tool in session.agent.tools}
         assert CORE_TOOLS <= names
-        assert {"memory_search", "list_skills", "todo", "todo_list", "newSubagent", "invokeSubagent"} <= names
-        assert {"/memories", "/skills", "/subagents"} <= set(session.agent.vfs.mounts)
+        assert {"memory_search", "list_skills", "wait_for_subagent", "removeSubagent"} <= names
+        assert "todo" not in names and "todo_list" not in names
+        assert "newSubagent" not in names and "invokeSubagent" not in names
+        assert {"/memories", "/skills", "/subagents", "/todo"} <= set(session.agent.vfs.mounts)
         status = session.agent.status()
         assert {r.id for r in status.realms} == {"core", "memory", "skills", "todo", "subagents"}
         assert all(r.state == "running" for r in status.realms)
@@ -397,10 +399,11 @@ async def test_todo_command_lists_items(tmp_path: Path, capsys) -> None:
     session, _ = make_session(tmp_path, input_lines=["/todo", "/todo all", "/exit"])
     await session.start()
     try:
-        tool = next(tool for tool in session.agent.tools if tool.name == "todo")
-        await tool.ainvoke({"action": "add", "text": "写周报"})
-        await tool.ainvoke({"action": "add", "text": "回邮件"})
-        await tool.ainvoke({"action": "update", "id": "t2", "status": "processing"})
+        await session.agent.send_to_realm("todo", "todo.add", {"text": "写周报"})
+        await session.agent.send_to_realm("todo", "todo.add", {"text": "回邮件"})
+        await session.agent.send_to_realm(
+            "todo", "todo.update", {"id": "t2", "status": "processing"}
+        )
         await session.repl()
         # 状态行显示待办摘要与下次提醒回合
         await session.handle_command("/status")
@@ -439,15 +442,15 @@ async def test_realm_command_lists_and_toggles(tmp_path: Path, capsys) -> None:
         assert session.agent.epoch.value == epoch
 
         await session.handle_command("/realm disable todo")
-        assert "todo" not in {tool.name for tool in session.agent.tools}
         assert session.agent.realms.record("todo").state == "stopped"
+        assert "/todo" not in session.agent.vfs.mounts
         assert session.agent.epoch.value == epoch + 1
 
         await session.handle_command("/todo")  # 停用后给恢复提示，而不是「未启用」
         await session.handle_command("/realm todo")
         await session.handle_command("/realm enable todo")
-        assert "todo" in {tool.name for tool in session.agent.tools}
         assert session.agent.realms.record("todo").state == "running"
+        assert "/todo" in session.agent.vfs.mounts
         assert session.agent.epoch.value == epoch + 2
     finally:
         await session.close()
@@ -632,7 +635,7 @@ async def test_subagents_can_be_disabled(tmp_path: Path, capsys) -> None:
     await session.start()
     try:
         assert session.agent.spec.realm_ids == ("core",)
-        assert "newSubagent" not in {tool.name for tool in session.agent.tools}
+        assert "wait_for_subagent" not in {tool.name for tool in session.agent.tools}
         assert session.subagents is None
         await session.handle_command("/subagent")
     finally:

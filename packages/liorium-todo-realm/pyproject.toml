@@ -18,16 +18,18 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 dependencies = [
-    # 只依赖 core（ContextItem / 错误）与 realm 契约包；**不**依赖 liorium-agent / liorium-vfs：
-    # 这个 realm 没有 VFS 挂载，正是"能力包不必背 Agent 运行时"的示范。
+    # 依赖 core（ContextItem / 错误 / 文本内容）与 realm 契约包；挂载用 liorium-vfs：
+    # 这个 realm 的可写文档就是 VFS 节点，但**不**依赖 liorium-agent。
     "liorium-core",
     "liorium-realm-base",
+    "liorium-vfs",
     "langchain-core>=1.6,<1.7",
 ]
 
 [tool.uv.sources]
 liorium-core = { workspace = true }
 liorium-realm-base = { workspace = true }
+liorium-vfs = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

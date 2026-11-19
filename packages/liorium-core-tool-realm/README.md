@@ -60,7 +60,7 @@ CLI 里等价于 profile 的 `toolsets.default = ["read", "find"]`；profile 里
 ## 实例作用域
 
 `instance_scope="agent"`：本 realm 无挂载、无外部连接、无状态，每个 Agent（含子代理）各建一份
-是安全的。子代理因此可以用 `newSubagent(toolsets="read,find")` 拿到不同的子集，
+是安全的。子代理因此可以用 `subagents://<name>/toolsets.md` 拿到不同的子集，
 而父 Agent 仍可持有全部六个工具。
 
 ## 测试

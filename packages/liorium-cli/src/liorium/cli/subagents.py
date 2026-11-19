@@ -363,7 +363,7 @@ def render_list(ui: Ui, realm: Any, monitor: SubagentMonitor | None) -> None:
     children: dict[str, Any] = dict(getattr(realm, "children", {}) or {})
     names = sorted(set(children) | set(monitor.names() if monitor is not None else ()))
     if not names:
-        ui.info("还没有子代理。让 Agent 用 newSubagent / invokeSubagent 创建。")
+        ui.info("还没有子代理。让 Agent 写 subagents://<name>/TASK.md 创建。")
         return
 
     ui.writeln()

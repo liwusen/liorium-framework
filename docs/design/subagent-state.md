@@ -1,7 +1,7 @@
 # 子代理状态持久化（`SubagentRealm`）
 
 > 2026-11-08 设计。解决的问题：子代理**名册只在内存**。进程一重启，`subagents://` 空了、
-> `listSubagents` 空了、`wait_for_subagent` 说"没有子代理"——可磁盘上它们的对话
+> `read subagents://` 空了、`wait_for_subagent` 说"没有子代理"——可磁盘上它们的对话
 > （`<child>/checkpoint.db`）、它们自己的 realm 状态（`<child>/realm_state/`）都还在。
 
 ## 1. 只补缺的那一环
@@ -78,7 +78,7 @@ idle ──invoke──▶ running ──done───▶ done
 `interrupted` 是独立状态，不是 `stopped` 换个说法：
 
 - 用户没有叫停它，宿主不该把"上次被重启打断"和"我叫它停的"混为一谈；
-- 它**可以直接 `invokeSubagent` 重启**（接着它自己的对话继续），`stopped` 也可以；
+- 它**可以直接写 `input.md` 重启**（接着它自己的对话继续），`stopped` 也可以；
 - `wait_for_subagent` 对它返回 `ok=false`、`status="interrupted"`（没有结果就是没有）。
 
 恢复时会把这个新状态**回写名册**，否则 `/subagent` 会一直显示"运行中"。
@@ -88,7 +88,7 @@ idle ──invoke──▶ running ──done───▶ done
 - 在 `SubagentRealm.start()` 里恢复（`RealmManager.start()` 随后才挂 `/subagents`），
   所以重启后 `/subagent`、`subagents://<name>/finalResult.md` 立刻可用；
 - 恢复只重建 `ChildRecord` 与正文，**不**重建子 Agent（`agent=None`）。下次
-  `invokeSubagent` 才 lazily `start()` 一个 `LioriumAgent`，inbox / id / thread 都对得上
+  写 `input.md` 才 lazily `start()` 一个 `LioriumAgent`，inbox / id / thread 都对得上
   ⇒ checkpoint 自然接上，`seed_system_prompt` 用 `TASK.md` 重写 system 段并保留历史；
 - `max_children` 把恢复的算进去（重启不会凭空多出额度）；
 - 名册 JSON 坏掉 ⇒ 沿用 `JsonStateStore` 的既有语义：整个 realm `failed`，
@@ -106,8 +106,8 @@ idle ──invoke──▶ running ──done───▶ done
 - `remove_child()`：等收尾 → 关 Agent（`asyncio.shield`，不被取消打断）→ 删目录 → 回写名册。
   删除前校验目标必须是 `inbox/subagents/<name>`；删不掉就保留记录并返回 `ok=false`，
   不假装删了；
-- `newSubagent` 撞上"目录在、名册没有"（上次崩在两次写入之间 / 删失败）时返回
-  `"resumed": true`，让模型知道旧对话还在。
+- 写 `subagents://<name>/TASK.md` 撞上"目录在、名册没有"（上次崩在两次写入之间 / 删失败）时
+  返回 ACK「接着上次的对话」，让模型知道旧对话还在。
 
 ## 7. 已知限制
 
@@ -121,12 +121,12 @@ idle ──invoke──▶ running ──done───▶ done
 
 `packages/liorium-agent/tests/test_subagent_state.py`（10 条）：
 
-- 名册与三份正文活过重启，`listSubagents` / `wait_for_subagent` / `subagents://` 都能读到；
+- 名册与三份正文活过重启，`read subagents://` / `wait_for_subagent` / `subagents://` 都能读到；
 - `finalResultTool` 写的结论与 `output.md` 的逐字转录不同，且跨重启存活；
 - 名册里**没有**转录正文（元数据与正文分家）；
 - 上次 `running` ⇒ 重启后 `interrupted`，且名册被回写；
-- 重启后 `invokeSubagent` 接着上次对话（子 Agent 历史里能看到重启前那条 user 消息）；
-- 目录在、名册无 ⇒ `newSubagent` 返回 `resumed: true`；
+- 重启后写 `input.md` 接着上次对话（子 Agent 历史里能看到重启前那条 user 消息）；
+- 目录在、名册无 ⇒ 写 `TASK.md` 的 ACK 提示「接着上次的对话」；
 - `removeSubagent` 真删目录（含 `checkpoint.db`）；
 - 恢复的子代理计入 `max_children`；
 - `/realm disable subagents` → `enable`：名册从磁盘读回、投影单份、结果仍可读；

@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Literal, Mapping, Sequence
 
@@ -23,7 +24,7 @@ ACTIVE_STATES: tuple[TodoState, ...] = ("pending", "processing")
 _DISPLAY_ORDER = {"processing": 0, "pending": 1, "blocked": 2, "finished": 3}
 
 CONTEXT_REMINDER = (
-    "请按实际进度用 `todo` 工具更新状态：开始做 → processing；"
+    "请按实际进度更新 `todo://todo.md` 里的状态：开始做 → processing；"
     "卡住 → blocked；做完 → finished。"
 )
 """注入正文末尾的提醒句（固定的行为约束，别让模型只看不动）。"""
@@ -107,7 +108,7 @@ def counts_line(items: Sequence[Todo]) -> str:
 
 
 def render_list(items: Sequence[Todo], *, include_finished: bool = False) -> str:
-    """工具 ``todo_list`` 的输出。"""
+    """宿主消息 ``todo.list`` 的输出（CLI / UI 也可以直接用）。"""
     visible = sort_items(items) if include_finished else open_items(items)
     if not visible:
         return "（没有待办）"
@@ -126,17 +127,69 @@ def render_context(items: Sequence[Todo]) -> str:
     return "\n".join(lines)
 
 
+DOC_TITLE = "# 待办"
+"""``todo://todo.md`` 的标题行（解析时忽略所有 ``#`` 开头的行）。"""
+
+_ITEM_RE = re.compile(r"^-\s*\[(?P<state>[A-Za-z]+)\]\s*(?:(?P<id>t\d+)\s+)?(?P<text>\S.*)$")
+
+
+@dataclass(frozen=True, slots=True)
+class ParsedItem:
+    """文档里的一行待办（``id`` 为空 = 新条目，由 realm 分配）。"""
+
+    state: TodoState
+    id: str | None
+    text: str
+
+
+def render_document(items: Sequence[Todo]) -> str:
+    """把清单渲染成 ``todo://todo.md`` 的规范正文（按显示顺序）。"""
+    lines = [DOC_TITLE, ""]
+    lines.extend(f"- [{todo.state}] {todo.id} {todo.text}" for todo in sort_items(items))
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+def parse_document(text: str) -> list[ParsedItem]:
+    """解析 ``todo://todo.md``；格式不对**抛 ``ValueError``**（调用方保证不落盘）。
+
+    允许：空行、``#`` 开头的标题、``- [state] [tN] 文本`` 条目。
+    其它行一律报错 —— 静默丢弃模型写的内容比报错更糟。
+    """
+    parsed: list[ParsedItem] = []
+    for lineno, raw in enumerate(str(text or "").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        match = _ITEM_RE.match(line)
+        if match is None:
+            raise ValueError(
+                f"第 {lineno} 行不是待办条目: {raw!r}（格式：- [pending] 文本 或 - [pending] t1 文本）"
+            )
+        try:
+            state = parse_state(match.group("state"))
+        except ValueError as exc:
+            raise ValueError(f"第 {lineno} 行: {exc}") from exc
+        parsed.append(
+            ParsedItem(state=state, id=match.group("id"), text=match.group("text").strip())
+        )
+    return parsed
+
+
 __all__ = [
     "ACTIVE_STATES",
     "CONTEXT_REMINDER",
+    "DOC_TITLE",
     "STATES",
+    "ParsedItem",
     "Todo",
     "TodoState",
     "active_items",
     "counts_line",
     "open_items",
+    "parse_document",
     "parse_state",
     "render_context",
+    "render_document",
     "render_item",
     "render_list",
     "sort_items",

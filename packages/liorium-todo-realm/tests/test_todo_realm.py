@@ -1,4 +1,4 @@
-"""``TodoRealm``：两个工具 + 状态持久化 + 每 50 回合的周期上下文。
+"""``TodoRealm``：可写 ``todo://todo.md`` + 状态持久化 + 每 50 回合的周期上下文。
 
 这里只用 ``RealmContext`` + ``JsonStateStore`` 起 realm，**不 import ``liorium.agent``**
 —— 这也是一条证据：写一个功能完整的 realm 不需要背 Agent 运行时。
@@ -14,8 +14,17 @@ from typing import Any
 import pytest
 
 from liorium.core.errors import RealmError
+from liorium.core.types import Text
 from liorium.realm_base import JsonStateStore, RealmContext, RealmMessage, TurnInfo
-from liorium.todo_realm import STATES, TodoRealm, render_context
+from liorium.todo_realm import (
+    DOC_NAME,
+    MOUNT_PREFIX,
+    STATES,
+    TodoRealm,
+    render_context,
+    render_document,
+)
+from liorium.vfs.fs import VirtualFileSystem
 
 
 class _RecordingHost:
@@ -46,7 +55,7 @@ async def started(
     realm = TodoRealm(SimpleNamespace(params=dict(params or {})))
     ctx = RealmContext(
         realm_id="todo",
-        vfs=None,  # type: ignore[arg-type] - 本 realm 没有挂载，不需要真 VFS
+        vfs=None,  # type: ignore[arg-type] - realm 用自己挂载的 VFS，不碰 ctx.vfs
         state=JsonStateStore(tmp_path / "realm_state" / "todo.json", realm_id="todo"),
         config=dict(params or {}),
         host=host,
@@ -61,66 +70,75 @@ def state_file(tmp_path: Path) -> Path:
     return tmp_path / "realm_state" / "todo.json"
 
 
-def tools(realm: TodoRealm) -> dict[str, Any]:
-    return {tool.name: tool for tool in realm.tools()}
+def todo_vfs(realm: TodoRealm) -> VirtualFileSystem:
+    return realm.mounts()[MOUNT_PREFIX].vfs
+
+
+async def write_doc(realm: TodoRealm, body: str) -> str:
+    return await todo_vfs(realm).write_async(f"/{DOC_NAME}", Text(body))
+
+
+async def read_doc(realm: TodoRealm) -> str:
+    return await todo_vfs(realm).read_text(f"/{DOC_NAME}")
+
+
+def doc(*lines: str) -> str:
+    return "# 待办\n\n" + "\n".join(lines) + "\n"
 
 
 # ---------------------------------------------------------------------------
-# 工具面
+# VFS 面
 # ---------------------------------------------------------------------------
 
 
-async def test_exactly_two_tools(tmp_path: Path) -> None:
+async def test_no_tools_and_writable_todo_document(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    assert [tool.name for tool in realm.tools()] == ["todo", "todo_list"]
+    assert realm.tools() == []
+    mounts = realm.mounts()
+    assert set(mounts) == {MOUNT_PREFIX}
+    assert mounts[MOUNT_PREFIX].readonly is False
+    node = await todo_vfs(realm).stat(f"/{DOC_NAME}")
+    assert node is not None and not node.is_directory
+    assert node.should_be_included_in_search is False
+    # 投影节点不属于资源搜索（realm 状态不是资源）
+    assert await todo_vfs(realm).find("*.md") == []
+    assert await read_doc(realm) == "# 待办\n"
 
 
-async def test_add_assigns_incrementing_ids_and_persists(tmp_path: Path) -> None:
+async def test_write_adds_items_and_persists(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
+    ack = await write_doc(realm, doc("- [pending] 写周报", "- [pending] 回邮件"))
+    assert "未完成 2 条" in ack
 
-    assert await todo.ainvoke({"action": "add", "text": "写周报"}) == "已添加 t1 [pending] 写周报"
-    assert await todo.ainvoke({"action": "add", "text": "回邮件"}) == "已添加 t2 [pending] 回邮件"
-
-    # 每次写操作立刻落盘（不靠 stop / flush）
     payload = json.loads(state_file(tmp_path).read_text(encoding="utf-8"))
     assert [item["text"] for item in payload["items"]] == ["写周报", "回邮件"]
     assert payload["next_id"] == 3
     assert [item.id for item in realm.todos()] == ["t1", "t2"]
+    assert (await read_doc(realm)) == doc("- [pending] t1 写周报", "- [pending] t2 回邮件")
 
 
 async def test_every_mutation_emits_todo_changed(tmp_path: Path) -> None:
-    """2026-11-14：增删改都广播 ``todo.changed``（宿主 UI 不用等 50 回合）。"""
+    """2026-11-14：写入 / 编辑都广播 ``todo.changed``（宿主 UI 不用等 50 回合）。"""
     host = _RecordingHost()
     realm, _ctx = await started(tmp_path, host=host)
-    todo = tools(realm)["todo"]
 
-    await todo.ainvoke({"action": "add", "text": "写周报"})
-    await todo.ainvoke({"action": "update", "id": "t1", "status": "finished"})
-    await todo.ainvoke({"action": "remove", "id": "t1"})
+    await write_doc(realm, doc("- [pending] 写周报"))
+    await todo_vfs(realm).edit(f"/{DOC_NAME}", "- [pending] t1 写周报", "- [finished] t1 写周报")
+    await write_doc(realm, doc())
 
     assert [name for name, _ in host.events] == ["todo.changed"] * 3
     added = host.events[0][1]
-    assert added["ids"] == ["t1"]
-    assert added["counts"]["pending"] == 1
+    assert added["ids"] == ["t1"] and added["counts"]["pending"] == 1
     updated = host.events[1][1]
     assert updated["counts"]["finished"] == 1
     removed = host.events[2][1]
     assert removed["ids"] == [] and sum(removed["counts"].values()) == 0
 
 
-async def test_update_text_and_status(tmp_path: Path) -> None:
+async def test_edit_changes_text_and_status(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "写周报"})
-
-    # id 大小写不敏感，状态大小写也收
-    result = await todo.ainvoke({"action": "update", "id": "T1", "status": "PROCESSING"})
-    assert result == "已更新 t1 [processing] 写周报"
-
-    result = await todo.ainvoke({"action": "update", "id": "t1", "text": "写周报初稿"})
-    assert result == "已更新 t1 [processing] 写周报初稿"
-
+    await write_doc(realm, doc("- [pending] 写周报"))
+    await todo_vfs(realm).edit(f"/{DOC_NAME}", "- [pending] t1 写周报", "- [processing] t1 写周报初稿")
     item = json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["items"][0]
     assert item["text"] == "写周报初稿"
     assert item["state"] == "processing"
@@ -129,83 +147,77 @@ async def test_update_text_and_status(tmp_path: Path) -> None:
 
 async def test_remove_never_reuses_id(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "甲"})
-    await todo.ainvoke({"action": "add", "text": "乙"})
+    await write_doc(realm, doc("- [pending] 甲", "- [pending] 乙"))
 
-    assert await todo.ainvoke({"action": "remove", "id": "t1"}) == "已删除 t1：甲"
+    await todo_vfs(realm).edit(f"/{DOC_NAME}", "- [pending] t1 甲\n", "")
     assert [item.id for item in realm.todos()] == ["t2"]
-    # 删掉的 id 不复用：下一条是 t3
-    assert await todo.ainvoke({"action": "add", "text": "丙"}) == "已添加 t3 [pending] 丙"
+
+    # 删掉的 id 不复用：新条目（不带 id）拿到 t3
+    await write_doc(realm, doc("- [pending] t2 乙", "- [pending] 丙"))
+    assert [item.id for item in realm.todos()] == ["t2", "t3"]
     assert json.loads(state_file(tmp_path).read_text(encoding="utf-8"))["next_id"] == 4
 
 
-async def test_list_hides_finished_by_default(tmp_path: Path) -> None:
+async def test_document_order_is_processing_pending_blocked_finished(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    listing = tools(realm)["todo_list"]
-    await todo.ainvoke({"action": "add", "text": "还在做"})
-    await todo.ainvoke({"action": "add", "text": "做完了"})
-    await todo.ainvoke({"action": "update", "id": "t2", "status": "finished"})
-
-    default_out = listing.invoke({})
-    assert "- t1 [pending] 还在做" in default_out
-    assert "t2" not in default_out
-    assert "未完成 1 条" in default_out and "已完成 1 条" in default_out
-
-    full = listing.invoke({"include_finished": True})
-    assert "- t1 [pending] 还在做" in full
-    assert "- t2 [finished] 做完了" in full
-
-
-async def test_list_order_is_processing_pending_blocked_finished(tmp_path: Path) -> None:
-    realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    listing = tools(realm)["todo_list"]
-    for text in ("待做", "在做", "卡住", "做完"):
-        await todo.ainvoke({"action": "add", "text": text})
-    await todo.ainvoke({"action": "update", "id": "t2", "status": "processing"})
-    await todo.ainvoke({"action": "update", "id": "t3", "status": "blocked"})
-    await todo.ainvoke({"action": "update", "id": "t4", "status": "finished"})
-
-    ids = [line.split()[1] for line in listing.invoke({"include_finished": True}).splitlines() if line.startswith("- ")]
+    await write_doc(
+        realm,
+        doc(
+            "- [pending] 待做",
+            "- [pending] 在做",
+            "- [pending] 卡住",
+            "- [pending] 做完",
+        ),
+    )
+    await write_doc(
+        realm,
+        doc(
+            "- [processing] t2 在做",
+            "- [pending] t1 待做",
+            "- [blocked] t3 卡住",
+            "- [finished] t4 做完",
+        ),
+    )
+    ids = [
+        line.split()[2]
+        for line in (await read_doc(realm)).splitlines()
+        if line.startswith("- ")
+    ]
     assert ids == ["t2", "t1", "t3", "t4"]
 
 
 @pytest.mark.parametrize(
-    ("payload", "expected"),
+    ("body", "expected"),
     [
-        ({"action": "add", "text": "  "}, "错误：add 需要非空 text"),
-        ({"action": "add", "text": "x", "status": "bogus"}, "错误：未知状态 'bogus'"),
-        ({"action": "update", "id": "t9", "text": "x"}, "错误：没有 id 为 't9' 的待办"),
-        ({"action": "update", "id": "t1"}, "错误：update 至少要给 text 或 status"),
-        ({"action": "remove"}, "错误：remove 需要 id"),
-        ({"action": "rename", "id": "t1"}, "错误：未知 action 'rename'"),
+        ("# 待办\n\n随便一行\n", "不是待办条目"),
+        ("# 待办\n\n- [bogus] 文本\n", "未知状态"),
+        ("# 待办\n\n- [pending] t9 文本\n", "没有 id 为 't9' 的待办"),
+        ("# 待办\n\n- [pending] t1 甲\n- [pending] t1 乙\n", "待办 id 重复"),
     ],
 )
-async def test_bad_input_returns_error_text(
-    tmp_path: Path, payload: dict[str, Any], expected: str
+async def test_bad_document_is_rejected_without_touching_state(
+    tmp_path: Path, body: str, expected: str
 ) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "占位"})
-    out = await todo.ainvoke(payload)
-    assert out.startswith("错误：")
-    assert expected in out
+    await write_doc(realm, doc("- [pending] 甲"))
+    before = state_file(tmp_path).read_text(encoding="utf-8")
+
+    with pytest.raises(ValueError, match=expected):
+        await write_doc(realm, body)
+
+    assert state_file(tmp_path).read_text(encoding="utf-8") == before
+    assert await read_doc(realm) == doc("- [pending] t1 甲")
 
 
 async def test_restart_keeps_items_and_next_id(tmp_path: Path) -> None:
     realm, ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "甲"})
-    await todo.ainvoke({"action": "add", "text": "乙"})
+    await write_doc(realm, doc("- [pending] 甲", "- [pending] 乙"))
     await realm.stop(ctx)
 
     again, _ctx = await started(tmp_path)
     assert [item.text for item in again.todos()] == ["甲", "乙"]
-    assert await tools(again)["todo"].ainvoke({"action": "add", "text": "丙"}) == (
-        "已添加 t3 [pending] 丙"
-    )
+    await write_doc(again, doc("- [pending] t1 甲", "- [pending] t2 乙", "- [pending] 丙"))
+    assert [item.id for item in again.todos()] == ["t1", "t2", "t3"]
 
 
 async def test_corrupted_state_fails_start(tmp_path: Path) -> None:
@@ -234,26 +246,24 @@ async def test_context_is_silent_when_nothing_actionable(tmp_path: Path) -> None
     turn = TurnInfo(index=50, id="agent#50")
     assert realm.context_items(turn) is None  # 空清单
 
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "做完了"})
-    await todo.ainvoke({"action": "update", "id": "t1", "status": "finished"})
+    await write_doc(realm, doc("- [finished] 做完了"))
     assert realm.context_items(turn) is None  # 全完成
 
-    await todo.ainvoke({"action": "add", "text": "卡住"})
-    await todo.ainvoke({"action": "update", "id": "t2", "status": "blocked"})
+    await write_doc(realm, doc("- [blocked] 卡住"))
     assert realm.context_items(turn) is None  # 只剩 blocked
 
 
 async def test_context_injects_open_items_with_reminder(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "写周报"})
-    await todo.ainvoke({"action": "add", "text": "回邮件"})
-    await todo.ainvoke({"action": "add", "text": "等审批"})
-    await todo.ainvoke({"action": "add", "text": "已完成"})
-    await todo.ainvoke({"action": "update", "id": "t2", "status": "processing"})
-    await todo.ainvoke({"action": "update", "id": "t3", "status": "blocked"})
-    await todo.ainvoke({"action": "update", "id": "t4", "status": "finished"})
+    await write_doc(
+        realm,
+        doc(
+            "- [pending] 写周报",
+            "- [processing] 回邮件",
+            "- [blocked] 等审批",
+            "- [finished] 已完成",
+        ),
+    )
 
     item = realm.context_items(TurnInfo(index=50, id="agent#50"))
     assert item is not None
@@ -269,7 +279,7 @@ async def test_context_injects_open_items_with_reminder(tmp_path: Path) -> None:
 
 async def test_context_rendering_is_stable(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    await tools(realm)["todo"].ainvoke({"action": "add", "text": "甲"})
+    await write_doc(realm, doc("- [pending] 甲"))
     item = realm.context_items(TurnInfo(index=1, id="agent#1"))
     assert item is not None
     assert item.text == render_context(realm.todos(include_finished=True))
@@ -316,7 +326,7 @@ async def test_on_message_list_and_unknown_name(tmp_path: Path) -> None:
 
 async def test_on_message_reports_errors_as_text(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    # 业务错误沿既有约定返回 "错误：…"，不抛（与工具一致）
+    # 业务错误沿既有约定返回 "错误：…"，不抛（与 VFS 写入的错误文本同一取向）
     assert (
         await realm.on_message(RealmMessage(realm_id="todo", name="todo.add", data={"text": ""}))
         == "错误：add 需要非空 text"
@@ -328,11 +338,17 @@ async def test_on_message_reports_errors_as_text(tmp_path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 
-async def test_prompt_fragment_mentions_both_tools_and_states(tmp_path: Path) -> None:
+async def test_prompt_fragment_mentions_document_and_states(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
     fragment = realm.prompt_fragment()
-    assert "`todo_list`" in fragment
-    assert "`todo(" in fragment
+    assert "`todo://todo.md`" in fragment
+    assert "`edit`" in fragment and "`write`" in fragment
+    # 完整用法：格式、整份覆盖、拒绝语义、id 规则、删行
+    assert "必须唯一" in fragment
+    assert "整份覆盖" in fragment
+    assert "整份拒绝" in fragment
+    assert "自动分配" in fragment
+    assert "没写进去的条目会被删除" in fragment
     for state in STATES:
         assert state in fragment
     assert "realm:todo" in fragment
@@ -341,19 +357,17 @@ async def test_prompt_fragment_mentions_both_tools_and_states(tmp_path: Path) ->
 def test_class_contract() -> None:
     realm = TodoRealm()
     assert realm.id == "todo"
+    assert realm.instance_scope == "agent"  # 每 Agent 一份，VFS 已经隔离
     assert realm.state_scope == "agent"
     assert realm.context_every == 50
     assert realm.context_first is True
-    assert realm.mounts() == {}
+    assert set(realm.mounts()) == {MOUNT_PREFIX}
     assert realm.requires == []
 
 
 async def test_counts_and_summary_line(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    todo = tools(realm)["todo"]
-    await todo.ainvoke({"action": "add", "text": "甲"})
-    await todo.ainvoke({"action": "add", "text": "乙"})
-    await todo.ainvoke({"action": "update", "id": "t2", "status": "processing"})
+    await write_doc(realm, doc("- [pending] 甲", "- [processing] 乙"))
 
     assert realm.counts() == {
         "pending": 1,
@@ -363,3 +377,4 @@ async def test_counts_and_summary_line(tmp_path: Path) -> None:
     }
     line = realm.summary_line()
     assert "未完成 2 条" in line and "processing 1" in line
+    assert len(render_document(realm.todos(include_finished=True)).splitlines()) == 4

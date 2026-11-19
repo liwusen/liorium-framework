@@ -203,8 +203,9 @@ profile 并重建记忆 realm；`/reload` 重读 profile + 重扫技能目录 / 
 
 ### 子代理
 
-子代理默认启用，由模型通过 `newSubagent` / `invokeSubagent` / `wait_for_subagents`
-等工具创建和驱动（数量不设上限，能并行跑）。CLI 在后台订阅 `SubagentRealm` 的事件流：
+子代理默认启用，由模型通过 `subagents://` 写接口创建和驱动（写 `TASK.md` 建任务、写
+`input.md` 启动；数量不设上限，能并行跑），等待 / 叫停 / 删除用 `wait_for_subagents` /
+`stopSubagent` / `removeSubagent`。CLI 在后台订阅 `SubagentRealm` 的事件流：
 
 - 父回合进行中，只实时打印关键事件（创建 / 启动 / 工具调用 / 完成 / 失败），
   正文增量不混排 —— 多个子代理并行时逐字混排没法读；
@@ -218,8 +219,8 @@ profile 并重建记忆 realm；`/reload` 重读 profile + 重扫技能目录 / 
 
 子代理**有状态**：名册（名称 / 工具集 / 状态 / 时间戳）在 `<inbox>/realm_state/subagents.json`，
 任务与产出在 `<inbox>/subagents/<name>/` 下。重开 CLI 后 `/subagent` 仍能列出它们、
-`subagents://` 仍能读到上次的结果；上次跑到一半的会显示 `interrupted`，模型再次
-`invokeSubagent` 会接着它自己的对话继续。
+`subagents://` 仍能读到上次的结果；上次跑到一半的会显示 `interrupted`，模型再次写
+`subagents://<name>/input.md` 会接着它自己的对话继续。
 
 ## 代码结构
 

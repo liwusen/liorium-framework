@@ -1,6 +1,6 @@
 """``liorium.todo_realm`` —— 状态化待办能力包（``[todo]`` extra）。
 
-- ``TodoRealm``：两个工具（``todo`` 写 / ``todo_list`` 读）+ 状态 + prompt 片段；
+- ``TodoRealm``：可写 VFS 文档 ``todo://todo.md``（read / write / edit）+ 状态 + prompt 片段；
 - 第五拍：每 50 个回合注入一次未完成清单（只在有 ``pending`` / ``processing`` 时）；
 - 数据落在 ``<inbox>/realm_state/todo.json``（``state_scope="agent"``）。
 
@@ -27,24 +27,34 @@ __version__ = "0.3.0"
 from .model import (
     ACTIVE_STATES,
     CONTEXT_REMINDER,
+    DOC_TITLE,
     STATES,
+    ParsedItem,
     Todo,
     TodoState,
+    parse_document,
     parse_state,
     render_context,
+    render_document,
     render_list,
 )
-from .realm import TodoRealm
+from .realm import DOC_NAME, MOUNT_PREFIX, TodoRealm
 
 __all__ = [
     "ACTIVE_STATES",
     "CONTEXT_REMINDER",
+    "DOC_NAME",
+    "DOC_TITLE",
+    "MOUNT_PREFIX",
+    "ParsedItem",
     "STATES",
     "Todo",
     "TodoRealm",
     "TodoState",
     "__version__",
+    "parse_document",
     "parse_state",
     "render_context",
+    "render_document",
     "render_list",
 ]

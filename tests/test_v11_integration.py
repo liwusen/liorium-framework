@@ -118,9 +118,21 @@ async def test_agent_with_todo_realm_injects_context(agent_workspace: Path) -> N
     一条 ``pending``，节拍器立刻注入 —— 这正是"一有事情马上提醒"的语义。
     """
     responses = [
-        tool_call("d1", "todo", {"action": "add", "text": "写周报"}),
+        tool_call(
+            "d1",
+            "write",
+            {"path": "todo://todo.md", "content": "# 待办\n\n- [pending] 写周报\n"},
+        ),
         "记下了。",
-        tool_call("d2", "todo", {"action": "update", "id": "t1", "status": "processing"}),
+        tool_call(
+            "d2",
+            "edit",
+            {
+                "path": "todo://todo.md",
+                "old_str": "- [pending] t1 写周报",
+                "new_str": "- [processing] t1 写周报",
+            },
+        ),
         "在做。",
     ]
     spec = AgentSpec(
@@ -128,29 +140,29 @@ async def test_agent_with_todo_realm_injects_context(agent_workspace: Path) -> N
         inbox_dir=agent_workspace,
         model="fake::chat",
         prompt_sources=("AGENT.md",),
-        realms=(RealmSpec(id="todo"),),
+        realms=(RealmSpec(id="todo"), RealmSpec(id="core")),
         limits=Limits(context_window=16000, max_turns=8),
         workspace_root=agent_workspace,
     )
     agent = LioriumAgent(
         spec=spec,
         model_factory=make_scripted_factory(responses),
-        realm_factories={"todo": TodoRealm},
+        realm_factories={"todo": TodoRealm, "core": CoreToolRealm},
     )
     await agent.start()
     try:
-        assert {"todo", "todo_list"} <= {tool.name for tool in agent.tools}
-        assert "`todo_list`" in agent._prompt.text  # noqa: SLF001 - prompt_fragment 进 system prompt
+        assert {"write", "edit"} <= {tool.name for tool in agent.tools}
+        assert "`todo://todo.md`" in agent._prompt.text  # noqa: SLF001 - prompt_fragment 进 system prompt
 
         first = await collect(agent, "帮我记一条待办")
         assert first[-1].type == "done"
         outputs = [event["output"] for event in first if event.type == "tool_result"]
-        assert any("已添加 t1 [pending] 写周报" in text for text in outputs)
+        assert any("已写入 todo://todo.md" in text for text in outputs)
 
         second = await collect(agent, "我开始写周报了")
         assert second[-1].type == "done"
         outputs = [event["output"] for event in second if event.type == "tool_result"]
-        assert any("已更新 t1 [processing] 写周报" in text for text in outputs)
+        assert any("已编辑 todo://todo.md" in text for text in outputs)
 
         # 历史里有一条独立的 <context> 消息，内容就是这份清单 + 行为提醒
         snapshot = await agent._graph.aget_state(agent._thread_config())  # noqa: SLF001

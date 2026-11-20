@@ -367,6 +367,10 @@ class TurnWorker:
             self._slot.leave()
             self._turn_id = None
             reset_caller(caller_token)
+            try:
+                await agent.usage_ledger.flush()
+            except OSError as exc:
+                log.error("用量落盘失败（下次回合继续尝试）: %s", exc)
             await self._sync_message_count()
 
     async def _finish_turn(
@@ -494,7 +498,10 @@ class TurnWorker:
             preempt=self._take_preempt_entry,
             preempt_event=self._preempt,
             interrupt_reason=self._interrupt_reason,
-            extra={"context_channel": agent.context_channel},
+            extra={
+                "context_channel": agent.context_channel,
+                "usage_ledger": agent.usage_ledger,
+            },
         )
         return request, runtime, delivered
 

@@ -49,7 +49,7 @@ Liorium Agent 运行时：一个 `LioriumAgent` 类 + realm 系统 + 固定顺�
 | 钩子 / 推送（第六拍） | `ModelCall`、`ToolCall`、`HookOutcome`、`TurnOutcome`、`RealmHost` |
 | 宿主消息（第七拍） | `RealmMessage`（+ `LioriumAgent.send_to_realm`、`RealmManager.send`） |
 | 事件流 | `EventHub`、`Subscription`、`Inbox`、`Entry`、`Bucket`、`Flag`、`BatchWindow` |
-| 状态 | `AgentStatus`、`ApplyResult`、`CacheEpoch`、`RealmStatus` |
+| 状态 | `AgentStatus`、`UsageSnapshot`、`UsageTotals`、`ApplyResult`、`CacheEpoch`、`RealmStatus` |
 
 子模块导出（不在顶层 `__all__`）：`liorium.agent.realm.JsonStateStore`、
 `RealmTaskScope`、`RealmRecord`、`RealmFactory`；`liorium.agent.runtime` 下的

@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Literal
 
+from .runtime.usage_ledger import UsageTotals
+
 RealmState = Literal["pending", "starting", "running", "failed", "stopped"]
 
 
@@ -72,6 +74,12 @@ class AgentStatus:
     """
     started: bool = False
     closed: bool = False
+    model: str = ""
+    """``provider::model`` 标签（来自 spec，不代表实例能力）。"""
+    context_window: int = 0
+    compact_threshold: int = 0
+    usage: UsageTotals = field(default_factory=UsageTotals)
+    """持久累计用量；``usage.context_tokens`` 是最近一次上报的上下文占用。"""
 
 
 @dataclass(frozen=True)

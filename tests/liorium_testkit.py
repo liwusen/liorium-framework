@@ -73,7 +73,12 @@ class ScriptedChatModel(BaseChatModel):
         item = self._next()
         if isinstance(item, AIMessage):
             if item.content:
-                yield ChatGenerationChunk(message=AIMessageChunk(content=item.content))
+                yield ChatGenerationChunk(
+                    message=AIMessageChunk(
+                        content=item.content,
+                        usage_metadata=item.usage_metadata,
+                    )
+                )
             if item.tool_calls:
                 yield ChatGenerationChunk(
                     message=AIMessageChunk(content="", tool_calls=item.tool_calls)

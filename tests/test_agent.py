@@ -636,3 +636,45 @@ async def test_abandoned_subscriber_does_not_stop_turn(
     finally:
         await agent.close()
 
+
+@pytest.mark.asyncio
+async def test_usage_snapshot_and_reset(agent_workspace: Path) -> None:
+    """``usage()`` 同时给上下文与持久累计；``reset_usage()`` 清零并落盘。"""
+    agent, _model = make_agent(
+        agent_workspace,
+        [
+            AIMessage(
+                content="收到",
+                usage_metadata={
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "total_tokens": 120,
+                },
+            )
+        ],
+    )
+    await agent.start()
+    try:
+        await collect(agent, "hi")
+        snapshot = await agent.usage()
+        assert snapshot.model == "fake::chat"
+        assert snapshot.totals.calls == 1
+        assert snapshot.totals.input_tokens == 100
+        assert snapshot.totals.output_tokens == 20
+        assert snapshot.totals.total_tokens == 120
+        assert snapshot.context_reported is True
+        assert snapshot.context_tokens == 120
+        assert snapshot.context_window == 8000
+        assert snapshot.compact_threshold == 6400
+
+        status = agent.status()
+        assert status.model == "fake::chat"
+        assert status.usage.calls == 1
+
+        await agent.reset_usage()
+        cleared = await agent.usage()
+        assert cleared.totals.calls == 0
+        assert (agent_workspace / "usage.json").is_file()
+    finally:
+        await agent.close()
+

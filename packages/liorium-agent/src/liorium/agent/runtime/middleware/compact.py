@@ -59,7 +59,13 @@ from liorium.core.log import get_logger
 from liorium.core.types import Event, ev_compact_delta, ev_compact_start
 
 from ..repair import repair_dangling_tool_calls
-from ..usage import is_anthropic_format, is_truncated, reported_tokens
+from ..usage import (
+    Usage,
+    is_anthropic_format,
+    is_truncated,
+    normalize_usage,
+    reported_tokens,
+)
 
 log = get_logger("compact")
 
@@ -379,6 +385,7 @@ class CompactMiddleware(SummarizationMiddleware):
         summary_max_tokens: int = 0,
         compact_model: Any | None = None,
         preserve_predicate: PreservePredicate | None = None,
+        usage_sink: Callable[[Usage], None] | None = None,
     ) -> None:
         window = int(context_window or 0)
         ratio = float(threshold_ratio)
@@ -409,6 +416,7 @@ class CompactMiddleware(SummarizationMiddleware):
         self.max_input_tokens = max(0, int(max_input_tokens or 0))
         self.summary_max_tokens = max(0, int(summary_max_tokens or 0))
         self.preserve_predicate = preserve_predicate
+        self.usage_sink = usage_sink
 
         # 输出上限曾导致摘要被截断 → 本次进程内不再施加成本上限（§8.5 自愈：
         # 否则每回合都会用过小的上限压缩失败、白烧一整轮调用）。
@@ -725,6 +733,10 @@ class CompactMiddleware(SummarizationMiddleware):
 
         # 截断判定之前记账：成功与失败都要能核算成本（§8.6）。
         self._log_usage(usage, self.api_format)
+        if self.usage_sink is not None:
+            recorded = normalize_usage(response, self.api_format)
+            if recorded is not None:
+                self.usage_sink(recorded)
 
         if summary:
             if on_delta is not None:

@@ -39,9 +39,12 @@ from .realm.manager import CURRENT_REALM_MESSAGE, RealmFactory, RealmManager
 from .realm.subagent import SubagentRealm
 from .runtime.hub import EventHub
 from .runtime.inbox import BatchWindow, Bucket, Entry, Flag, Inbox
+from .runtime.usage import last_usage
+from .runtime.usage_ledger import UsageLedger
 from .runtime.worker import TurnWorker
 from .spec import AgentSpec
 from .status import AgentStatus, ApplyResult, CacheEpoch
+from .usage import UsageSnapshot
 
 log = get_logger("liorium.agent")
 
@@ -212,6 +215,8 @@ class LioriumAgent:
         self._epoch = CacheEpoch()
         self._emitter = _TurnEmitter()
         self._message_count = 0
+        self._usage = UsageLedger(spec.inbox_dir / "usage.json")
+        # 持久累计用量；建 Agent 时读一次，回合/压缩结束落盘。
         self._subagent_realm: SubagentRealm | None = None
         self._artifacts_mount_owned = False
         self._warned_compact_disabled = False
@@ -246,6 +251,11 @@ class LioriumAgent:
     @property
     def epoch(self) -> CacheEpoch:
         return self._epoch
+
+    @property
+    def usage_ledger(self) -> UsageLedger:
+        """持久用量账本（内部端口；宿主用 :meth:`usage` 拿快照）。"""
+        return self._usage
 
     @property
     def started(self) -> bool:
@@ -500,6 +510,7 @@ class LioriumAgent:
             cost_control=spec.limits.compact_cost_control,
             max_input_tokens=spec.limits.compact_max_input_tokens,
             tools=wrapped,
+            usage_sink=self._usage.record,
         )
 
         chain = build_chain(
@@ -1063,13 +1074,64 @@ class LioriumAgent:
             )
             return True
 
-        return bool(await self._worker.run_maintenance(_do, name="compact"))
+        try:
+            return bool(await self._worker.run_maintenance(_do, name="compact"))
+        finally:
+            # 压缩调用本身也计费：即使 force_compact 失败/被截断，已上报的用量也要落盘。
+            try:
+                await self._usage.flush()
+            except OSError as exc:
+                log.error("压缩用量落盘失败（下次回合继续尝试）: %s", exc)
+
+    # ------------------------------------------------------------------
+    # 用量
+    # ------------------------------------------------------------------
+
+    async def usage(self) -> UsageSnapshot:
+        """当前上下文 + 持久累计用量；provider 未上报时 ``context_reported=False``。"""
+        totals = self._usage.totals
+        window = max(0, int(self.spec.limits.context_window))
+        threshold = (
+            int(window * self.spec.limits.compact_threshold_ratio) if window > 0 else 0
+        )
+        context = 0
+        reported = False
+        if self._graph is not None:
+            try:
+                messages = await self.checkpoint.messages(
+                    self._graph, self._thread_config()
+                )
+                snapshot = last_usage(messages, self.api_format)
+            except Exception as exc:  # noqa: BLE001 - 统计失败不能影响命令回复
+                log.warning("读取上下文用量失败（按未上报处理）: %s", exc)
+            else:
+                if snapshot is not None:
+                    context = snapshot.context_tokens
+                    reported = True
+        if not reported and totals.context_tokens > 0:
+            # checkpoint 不可用/最后一条无上报时，退回账本里最近一次真实上报值。
+            context = totals.context_tokens
+            reported = True
+        return UsageSnapshot(
+            model=self.spec.model,
+            totals=totals,
+            context_tokens=context,
+            context_reported=reported,
+            context_window=window,
+            compact_threshold=threshold,
+        )
+
+    async def reset_usage(self) -> None:
+        """清空本 Agent 的持久累计用量（``/usage reset``）。"""
+        await self._usage.reset()
 
     # ------------------------------------------------------------------
     # status
     # ------------------------------------------------------------------
 
     def status(self) -> AgentStatus:
+        totals = self._usage.totals
+        window = max(0, int(self.spec.limits.context_window))
         return AgentStatus(
             agent_id=self.spec.id,
             running=self._worker.turn_running,
@@ -1086,6 +1148,12 @@ class LioriumAgent:
             ),
             started=self._started,
             closed=self._closed,
+            model=self.spec.model,
+            context_window=window,
+            compact_threshold=(
+                int(window * self.spec.limits.compact_threshold_ratio) if window > 0 else 0
+            ),
+            usage=totals,
         )
 
 

@@ -70,15 +70,22 @@ class _FakeStream:
     _llm_type = "openai-chat"
     profile: dict = {}
 
-    def __init__(self, *, summary: str = "## 目标与进度\n已完成压缩", fail: bool = False):
+    def __init__(
+        self,
+        *,
+        summary: str = "## 目标与进度\n已完成压缩",
+        fail: bool = False,
+        usage: dict | None = None,
+    ):
         self.summary = summary
         self.fail = fail
+        self.usage = usage
         self.calls: list[list] = []
         self.bound_log: list[list] = []
         self.bind_kwargs: list[dict] = []
 
     def _clone(self) -> "_FakeStream":
-        clone = _FakeStream(summary=self.summary, fail=self.fail)
+        clone = _FakeStream(summary=self.summary, fail=self.fail, usage=self.usage)
         # 绑定返回克隆体；调用记录必须共享，否则断言看不到真实 payload
         clone.calls = self.calls
         clone.bound_log = self.bound_log
@@ -100,7 +107,7 @@ class _FakeStream:
         self.calls.append(list(payload))
         if self.fail:
             raise RuntimeError("上游 500")
-        return AIMessage(content=self.summary)
+        return AIMessage(content=self.summary, usage_metadata=self.usage)
 
 
 def _make_middleware(
@@ -553,3 +560,30 @@ async def test_preserve_predicate_failure_does_not_block_compaction():
     out = await mw.abefore_model({"messages": _messages_above_threshold()}, None)
     assert out is not None
     assert isinstance(out["messages"][1], SystemMessage)
+
+
+async def test_force_compact_reports_usage_to_sink():
+    """手动压缩的模型调用也进用量账本（成功与截断前都记账）。"""
+    fake = _FakeStream(
+        summary="摘要正文",
+        usage={
+            "input_tokens": 800,
+            "output_tokens": 40,
+            "total_tokens": 840,
+        },
+    )
+    seen: list = []
+    mw = _make_middleware(
+        fake=fake,
+        context_window=1000,
+        threshold_ratio=0.5,
+        usage_sink=seen.append,
+    )
+
+    update = await mw.force_compact(_messages_above_threshold())
+
+    assert update is not None
+    assert len(seen) == 1
+    assert seen[0].input_tokens == 800
+    assert seen[0].output_tokens == 40
+    assert seen[0].total_tokens == 840

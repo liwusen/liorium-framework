@@ -91,6 +91,11 @@ def is_model_call_start(event: Any) -> bool:
     return event_name(event) == "on_chat_model_start"
 
 
+def is_model_call_end(event: Any) -> bool:
+    """是否一次模型调用的结束（用量记账点：``data.output`` 带 usage）。"""
+    return event_name(event) == "on_chat_model_end"
+
+
 def is_ai_message_chunk(chunk: Any) -> bool:
     """是否是 AI 分片。
 
@@ -513,6 +518,7 @@ __all__ = [
     "extract_reasoning_text",
     "is_ai_message_chunk",
     "is_compact_event",
+    "is_model_call_end",
     "is_model_call_start",
     "message_content_to_text",
     "normalize_tool_args",

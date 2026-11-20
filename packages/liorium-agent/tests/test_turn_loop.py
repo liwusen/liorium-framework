@@ -44,6 +44,7 @@ from liorium.agent.runtime.middleware import BASE_ORDER, build_chain
 from liorium.agent.runtime.middleware.context_merge import ContextMergeMiddleware
 from liorium.agent.runtime.state import LioriumState
 from liorium.agent.runtime.types import TurnRequest, TurnRuntime
+from liorium.agent.runtime.usage_ledger import UsageLedger
 from liorium.agent.spec import AgentSpec, Limits
 from liorium.core.errors import TurnError, TurnInterrupted
 from liorium.core.types import AGENT_EVENT_TYPES, ContextItem, Event
@@ -213,6 +214,7 @@ def _build(
     tools: list[Any] | None = None,
     middleware: list[Any] | None = None,
     channel: ContextChannel | None = None,
+    usage_ledger: Any | None = None,
     max_turns: int = 10,
     recursion_limit: int = 50,
 ) -> tuple[TurnRuntime, InMemorySaver]:
@@ -239,7 +241,10 @@ def _build(
         tasks=RealmTaskScope(log_name="test.turn"),
         thread_id="main",
         api_format="openai_chat",
-        extra={"context_channel": channel} if channel is not None else {},
+        extra={
+            **({"context_channel": channel} if channel is not None else {}),
+            **({"usage_ledger": usage_ledger} if usage_ledger is not None else {}),
+        },
     )
     return runtime, saver
 
@@ -295,6 +300,35 @@ async def test_plain_text_turn_emits_start_delta_done(tmp_path: Path) -> None:
     assert len(model.received) == 1
     assert [type(message) for message in model.received[0]] == [HumanMessage]
     assert model.received[0][0].content == "hi"
+
+
+async def test_turn_records_reported_usage(tmp_path: Path) -> None:
+    """``on_chat_model_end`` 的上报用量进账本；未上报的调用不凭空计数。"""
+    model = NonStreamingModel(
+        script=[
+            AIMessage(
+                content="ok",
+                usage_metadata={
+                    "input_tokens": 100,
+                    "output_tokens": 20,
+                    "total_tokens": 120,
+                },
+            )
+        ]
+    )
+    ledger = UsageLedger(tmp_path / "usage.json")
+    runtime, _ = _build(tmp_path, model, usage_ledger=ledger)
+
+    await _drain(
+        runtime,
+        TurnRequest(agent_id="test-agent", turn_id="turn-usage", text="hi"),
+    )
+
+    assert ledger.totals.calls == 1
+    assert ledger.totals.input_tokens == 100
+    assert ledger.totals.output_tokens == 20
+    assert ledger.totals.total_tokens == 120
+    assert ledger.totals.context_tokens == 120
 
 
 async def test_liorium_state_compiles_with_create_agent(tmp_path: Path) -> None:

@@ -60,8 +60,10 @@ from .realm import (
 from .realm.subagent import SubagentRealm
 from .runtime.hub import EventHub, Subscription
 from .runtime.inbox import BatchWindow, Bucket, Entry, Flag, Inbox
+from .runtime.usage_ledger import UsageTotals
 from .spec import AgentSpec, BootSpec, Limits, RealmSpec
 from .status import AgentStatus, ApplyResult, CacheEpoch, RealmStatus
+from .usage import UsageSnapshot
 
 __all__ = [
     "AgentSpec",
@@ -92,6 +94,8 @@ __all__ = [
     "ToolCall",
     "TurnInfo",
     "TurnOutcome",
+    "UsageSnapshot",
+    "UsageTotals",
     "LioriumAgent",
     "__version__",
     "realm_tool",

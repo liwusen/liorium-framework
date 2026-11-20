@@ -43,8 +43,14 @@ from liorium.core.types import (
 
 from ..context import ContextChannel, ContextRecord
 from .state import current_turn
-from .stream import EventTranslator, is_compact_event, is_model_call_start
+from .stream import (
+    EventTranslator,
+    is_compact_event,
+    is_model_call_end,
+    is_model_call_start,
+)
 from .types import TurnRequest, TurnRuntime
+from .usage import normalize_usage
 
 log = get_logger("liorium.agent.loop")
 
@@ -63,6 +69,20 @@ def _context_channel(runtime: TurnRuntime) -> ContextChannel | None:
     if isinstance(channel, ContextChannel):
         return channel
     return None
+
+
+def _record_usage(runtime: TurnRuntime, raw: Any) -> None:
+    """把一次模型调用的上报用量写进账本；没有上报值就跳过，绝不估算。"""
+    ledger = runtime.extra.get("usage_ledger")
+    if ledger is None:
+        return
+    data = raw.get("data") if isinstance(raw, dict) else None
+    output = (data or {}).get("output")
+    if output is None:
+        return
+    usage = normalize_usage(output, runtime.api_format)
+    if usage is not None:
+        ledger.record(usage)
 
 
 def _audit_records(
@@ -251,6 +271,8 @@ async def execute_turn(
                                 raise TurnInterrupted(
                                     reason=runtime.interrupt_reason or "interrupt"
                                 )
+                            if is_model_call_end(raw) and not is_compact_event(raw):
+                                _record_usage(runtime, raw)
                             if is_model_call_start(raw) and not is_compact_event(raw):
                                 model_calls += 1
                                 if model_calls > max_calls:

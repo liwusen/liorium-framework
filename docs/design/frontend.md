@@ -126,8 +126,15 @@ class ConversationHandle:
     async def interrupt(self, reason: str = "user") -> bool
     async def reset_dialog(self) -> None
     async def compact(self) -> bool
+    async def usage(self) -> UsageSnapshot
+    async def reset_usage(self) -> None
+    async def read_text(self, path: str) -> str
+    async def list_vfs(self, path: str = "/") -> tuple[str, ...]
+    def tool_names(self) -> tuple[str, ...]
     @property
     def workspace(self) -> Path
+    @property
+    def model(self) -> str
     def status(self) -> AgentStatus
 ```
 
@@ -141,9 +148,15 @@ class ConversationHandle:
 | `interrupt()` / `status()` | 直接转发 `agent.interrupt()` / `agent.status()` |
 | `reset_dialog()` / `compact()` | 转发 `agent.reset_dialog()` / `agent.compact_now()`（后者是 2026-11-19 新增的手动压缩入口，与自动压缩共用 `CompactMiddleware.force_compact`） |
 | `workspace` | `agent.spec.effective_workspace_root`（只读路径；通道前端做 `outbox/` 之类文件约定时用） |
+| `usage()` / `reset_usage()` | 转发 `agent.usage()` / `agent.reset_usage()`：当前上下文（checkpoint 里最近一次 API 上报）+ 持久累计（`inbox_dir/usage.json`，跨压缩/重启） |
+| `read_text()` / `list_vfs()` | 直接转发 `agent.vfs.read_text()` / `agent.vfs.list()`；供前端只读展示 `todo://` / `subagents://` / `/skills` |
+| `tool_names()` / `model` | `agent.tools` 的工具名（装配顺序）/ `agent.spec.model`；不暴露运行时对象 |
 
 `deliver()` 是 `async`，但**只等附件上传与入队**（毫秒级），**不等回合结束**（A1 的语义
 没变）；回复从 `outbound()` / `events()` 自己消费。长轮询前端因此不会被长回合卡住。
+
+斜杠命令是**各前端自己的约定**，不属于 `ConversationHandle` 契约；微信前端的清单与
+行为见 `packages/liorium-frontend-wechat/README.md`。
 
 ### 5.1 `Inbound`
 

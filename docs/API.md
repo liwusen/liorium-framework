@@ -409,6 +409,8 @@ LioriumAgent(
 | `set_realm_enabled` | `async set_realm_enabled(realm_id: str, enabled: bool) -> bool` | 运行期开/关一个**已装配**的 realm 并重建运行时：工具 / 挂载 / prompt 段随之撤下或恢复，`epoch` 相应 +1。返回调用后是否在运行（启动失败按 §C5 降级为 `failed`，原因见 `status()`）；未装配抛 `RealmNotFoundError` |
 | `reset_dialog` | `async reset_dialog() -> None` | 清空对话 + 重写 system 段（不调模型）；清 `conversation` scope 状态 |
 | `compact_now` | `async compact_now() -> bool` | 手动压缩一次历史（`/compact`），无视阈值；与自动压缩共用 `CompactMiddleware.force_compact`，返回是否写回摘要 |
+| `usage` | `async usage() -> UsageSnapshot` | 当前上下文占用（checkpoint 最近一次 API 上报）+ 持久累计用量（`<inbox>/usage.json`，跨压缩/重启）；未上报时 `context_reported=False` |
+| `reset_usage` | `async reset_usage() -> None` | 清空持久累计用量并落盘 |
 | `status` | `status() -> AgentStatus` | 可序列化快照 |
 
 刻意不存在：`run()`（2026-11-12 删除，改 `push()` + `stream()`）、`invoke()` / `submit()` /
@@ -439,6 +441,24 @@ ApplyResult(changed: tuple[str, ...] = (), skipped: tuple[str, ...] = (),
 `ok`（property）= `not failed`。`failed` 元素是 `(部件名, "异常类型: 消息")`。
 `forced=True` 表示本次是调用方显式 `apply(force=True)`（spec 无差异也会重建运行时）。
 
+#### `UsageSnapshot` / `UsageTotals`
+
+```python
+UsageTotals(calls: int = 0, input_tokens: int = 0, output_tokens: int = 0,
+            cache_read_tokens: int = 0, cache_creation_tokens: int = 0,
+            reasoning_tokens: int = 0, total_tokens: int = 0,
+            context_tokens: int = 0, updated_at: str = "")
+
+UsageSnapshot(model: str = "", totals: UsageTotals = UsageTotals(),
+              context_tokens: int = 0, context_reported: bool = False,
+              context_window: int = 0, compact_threshold: int = 0)
+```
+
+`UsageTotals` 只累加 provider 上报值，**绝不本地估算**；`calls` 是产生上报的模型调用次数
+（含压缩摘要调用）。`context_tokens` 是最近一次上报的上下文占用，跨重启保留在
+`<inbox>/usage.json`。`UsageSnapshot.context_reported=False` 表示 provider 未上报，
+宿主应显示“未上报”而不是 `0`；`remaining_tokens` / `context_ratio` 在窗口未知时返回 `None`。
+
 #### `AgentStatus` / `RealmStatus`
 
 ```python
@@ -447,7 +467,9 @@ AgentStatus(agent_id: str, running: bool = False, turn_id: str | None = None,
             realms: tuple[RealmStatus, ...] = (), messages: int = 0,
             pending_context: int = 0,
             pending_by_bucket: tuple[tuple[str, int], ...] = (),
-            started: bool = False, closed: bool = False)
+            started: bool = False, closed: bool = False,
+            model: str = "", context_window: int = 0, compact_threshold: int = 0,
+            usage: UsageTotals = UsageTotals())
 
 RealmStatus(id: str, state: RealmState = "pending", error: str | None = None,
             tools: tuple[str, ...] = (), mounts: tuple[str, ...] = (),
@@ -459,6 +481,10 @@ RealmStatus(id: str, state: RealmState = "pending", error: str | None = None,
 `queue_depth` = **Inbox 深度**（所有待处理条目，含 `BATCHED` / `ENVIRONMENT`）；
 `pending_context` 保持原义（`ContextChannel` 待物化数）；`pending_by_bucket` = 桶名（大写）→
 待处理条数，**四个桶恒出现**（没有则为 0），供适配器的闸门判断"该回的有几条、可丢的有几条"。
+
+`model` / `context_window` / `compact_threshold` / `usage` 是 2026-11-20 追加的观测字段：
+`usage.context_tokens` 是最近一次 API 上报的上下文占用（`0` 且 `usage.calls == 0` 表示尚无上报），
+`usage` 其余字段是持久累计；它们不参与任何调度决策。
 
 `RealmState = Literal["pending", "starting", "running", "failed", "stopped"]`（子模块导出）。
 
@@ -1494,6 +1520,12 @@ class Frontend(Protocol):
 | `interrupt` | `async interrupt(*, reason="user") -> bool` | 转发 `agent.interrupt()` |
 | `reset_dialog` | `async reset_dialog() -> None` | 清空对话（保留 system prompt）；转发 `agent.reset_dialog()` |
 | `compact` | `async compact() -> bool` | 手动压缩一次历史；转发 `agent.compact_now()`，返回是否写回摘要 |
+| `usage` | `async usage() -> UsageSnapshot` | 当前上下文 + 持久累计；转发 `agent.usage()` |
+| `reset_usage` | `async reset_usage() -> None` | 清空持久累计；转发 `agent.reset_usage()` |
+| `read_text` | `async read_text(path) -> str` | 读 Agent VFS 文本节点（`todo://todo.md` / `subagents://...`） |
+| `list_vfs` | `async list_vfs(path="/") -> tuple[str, ...]` | 列 VFS 目录直接子节点名（穿透挂载点） |
+| `tool_names` | `tool_names() -> tuple[str, ...]` | 当前工具名（装配顺序） |
+| `model` | `model -> str` | `agent.spec.model` |
 | `workspace` | `workspace -> Path` | Agent 工作区根（裸路径相对它解析；前端做 outbox 等文件约定用） |
 | `status` | `status() -> AgentStatus` | 转发 `agent.status()` |
 

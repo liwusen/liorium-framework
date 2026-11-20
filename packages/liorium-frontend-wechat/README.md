@@ -60,7 +60,8 @@ liorium-wechat logout    --account bot1
   要在人格提示词里告诉模型：需要发文件时用 `write` 写到工作区 `outbox/`（发送成功后会删除）。
 - 斜杠命令在本地处理、不进模型：
   - `/usage` 当前上下文 + 持久累计（`input` / `output` / 缓存读 / `total` / 调用次数）；
-    `/usage reset` 清空累计。累计写在 `<inbox>/usage.json`，跨压缩、跨重启保留。
+    `/usage reset` 清空累计。累计写在 `<inbox>/usage.json`，跨压缩、跨重启保留；
+    压缩后未发生下一回合时显示“压缩后待下一回合上报”，不展示旧上下文。
   - `/status` Agent 状态、模型、上下文占用、压缩阈值与累计用量。
   - `/todo` 读 `todo://todo.md`；`/subagents [名字]` 列子代理 / 看概览。
   - `/tools` 当前工具名；`/skills` 已挂载技能；`/id` 会话 / agent / 工作区。

@@ -78,6 +78,8 @@ class AgentStatus:
     """``provider::model`` 标签（来自 spec，不代表实例能力）。"""
     context_window: int = 0
     compact_threshold: int = 0
+    context_stale: bool = False
+    """压缩后尚未发生新的主模型调用；``usage.context_tokens`` 不可展示。"""
     usage: UsageTotals = field(default_factory=UsageTotals)
     """持久累计用量；``usage.context_tokens`` 是最近一次上报的上下文占用。"""
 

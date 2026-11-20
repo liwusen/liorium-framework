@@ -1075,7 +1075,12 @@ class LioriumAgent:
             return True
 
         try:
-            return bool(await self._worker.run_maintenance(_do, name="compact"))
+            changed = bool(await self._worker.run_maintenance(_do, name="compact"))
+            if changed:
+                # 压缩写回后 checkpoint 里的旧 AI 用量不再代表当前上下文；
+                # 下一次主模型调用上报时会自动清除。
+                self._usage.mark_context_stale()
+            return changed
         finally:
             # 压缩调用本身也计费：即使 force_compact 失败/被截断，已上报的用量也要落盘。
             try:
@@ -1096,7 +1101,8 @@ class LioriumAgent:
         )
         context = 0
         reported = False
-        if self._graph is not None:
+        stale = self._usage.context_stale
+        if not stale and self._graph is not None:
             try:
                 messages = await self.checkpoint.messages(
                     self._graph, self._thread_config()
@@ -1108,7 +1114,7 @@ class LioriumAgent:
                 if snapshot is not None:
                     context = snapshot.context_tokens
                     reported = True
-        if not reported and totals.context_tokens > 0:
+        if not reported and not stale and totals.context_tokens > 0:
             # checkpoint 不可用/最后一条无上报时，退回账本里最近一次真实上报值。
             context = totals.context_tokens
             reported = True
@@ -1119,6 +1125,7 @@ class LioriumAgent:
             context_reported=reported,
             context_window=window,
             compact_threshold=threshold,
+            context_stale=stale,
         )
 
     async def reset_usage(self) -> None:
@@ -1153,6 +1160,7 @@ class LioriumAgent:
             compact_threshold=(
                 int(window * self.spec.limits.compact_threshold_ratio) if window > 0 else 0
             ),
+            context_stale=self._usage.context_stale,
             usage=totals,
         )
 

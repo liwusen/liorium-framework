@@ -451,13 +451,16 @@ UsageTotals(calls: int = 0, input_tokens: int = 0, output_tokens: int = 0,
 
 UsageSnapshot(model: str = "", totals: UsageTotals = UsageTotals(),
               context_tokens: int = 0, context_reported: bool = False,
-              context_window: int = 0, compact_threshold: int = 0)
+              context_window: int = 0, compact_threshold: int = 0,
+              context_stale: bool = False)
 ```
 
 `UsageTotals` 只累加 provider 上报值，**绝不本地估算**；`calls` 是产生上报的模型调用次数
 （含压缩摘要调用）。`context_tokens` 是最近一次上报的上下文占用，跨重启保留在
 `<inbox>/usage.json`。`UsageSnapshot.context_reported=False` 表示 provider 未上报，
-宿主应显示“未上报”而不是 `0`；`remaining_tokens` / `context_ratio` 在窗口未知时返回 `None`。
+宿主应显示“未上报”而不是 `0`；`context_stale=True` 表示刚压缩、尚未发生新的主模型调用，
+`context_tokens` 是压缩前的旧值，也不可展示。`remaining_tokens` / `context_ratio`
+在窗口未知、未上报或 stale 时返回 `None`。
 
 #### `AgentStatus` / `RealmStatus`
 
@@ -469,7 +472,7 @@ AgentStatus(agent_id: str, running: bool = False, turn_id: str | None = None,
             pending_by_bucket: tuple[tuple[str, int], ...] = (),
             started: bool = False, closed: bool = False,
             model: str = "", context_window: int = 0, compact_threshold: int = 0,
-            usage: UsageTotals = UsageTotals())
+            context_stale: bool = False, usage: UsageTotals = UsageTotals())
 
 RealmStatus(id: str, state: RealmState = "pending", error: str | None = None,
             tools: tuple[str, ...] = (), mounts: tuple[str, ...] = (),
@@ -482,9 +485,10 @@ RealmStatus(id: str, state: RealmState = "pending", error: str | None = None,
 `pending_context` 保持原义（`ContextChannel` 待物化数）；`pending_by_bucket` = 桶名（大写）→
 待处理条数，**四个桶恒出现**（没有则为 0），供适配器的闸门判断"该回的有几条、可丢的有几条"。
 
-`model` / `context_window` / `compact_threshold` / `usage` 是 2026-11-20 追加的观测字段：
+`model` / `context_window` / `compact_threshold` / `context_stale` / `usage` 是 2026-11-20 追加的观测字段：
 `usage.context_tokens` 是最近一次 API 上报的上下文占用（`0` 且 `usage.calls == 0` 表示尚无上报），
-`usage` 其余字段是持久累计；它们不参与任何调度决策。
+`context_stale=True` 表示压缩后尚未重报、该值不可展示；`usage` 其余字段是持久累计。
+它们不参与任何调度决策。
 
 `RealmState = Literal["pending", "starting", "running", "failed", "stopped"]`（子模块导出）。
 

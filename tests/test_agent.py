@@ -678,3 +678,40 @@ async def test_usage_snapshot_and_reset(agent_workspace: Path) -> None:
     finally:
         await agent.close()
 
+
+@pytest.mark.asyncio
+async def test_compact_marks_context_stale_until_next_turn(
+    agent_workspace: Path,
+) -> None:
+    """压缩写回后旧 AI 用量不再代表上下文；下一回合上报后才恢复展示。"""
+    responses = [
+        AIMessage(
+            content=f"回复 {index}",
+            usage_metadata={
+                "input_tokens": 100 + index,
+                "output_tokens": 10,
+                "total_tokens": 110 + index,
+            },
+        )
+        for index in range(5)
+    ]
+    agent, _model = make_agent(agent_workspace, responses)
+    await agent.start()
+    try:
+        for index in range(4):
+            await collect(agent, f"消息 {index}")
+
+        assert (await agent.usage()).context_stale is False
+        assert await agent.compact_now() is True
+
+        stale = await agent.usage()
+        assert stale.context_stale is True
+        assert stale.context_reported is False
+
+        await collect(agent, "压缩后")
+        fresh = await agent.usage()
+        assert fresh.context_stale is False
+        assert fresh.context_reported is True
+    finally:
+        await agent.close()
+

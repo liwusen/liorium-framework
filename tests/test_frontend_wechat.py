@@ -1080,6 +1080,33 @@ async def test_extended_slash_commands(
         await frontend.stop()
 
 
+async def test_usage_hides_stale_context_after_compact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    handle = _FakeHandle([], [])
+    handle.usage_snapshot = UsageSnapshot(
+        model=handle.model,
+        totals=handle.usage_snapshot.totals,
+        context_stale=True,
+        context_window=8000,
+        compact_threshold=6400,
+    )
+    frontend = WechatFrontend(FrontendSpec(id="wechat", conversation="c1", config={}))
+    await frontend.start(handle)
+    try:
+        await client.subs["c1"](
+            Inbound("c1", "m-usage", "u1", text="/usage", meta={"context_token": "ctx"})
+        )
+        await _wait_for(
+            lambda: any("压缩后待下一回合上报" in item[1] for item in client.sent)
+        )
+        assert not any("上下文：0 /" in item[1] for item in client.sent)
+    finally:
+        await frontend.stop()
+
+
 def test_wechat_config_is_strict() -> None:
     with pytest.raises(Exception):
         WechatConfig.model_validate({"account": "a", "peer": None, "bogus": 1})

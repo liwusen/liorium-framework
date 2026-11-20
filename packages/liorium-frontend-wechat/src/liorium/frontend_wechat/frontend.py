@@ -73,8 +73,11 @@ def _context_lines(
     threshold: int,
     *,
     reported: bool,
+    stale: bool = False,
 ) -> list[str]:
-    """上下文占用的人类可读行；未上报时不把 0 当成真实值。"""
+    """上下文占用的人类可读行；未上报/压缩后待重报时不把旧值当真实值。"""
+    if stale:
+        return ["上下文：压缩后待下一回合上报"]
     if not reported:
         return ["上下文：提供商未上报"]
     if window <= 0:
@@ -246,6 +249,7 @@ class WechatFrontend(FrontendBase):
                 usage.context_window,
                 usage.compact_threshold,
                 reported=usage.context_reported,
+                stale=usage.context_stale,
             )
         )
         if totals.calls:
@@ -360,6 +364,7 @@ class WechatFrontend(FrontendBase):
                     getattr(status, "context_window", 0),
                     getattr(status, "compact_threshold", 0),
                     reported=usage.context_tokens > 0,
+                    stale=getattr(status, "context_stale", False),
                 )
             )
             lines.append(

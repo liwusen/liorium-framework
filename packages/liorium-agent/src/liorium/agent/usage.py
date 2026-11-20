@@ -30,18 +30,24 @@ class UsageSnapshot:
     """模型上下文窗口（0 = 宿主未配置）。"""
     compact_threshold: int = 0
     """自动压缩阈值（0 = 窗口未知，不会自动压缩）。"""
+    context_stale: bool = False
+    """压缩后尚未发生新的主模型调用；此时 ``context_tokens`` 不可展示。"""
 
     @property
     def remaining_tokens(self) -> int | None:
-        """距自动压缩阈值还剩多少；窗口未知时返回 ``None``。"""
-        if self.compact_threshold <= 0:
+        """距自动压缩阈值还剩多少；窗口未知或压缩后待重报时返回 ``None``。"""
+        if self.compact_threshold <= 0 or self.context_stale:
             return None
         return max(0, self.compact_threshold - self.context_tokens)
 
     @property
     def context_ratio(self) -> float | None:
-        """当前上下文 / 窗口；窗口未知或未上报时返回 ``None``。"""
-        if self.context_window <= 0 or not self.context_reported:
+        """当前上下文 / 窗口；窗口未知、未上报或压缩后待重报时返回 ``None``。"""
+        if (
+            self.context_window <= 0
+            or not self.context_reported
+            or self.context_stale
+        ):
             return None
         return self.context_tokens / self.context_window
 

@@ -91,13 +91,25 @@ class UsageLedger:
 
     def __init__(self, path: Path) -> None:
         self.path = Path(path)
-        self._totals = self._read()
+        self._totals = UsageTotals()
+        self._context_stale = False
+        self._read()
         self._dirty = False
         self._lock = asyncio.Lock()
 
     @property
     def totals(self) -> UsageTotals:
         return self._totals
+
+    @property
+    def context_stale(self) -> bool:
+        """压缩后尚未发生新的主模型调用：``totals.context_tokens`` 不可展示。"""
+        return self._context_stale
+
+    def mark_context_stale(self) -> None:
+        """压缩成功时调用；下一次 :meth:`record` 会自动清除。"""
+        self._context_stale = True
+        self._dirty = True
 
     def record(self, usage: Usage | None) -> None:
         """记录一次 provider 上报的调用；零用量或 ``None`` 不计入。"""
@@ -110,6 +122,7 @@ class UsageLedger:
         ):
             return
         self._totals = self._totals.plus(usage)
+        self._context_stale = False
         self._dirty = True
 
     async def flush(self) -> None:
@@ -117,7 +130,11 @@ class UsageLedger:
         async with self._lock:
             if not self._dirty:
                 return
-            payload = {"version": _VERSION, **self._totals.to_dict()}
+            payload = {
+                "version": _VERSION,
+                **self._totals.to_dict(),
+                "context_stale": self._context_stale,
+            }
             self._dirty = False
             try:
                 await asyncio.to_thread(_write_atomic, self.path, payload)
@@ -129,29 +146,37 @@ class UsageLedger:
         """清空累计并立即落盘（``/usage reset``）。"""
         async with self._lock:
             self._totals = UsageTotals(updated_at=_now())
+            self._context_stale = False
             self._dirty = False
             await asyncio.to_thread(
-                _write_atomic, self.path, {"version": _VERSION, **self._totals.to_dict()}
+                _write_atomic,
+                self.path,
+                {
+                    "version": _VERSION,
+                    **self._totals.to_dict(),
+                    "context_stale": False,
+                },
             )
 
     # -- 内部 -----------------------------------------------------------
 
-    def _read(self) -> UsageTotals:
+    def _read(self) -> None:
         try:
             raw = json.loads(self.path.read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return UsageTotals()
+            return
         except (OSError, ValueError, TypeError) as exc:
             log.warning("用量账本读取失败（按空账本继续）: %s: %s", self.path, exc)
-            return UsageTotals()
+            return
         if not isinstance(raw, dict):
             log.warning("用量账本不是 JSON 对象（按空账本继续）: %s", self.path)
-            return UsageTotals()
+            return
         version = raw.get("version")
         if version not in (None, _VERSION):
             log.warning("用量账本版本未知（按空账本继续）: %s version=%s", self.path, version)
-            return UsageTotals()
-        return UsageTotals.from_dict(raw)
+            return
+        self._totals = UsageTotals.from_dict(raw)
+        self._context_stale = bool(raw.get("context_stale", False))
 
 
 def _count(value: Any) -> int:

@@ -94,3 +94,19 @@ async def test_reset_clears_and_persists(tmp_path: Path) -> None:
     assert ledger.totals.total_tokens == 0
     assert ledger.totals.updated_at
     assert UsageLedger(path).totals.calls == 0
+
+
+async def test_context_stale_survives_restart_and_clears_on_record(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "usage.json"
+    ledger = UsageLedger(path)
+    ledger.record(_usage())
+    ledger.mark_context_stale()
+    await ledger.flush()
+    assert UsageLedger(path).context_stale is True
+
+    ledger.record(_usage(context=200))
+    assert ledger.context_stale is False
+    await ledger.flush()
+    assert UsageLedger(path).context_stale is False

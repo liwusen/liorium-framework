@@ -7,7 +7,8 @@
 - ``liorium.realm_base`` —— realm 契约与写作 API（``BaseRealm`` / ``@realm_tool``）
 - ``liorium.core_tool`` / ``liorium.core_tool_realm`` —— 六个核心工具与其 realm 外壳
 - ``liorium.agent`` —— Agent 运行时（turn loop / scheduler / middlewares / realms）
-- ``liorium.memory`` / ``liorium.skills`` / ``liorium.mcp`` / ``liorium.todo_realm`` —— 能力包
+- ``liorium.memory`` / ``liorium.skills`` / ``liorium.mcp`` / ``liorium.todo_realm`` / ``liorium.trigger_realm`` —— 能力包
+- ``liorium.nimble`` —— 灵动窗口（HTTP 前端 + realm + Quick Tunnel）
 - ``liorium.provider`` —— LLM provider 管理（schema / 四种 API 格式 / models.dev）
 - ``liorium.cli`` —— 命令行 Agent（``liorium-cli`` 入口）
 - ``liorium.frontend`` / ``liorium.frontend_wechat`` —— 外部通道附件（微信 iLink Bot）

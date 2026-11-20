@@ -16,6 +16,7 @@ from liorium.agent import LioriumAgent
 from liorium.core.errors import RealmNotFoundError, TurnError
 from liorium.core.log import get_logger
 from liorium.core.types import ContextItem, Event
+from liorium.frontend import ConversationHandle, FrontendBinding, FrontendSpec
 from liorium.profile import AgentProfile, ProfileBuild
 from liorium.provider import (
     catalog_status,
@@ -160,9 +161,19 @@ class CliSession:
         self.busy = False
         self._loop: asyncio.AbstractEventLoop | None = None
         self._events: Any = None
-        """常驻事件流（``start()`` 里打开；``stream()`` 本身只构造订阅对象）。"""
+        """常驻事件流的订阅对象（``start()`` 里打开；由后台泵消费）。"""
         self._events_iter: Any = None
-        """常驻事件流的迭代器（``__aiter__`` 时才真正注册）。"""
+        """常驻事件流的迭代器（只由 ``_pump_events`` 消费）。"""
+        self._pump_task: asyncio.Task[Any] | None = None
+        """把全部回合（CLI / 页面 / 微信）统一渲染的宿主事件泵。"""
+        self._waiters: dict[str, asyncio.Future[bool]] = {}
+        """CLI 自己的回合：入站 id → 结果 future。"""
+        self._turn_inputs: dict[str, list[str]] = {}
+        """turn_id → 触发它的入站 id 列表（合批回合可能有多个）。"""
+        self._prompt_session: Any = None
+        """prompt_toolkit 的可重绘输入会话（非 TTY / 测试注入时不用）。"""
+        self.frontends: list[tuple[FrontendBinding, Any]] = []
+        """CLI 启动的 profile frontends（与 pool 相同的契约）。"""
         self._seq = itertools.count(1)
         """``push`` 的条目号（id 必填，且是事件流的关联键）。"""
         self._factory_override = model_factory
@@ -304,6 +315,7 @@ class CliSession:
         self.options.inbox = build.spec.inbox_dir
         if old_build is not None:
             await old_build.close()
+        await self._reconcile_frontends(build)
         return True
 
     async def _reload_profile(self, *, label: str | None = None) -> bool:
@@ -327,6 +339,48 @@ class CliSession:
             return False
         return await self._install_build(build)
 
+    # -- frontends（与 pool 同一套契约）--------------------------------
+
+    @staticmethod
+    def _frontend_signature(bindings: Sequence[FrontendBinding]) -> tuple[tuple[str, str, str], ...]:
+        return tuple(
+            (binding.id, repr(binding.factory), repr(dict(binding.config)))
+            for binding in bindings
+        )
+
+    async def _start_frontends(self, build: ProfileBuild) -> None:
+        if self.agent is None:
+            return
+        for binding in build.frontends:
+            try:
+                instance = binding.factory(
+                    FrontendSpec(id=binding.id, conversation="local", config=dict(binding.config))
+                )
+                await instance.start(
+                    ConversationHandle(self.agent, "local", frontend_id=binding.id)
+                )
+            except Exception as exc:  # noqa: BLE001 - 单个前端失败不拖垮 CLI 会话
+                self.ui.warn(f"frontend {binding.id} 启动失败（已跳过）: {type(exc).__name__}: {exc}")
+                continue
+            self.frontends.append((binding, instance))
+
+    async def _stop_frontends(self) -> None:
+        records, self.frontends = self.frontends, []
+        for _binding, instance in reversed(records):
+            try:
+                await instance.stop()
+            except Exception as exc:  # noqa: BLE001 - 关闭路径
+                log.warning("CLI frontend 停止失败: %s", exc)
+
+    async def _reconcile_frontends(self, build: ProfileBuild) -> None:
+        """profile 热应用后按条目差量重启（与 pool 的 reload 语义一致）。"""
+        current = self._frontend_signature([binding for binding, _ in self.frontends])
+        wanted = self._frontend_signature(build.frontends)
+        if current == wanted:
+            return
+        await self._stop_frontends()
+        await self._start_frontends(build)
+
     async def start(self) -> None:
         self._loop = asyncio.get_running_loop()
         self.build = self._make_build()
@@ -341,12 +395,15 @@ class CliSession:
             await self.build.close()
             raise
         # 常驻事件流：订阅发生在 __aiter__，必须在任何 push 之前注册。
-        # 用"常驻迭代器 + run_turn 内迭代"而不是后台任务：架构守卫只白名单
-        # cli/subagents.py 与 runtime/worker.py 的 create_task。
+        # 由一个宿主泵统一消费；run_turn 只等待自己入站 id 的终态（不再抢占别人的帧）。
         if self._events is None:
             self._events = self.agent.stream()
             self._events_iter = self._events.__aiter__()
+            self._pump_task = asyncio.create_task(
+                self._pump_events(), name="cli-event-pump"
+            )
         self._warn_failed_realms()
+        await self._start_frontends(self.build)
         await self._attach_subagents()
         if self.options.show_banner and not self.options.json_mode:
             self._banner()
@@ -381,6 +438,15 @@ class CliSession:
         if self.subagents is not None:
             await self.subagents.close()
             self.subagents = None
+        await self._stop_frontends()
+        if self._pump_task is not None:
+            task, self._pump_task = self._pump_task, None
+            task.cancel()
+            try:
+                await task
+            except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 关闭路径
+                pass
+        self._fail_waiters(False)
         if self._events is not None:
             await self._events.aclose()
             self._events = None
@@ -430,6 +496,11 @@ class CliSession:
                 ui.writeln(ui.dim("  技能  ") + line)
             if self._realm_instance("subagents") is not None:
                 ui.writeln(ui.dim("  子代理 ") + "已启用（/subagent 查看）")
+            if self.frontends:
+                ui.writeln(
+                    ui.dim("  前端  ")
+                    + ", ".join(binding.id for binding, _instance in self.frontends)
+                )
         ui.writeln()
 
     def _memory_summary(self) -> str:
@@ -500,40 +571,75 @@ class CliSession:
         elif etype == "done":
             ui.ensure_newline()
 
-    # -- 一个回合 -------------------------------------------------------
+    # -- 宿主事件泵 -----------------------------------------------------
 
-    async def run_turn(self, text: str) -> bool:
-        assert self.agent is not None
-        assert self._events_iter is not None, "session.start() 未调用"
-        self.busy = True
-        ok = True
+    async def _pump_events(self) -> None:
+        """常驻消费事件流：渲染所有回合，并唤醒等待自己入站 id 的 run_turn。"""
+        assert self._events_iter is not None
         try:
-            entry_id = f"cli:{next(self._seq)}"
-            self.agent.push(text, id=entry_id)
             while True:
                 try:
                     event = await self._events_iter.__anext__()
                 except StopAsyncIteration:
-                    # agent 已 close（hub 关闭）：优雅结束，别让 REPL 崩掉。
-                    return False
-                self._render_event(event)
-                if event.type in ("interrupted", "error"):
-                    ok = False
-                if event.type in ("done", "interrupted", "error"):
                     break
+                if event.type == "start":
+                    turn_id = str(event.get("turn_id") or "")
+                    self._turn_inputs[turn_id] = [
+                        str(input_id) for input_id in (event.get("inputs") or ())
+                    ]
+                    self.busy = True
+                self._render_event(event)
+                if event.type in ("done", "interrupted", "error"):
+                    turn_id = str(event.get("turn_id") or "")
+                    for input_id in self._turn_inputs.pop(turn_id, []):
+                        waiter = self._waiters.pop(input_id, None)
+                        if waiter is not None and not waiter.done():
+                            waiter.set_result(event.type == "done")
+                    self.busy = False
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 泵坏了要报告，但不能让 REPL 崩
+            log.error("CLI 事件泵异常: %s", exc, exc_info=exc)
+            self.ui.ensure_newline()
+            self.ui.error(f"事件流中断: {type(exc).__name__}: {exc}")
+        finally:
+            self.busy = False
+            self._fail_waiters(False)
+
+    def _fail_waiters(self, ok: bool) -> None:
+        waiters = list(self._waiters.values())
+        self._waiters.clear()
+        self._turn_inputs.clear()
+        for waiter in waiters:
+            if not waiter.done():
+                waiter.set_result(ok)
+
+    # -- 一个回合 -------------------------------------------------------
+
+    async def run_turn(self, text: str) -> bool:
+        assert self.agent is not None
+        assert self._pump_task is not None, "session.start() 未调用"
+        if self._pump_task.done():
+            self.ui.error("事件流已结束，无法运行回合")
+            return False
+        entry_id = f"cli:{next(self._seq)}"
+        waiter: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+        self._waiters[entry_id] = waiter
+        try:
+            self.agent.push(text, id=entry_id)
+            return await waiter
         except TurnError as exc:
             self.ui.ensure_newline()
             self.ui.error(f"回合失败: {exc}")
-            ok = False
+            return False
         except Exception as exc:  # noqa: BLE001 - CLI 不隐藏错误，但也不崩掉整个会话
             self.ui.ensure_newline()
             self.ui.error(f"未预期错误: {type(exc).__name__}: {exc}")
             if os.environ.get("LIORIUM_CLI_DEBUG"):
                 traceback.print_exc()
-            ok = False
+            return False
         finally:
-            self.busy = False
-        return ok
+            self._waiters.pop(entry_id, None)
 
     def request_interrupt(self) -> None:
         """SIGINT 用：把中断请求丢回事件循环。"""
@@ -555,11 +661,42 @@ class CliSession:
     def _read_line(self) -> str:
         return self.input_fn(self._prompt_text())
 
+    def _interactive_prompt(self) -> bool:
+        """只有真 TTY、非 JSON、且没注入自定义 input_fn 时才用 prompt_toolkit。"""
+        if self.options.json_mode:
+            return False
+        if self.input_fn is not input:
+            return False
+        try:
+            import sys
+
+            return bool(sys.stdin.isatty() and sys.stdout.isatty())
+        except (AttributeError, OSError, ValueError):
+            return False
+
+    async def _read_line_async(self) -> str:
+        if not self._interactive_prompt():
+            return await asyncio.to_thread(self._read_line)
+        from prompt_toolkit import PromptSession
+        from prompt_toolkit.formatted_text import ANSI
+        from prompt_toolkit.patch_stdout import patch_stdout
+
+        if self._prompt_session is None:
+            self._prompt_session = PromptSession()
+        with patch_stdout(raw=True):
+            return await self._prompt_session.prompt_async(ANSI(self._prompt_text()))
+
     async def repl(self) -> int:
         while True:
             try:
-                line = await asyncio.to_thread(self._read_line)
-            except (EOFError, KeyboardInterrupt):
+                line = await self._read_line_async()
+            except EOFError:
+                self.ui.writeln()
+                return 0
+            except KeyboardInterrupt:
+                if self.busy:
+                    self.request_interrupt()
+                    continue
                 self.ui.writeln()
                 return 0
             text = line.strip()

@@ -242,3 +242,21 @@ src/liorium/cli/
 ```powershell
 uv run pytest packages/liorium-cli/tests -q
 ```
+
+## 前端（`profile.frontends`）
+
+CLI 与 `liorium-gateway` 使用同一套前端契约：启动时实例化 `profile.frontends` 的每个条目，
+`/reload` 时按 `(id, source, config)` 差量重启；单个前端失败只告警，不影响对话。
+
+灵动窗口示例：
+
+```jsonc
+{
+  "realms":    [{ "id": "nimble", "source": "liorium.nimble:NimbleRealm" }],
+  "frontends": [{ "id": "nimble", "source": "liorium.nimble:NimbleFrontend",
+                  "config": { "tunnel": true } }]
+}
+```
+
+页面回合由常驻事件泵统一渲染；`prompt_toolkit` 负责在后台输出时重绘输入行
+（非 TTY / `--json` / 注入 `input_fn` 时退回阻塞输入）。

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 import pytest
+from langchain_core.messages import AIMessage
 
 from liorium.cli import profile as cli_profile
 from liorium.cli.app import run_cli
@@ -73,6 +74,7 @@ def write_profile(
     tools: tuple[str, ...] | None = None,
     memory_dir: Path | None = None,
     skills_dir: Path | None = None,
+    nimble: bool = False,
 ) -> Path:
     """写一份测试用 profile（默认五件套；结构差异只能靠文件，flags 只覆盖本次运行）。"""
     data = cli_profile.default_profile()
@@ -87,6 +89,21 @@ def write_profile(
     cli_profile.find_realm(data, "memory")["config"] = memory_config  # type: ignore[index]
     if skills_dir is not None:
         cli_profile.find_realm(data, "skills")["config"] = {"skills_dir": str(skills_dir)}  # type: ignore[index]
+    if nimble:
+        data.setdefault("realms", []).append(
+            {
+                "id": "nimble",
+                "source": "liorium.nimble:NimbleRealm",
+                "config": {"default_lifespan": 60},
+            }
+        )
+        data.setdefault("frontends", []).append(
+            {
+                "id": "nimble",
+                "source": "liorium.nimble:NimbleFrontend",
+                "config": {"tunnel": False},
+            }
+        )
     path = tmp_path / "profile.json"
     cli_profile.save_raw(path, data)
     return path
@@ -108,6 +125,7 @@ def make_session(
         tools=overrides.pop("tools", None),
         memory_dir=overrides.pop("memory_dir", None),
         skills_dir=overrides.pop("skills_dir", None),
+        nimble=bool(overrides.pop("nimble", False)),
     )
     options = CliOptions(
         workspace=workspace,
@@ -943,3 +961,47 @@ def test_ui_json_mode_diagnostics_go_to_stderr(capsys) -> None:
     assert "上下文已压缩" in captured.err
     assert "memory 能力降级" in captured.err
     assert "回合失败" in captured.err
+
+
+@pytest.mark.asyncio
+async def test_cli_nimble_window_end_to_end(tmp_path: Path) -> None:
+    """CLI 启动 profile.frontends，模型调用 nimble 工具后页面真的可访问。"""
+    import aiohttp
+
+    from liorium.nimble.hub import get_hub, reset_hub
+
+    await reset_hub()
+    session, _registry = make_session(
+        tmp_path,
+        nimble=True,
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {
+                        "name": "show_nimble_window",
+                        "args": {"html": "<div id='e2e'>端到端</div>", "title": "端到端窗口"},
+                        "id": "call-1",
+                    }
+                ],
+            ),
+            "已完成",
+        ],
+    )
+    await session.start()
+    try:
+        assert await session.run_turn("打开窗口") is True
+        hub = get_hub()
+        owner = (
+            session.agent.status().agent_id,
+            str(session.agent.spec.inbox_dir.expanduser().resolve()),
+        )
+        windows = hub.list_windows(owner)
+        assert len(windows) == 1
+        async with aiohttp.ClientSession() as client:
+            async with client.get(hub.window_link(windows[0])) as response:
+                assert response.status == 200
+                assert "端到端" in await response.text()
+    finally:
+        await session.close()
+        await reset_hub()

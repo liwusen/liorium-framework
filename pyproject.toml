@@ -1,7 +1,7 @@
 [project]
 name = "liorium"
 version = "0.3.1"
-description = "Liorium：可嵌入的 LLM Agent 框架 —— 一个发行版内含 core / vfs / realm_base / core_tool / core_tool_realm / agent / memory / skills / mcp / todo_realm / provider / profile / cli / frontend / pool / frontend_wechat / gateway 全部 17 个模块"
+description = "Liorium：可嵌入的 LLM Agent 框架 —— 一个发行版内含 core / vfs / realm_base / core_tool / core_tool_realm / agent / memory / skills / mcp / todo_realm / trigger_realm / provider / profile / cli / frontend / pool / frontend_wechat / gateway / nimble 全部 20 个模块"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -32,6 +32,8 @@ dependencies = [
     "pydantic>=2.7,<3",
     "httpx>=0.27,<1",
     "pyyaml>=6",
+    # CLI 的并发事件泵需要可重绘的输入行（prompt_toolkit 的 patch_stdout）。
+    "prompt_toolkit>=3.0,<4",
 ]
 
 [project.optional-dependencies]
@@ -50,6 +52,8 @@ google = ["langchain-google-genai>=4.4,<5"]
 images = ["pillow>=10"]
 # 微信前端：cryptography 解媒体、qrcode 画终端二维码；不装也能跑（降级为提示）。
 wechat = ["cryptography>=42", "qrcode>=7"]
+# 灵动窗口 frontend：HTTP + WebSocket 托管页面（aiohttp）；realm 侧无额外依赖。
+nimble = ["aiohttp>=3.10,<4"]
 # 全家桶：CLI 想要「所有 provider + 向量记忆 + MCP + 图片」就装这个。
 all = [
     "mcp>=1.28,<2",
@@ -61,6 +65,7 @@ all = [
     "pillow>=10",
     "cryptography>=42",
     "qrcode>=7",
+    "aiohttp>=3.10,<4",
 ]
 
 [project.scripts]
@@ -76,7 +81,7 @@ Changelog = "https://github.com/liwusen/liorium-framework/releases"
 Issues = "https://github.com/liwusen/liorium-framework/issues"
 
 # ---------------------------------------------------------------------------
-# 构建：一个发行版，17 个包的源码树全部打进同一个 wheel。
+# 构建：一个发行版，20 个包的源码树全部打进同一个 wheel。
 # 源码仍按 packages/<包名>/src/liorium/<子包> 分目录维护（便于约束依赖方向、单测隔离），
 # 但**只发布**根项目 liorium，不再单独发布 liorium-*。
 # ---------------------------------------------------------------------------
@@ -86,26 +91,28 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # wheel 的「自有」内容只有这一个：liorium/__init__.py（版本号与包文档）。
-# 17 个模块由下面的 force-include 注入（每个包自己的 src/liorium/<子包> → liorium/<子包>），
+# 20 个模块由下面的 force-include 注入（每个包自己的 src/liorium/<子包> → liorium/<子包>），
 # 所以 wheel 内是 liorium/{core,vfs,agent,...}，import 路径与开发时完全一致。
 #
 # force-include 只挂在 wheel 上：sdist 保留 packages/* 的原始目录结构，
 # 这样「sdist → wheel」二次构建时这些路径依然存在（否则会报 Forced include not found）。
 only-include = ["src/liorium"]
 sources = ["src"]
-force-include = { "packages/liorium-core/src/liorium/core" = "liorium/core", "packages/liorium-vfs/src/liorium/vfs" = "liorium/vfs", "packages/liorium-realm-base/src/liorium/realm_base" = "liorium/realm_base", "packages/liorium-core-tool/src/liorium/core_tool" = "liorium/core_tool", "packages/liorium-core-tool-realm/src/liorium/core_tool_realm" = "liorium/core_tool_realm", "packages/liorium-memory/src/liorium/memory" = "liorium/memory", "packages/liorium-skills/src/liorium/skills" = "liorium/skills", "packages/liorium-mcp/src/liorium/mcp" = "liorium/mcp", "packages/liorium-todo-realm/src/liorium/todo_realm" = "liorium/todo_realm", "packages/liorium-provider-manager/src/liorium/provider" = "liorium/provider", "packages/liorium-agent/src/liorium/agent" = "liorium/agent", "packages/liorium-cli/src/liorium/cli" = "liorium/cli", "packages/liorium-profile/src/liorium/profile" = "liorium/profile", "packages/liorium-frontend-base/src/liorium/frontend" = "liorium/frontend", "packages/liorium-pool/src/liorium/pool" = "liorium/pool", "packages/liorium-frontend-wechat/src/liorium/frontend_wechat" = "liorium/frontend_wechat", "packages/liorium-gateway/src/liorium/gateway" = "liorium/gateway" }
+force-include = { "packages/liorium-core/src/liorium/core" = "liorium/core", "packages/liorium-vfs/src/liorium/vfs" = "liorium/vfs", "packages/liorium-realm-base/src/liorium/realm_base" = "liorium/realm_base", "packages/liorium-core-tool/src/liorium/core_tool" = "liorium/core_tool", "packages/liorium-core-tool-realm/src/liorium/core_tool_realm" = "liorium/core_tool_realm", "packages/liorium-memory/src/liorium/memory" = "liorium/memory", "packages/liorium-skills/src/liorium/skills" = "liorium/skills", "packages/liorium-mcp/src/liorium/mcp" = "liorium/mcp", "packages/liorium-todo-realm/src/liorium/todo_realm" = "liorium/todo_realm", "packages/liorium-provider-manager/src/liorium/provider" = "liorium/provider", "packages/liorium-agent/src/liorium/agent" = "liorium/agent", "packages/liorium-cli/src/liorium/cli" = "liorium/cli", "packages/liorium-profile/src/liorium/profile" = "liorium/profile", "packages/liorium-frontend-base/src/liorium/frontend" = "liorium/frontend", "packages/liorium-pool/src/liorium/pool" = "liorium/pool", "packages/liorium-frontend-wechat/src/liorium/frontend_wechat" = "liorium/frontend_wechat", "packages/liorium-gateway/src/liorium/gateway" = "liorium/gateway", "packages/liorium-deepseek-websearch/src/liorium/deepseek_websearch" = "liorium/deepseek_websearch", "packages/liorium-trigger/src/liorium/trigger_realm" = "liorium/trigger_realm", "packages/liorium-nimble/src/liorium/nimble" = "liorium/nimble" }
 
 [tool.hatch.build.targets.sdist]
 include = [
     "/pyproject.toml",
     "/README.md",
     "/LICENSE",
-    "/src/liorium/**/*.py",
-    "/packages/*/src/liorium/**/*.py",
+    "/src/liorium/**/*",
+    # 包数据（docs/、templates/、assets/）必须进 sdist，否则 sdist → wheel 会缺文档与模板。
+    "/packages/*/src/liorium/**/*",
 ]
+exclude = ["**/__pycache__", "**/*.pyc"]
 
 # ---------------------------------------------------------------------------
-# 工作区：17 个包仍然是 workspace 成员，只为开发期各自 editable 安装 / 各自依赖解析。
+# 工作区：20 个包仍然是 workspace 成员，只为开发期各自 editable 安装 / 各自依赖解析。
 # 根项目本身不在开发环境里安装（package = false），避免与成员包的 liorium.* 重复。
 # ---------------------------------------------------------------------------
 [tool.uv]
@@ -118,7 +125,7 @@ members = ["packages/*"]
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=1.0",
-    # 把 17 个成员包放进 dev 组：`uv sync --all-packages` 才会真的装进 .venv，
+    # 把 20 个成员包放进 dev 组：`uv sync --all-packages` 才会真的装进 .venv，
     # 与从 PyPI 安装走同一条解析路径（而不是只靠 conftest 注入 sys.path）。
     "liorium-core",
     "liorium-vfs",
@@ -131,6 +138,7 @@ dev = [
     "liorium-core-tool-realm",
     "liorium-realm-base",
     "liorium-todo-realm",
+    "liorium-trigger",
     "liorium-agent[all]",
     "liorium-provider-manager[all]",
     "liorium-cli",
@@ -139,6 +147,8 @@ dev = [
     "liorium-pool",
     "liorium-frontend-wechat[qr,media]",
     "liorium-gateway",
+    "liorium-deepseek-websearch",
+    "liorium-nimble",
 ]
 
 [tool.uv.sources]
@@ -151,6 +161,7 @@ liorium-core-tool = { workspace = true }
 liorium-core-tool-realm = { workspace = true }
 liorium-realm-base = { workspace = true }
 liorium-todo-realm = { workspace = true }
+liorium-trigger = { workspace = true }
 liorium-agent = { workspace = true }
 liorium-provider-manager = { workspace = true }
 liorium-cli = { workspace = true }
@@ -159,6 +170,8 @@ liorium-frontend-base = { workspace = true }
 liorium-pool = { workspace = true }
 liorium-frontend-wechat = { workspace = true }
 liorium-gateway = { workspace = true }
+liorium-deepseek-websearch = { workspace = true }
+liorium-nimble = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "tests"]

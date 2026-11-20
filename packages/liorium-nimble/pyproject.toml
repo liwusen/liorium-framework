@@ -1,0 +1,57 @@
+[project]
+name = "liorium-nimble"
+version = "0.3.1"
+description = "Liorium 灵动窗口：HTTP 托管的交互页面 frontend + nimble realm（Cloudflare Quick Tunnel 远程访问）"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "liwusen" }]
+keywords = ["agent", "llm", "langgraph", "realm", "frontend", "nimble", "cloudflare", "framework"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+dependencies = [
+    # realm 侧：契约 + VFS；工具由 @realm_tool 构建，需要 langchain-core。
+    "liorium-core",
+    "liorium-realm-base",
+    "liorium-vfs",
+    # frontend 侧：只依赖契约层。
+    "liorium-frontend-base",
+    "langchain-core>=1.6,<1.7",
+    "pydantic>=2.7,<3",
+    # HTTP + WebSocket 托管页面。
+    "aiohttp>=3.10,<4",
+]
+
+[tool.uv.sources]
+liorium-core = { workspace = true }
+liorium-realm-base = { workspace = true }
+liorium-vfs = { workspace = true }
+liorium-frontend-base = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+# 命名空间包：wheel 内是 liorium/nimble/...，而不是 nimble/...
+# assets/（client.js）与 docs/NIMBLE（VFS 文档 + 模板）随包发布。
+only-include = ["src/liorium"]
+sources = ["src"]
+
+[tool.hatch.build.targets.sdist]
+include = ["src/liorium/nimble/**"]
+
+[project.urls]
+Homepage = "https://github.com/liwusen/liorium-framework"
+Repository = "https://github.com/liwusen/liorium-framework"
+Documentation = "https://github.com/liwusen/liorium-framework/tree/main/docs"
+Changelog = "https://github.com/liwusen/liorium-framework/releases"
+Issues = "https://github.com/liwusen/liorium-framework/issues"

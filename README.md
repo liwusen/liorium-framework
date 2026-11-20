@@ -2,11 +2,12 @@
 
 - 模块：`liorium.core` / `liorium.vfs` / `liorium.realm_base` / `liorium.core_tool` /
   `liorium.core_tool_realm` / `liorium.agent` / `liorium.memory` / `liorium.skills` /
-  `liorium.mcp` / `liorium.todo_realm` / `liorium.provider` / `liorium.profile` / `liorium.cli` /
-  `liorium.frontend` / `liorium.pool` / `liorium.frontend_wechat` / `liorium.gateway`
+  `liorium.mcp` / `liorium.todo_realm` / `liorium.trigger_realm` / `liorium.provider` / `liorium.profile` / `liorium.cli` /
+  `liorium.frontend` / `liorium.pool` / `liorium.frontend_wechat` / `liorium.gateway` / `liorium.nimble`
 - 安装：`pip install "liorium[all]"`
   只要框架运行时用 `pip install liorium`；单独选装见下
 - 微信通道：`pip install "liorium[wechat]"`（cryptography / qrcode；不装也能跑，媒体与二维码降级）
+- 灵动窗口：`pip install "liorium[nimble]"`（aiohttp；HTTP 页面 + Cloudflare Quick Tunnel）
 - 仓库：<https://github.com/liwusen/liorium-framework>
 
 ## 文档

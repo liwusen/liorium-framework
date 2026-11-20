@@ -63,6 +63,13 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     "liorium-mcp": {"liorium.core", "liorium.vfs", "liorium.mcp", "liorium.agent", "liorium.realm_base"},
     # 只写 realm 的能力包：core + vfs（可写挂载）+ 契约包，**不**需要 agent。
     "liorium-todo-realm": {"liorium.core", "liorium.vfs", "liorium.realm_base"},
+    # 触发器能力包：同样只认 core / vfs / 契约包；四档优先级用字符串交给 ctx.push。
+    "liorium-trigger": {
+        "liorium.core",
+        "liorium.vfs",
+        "liorium.realm_base",
+        "liorium.trigger_realm",
+    },
     # 核心工具的 realm 外壳：调 core_tool 的 ToolRuntime + 契约包，**不**背 agent。
     "liorium-core-tool-realm": {
         "liorium.core",
@@ -94,6 +101,14 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     "liorium-frontend-wechat": {"liorium.frontend", "liorium.frontend_wechat"},
     # 命令行外壳：只依赖 pool。
     "liorium-gateway": {"liorium.pool", "liorium.gateway"},
+    # 灵动窗口：一个包内 frontend + realm + 传输 hub；只认契约层与 core/vfs。
+    "liorium-nimble": {
+        "liorium.core",
+        "liorium.vfs",
+        "liorium.realm_base",
+        "liorium.frontend",
+        "liorium.nimble",
+    },
 }
 
 #: 零第三方依赖的叶子包（计划 §3.8）：import 只能是标准库或白名单里的 liorium 包。
@@ -116,6 +131,11 @@ ASYNCIO_CREATE_TASK_WHITELIST = frozenset(
         # iLink 长轮询：一个账号一个轮询任务，扇出给多个 peer 订阅者
         # （docs/design/pool.md §8.3）。
         "packages/liorium-frontend-wechat/src/liorium/frontend_wechat/client.py",
+        # Nimble 进程级 hub 与 cloudflared 监管：没有 realm/agent 可挂，属于宿主服务。
+        "packages/liorium-nimble/src/liorium/nimble/cloudflared.py",
+        # CLI 的宿主事件泵：常驻消费 agent.stream()，把所有回合统一渲染
+        # （docs/plans/2026-11-20-nimble-window.md）。
+        "packages/liorium-cli/src/liorium/cli/session.py",
     }
 )
 
@@ -239,6 +259,7 @@ def test_packages_are_discovered() -> None:
         "liorium-agent",
         "liorium-core-tool",
         "liorium-todo-realm",
+        "liorium-trigger",
         "liorium-profile",
     } <= names
     for package in package_dirs():

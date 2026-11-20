@@ -145,6 +145,11 @@ class ConversationHandle:
         """本 Agent 的工作区根（裸路径相对它解析）。"""
         return Path(self._agent.spec.effective_workspace_root)
 
+    @property
+    def inbox_dir(self) -> Path:
+        """本 Agent 的 inbox 根（跨 conversation 唯一，用于把外部资源绑到 Agent）。"""
+        return Path(self._agent.spec.inbox_dir).expanduser().resolve()
+
     def status(self) -> "AgentStatus":
         return self._agent.status()
 

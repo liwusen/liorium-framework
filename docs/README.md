@@ -1,6 +1,6 @@
 # Liorium 文档中心
 
-Liorium 是可独立发布的 Agent 框架：`uv` workspace、17 个模块（`liorium.*`），发布时合并成
+Liorium 是可独立发布的 Agent 框架：`uv` workspace、20 个模块（`liorium.*`），发布时合并成
 **一个** PyPI 发行版 `liorium`。
 核心概念是 **Realm**（工具 + VFS 挂载 + 状态 + prompt 片段四件套）、**CacheEpoch**
 （缓存世代记账）、**`apply()` 差量热重载** 与 **回合边界 reconcile**。
@@ -32,7 +32,7 @@ graph LR
 |---|---|
 | [根 README](../README.md) | 模块表、安装、最小 Agent 片段、CLI 用法与 10 条不变量 |
 | [GUIDE](GUIDE.md) | 安装 → 最小 Agent → 事件表 → 中断/注入 → 压缩与成本 → 多 Agent 并发，每段都能直接跑 |
-| [API](API.md) | 17 个模块全部公开名字的签名、默认值、异常与不变量 |
+| [API](API.md) | 20 个模块全部公开名字的签名、默认值、异常与不变量 |
 | [MEMORY](MEMORY.md) | 记忆子系统：磁盘布局、旧接口映射、检索流水线、内存预算、偏差登记 |
 | [PUBLISHING](PUBLISHING.md) | Trusted Publishing：一个发行版 `liorium` 如何发到 PyPI（只需 1 条 publisher） |
 | [liorium-cli](../packages/liorium-cli/README.md) | 官方命令行 Agent：core 工具 + 记忆 + 技能 + 待办 + 子代理 + 流式渲染（工具全部来自 realm） |
@@ -41,6 +41,7 @@ graph LR
 | [liorium-frontend-base](../packages/liorium-frontend-base/README.md) | Frontend 契约：`Inbound`/`Outbound`、`ConversationHandle`、条目解析、可选会话桥 |
 | [liorium-pool](../packages/liorium-pool/README.md) | Agent 池（森林）：`pool.json` 路由、生命周期、差量 reload |
 | [liorium-frontend-wechat](../packages/liorium-frontend-wechat/README.md) | 微信前端：官方 iLink Bot API 客户端、扫码登录、游标/typing/媒体 |
+| [liorium-nimble](../packages/liorium-nimble/README.md) | 灵动窗口：HTTP 页面 frontend + realm、`nimble://` 文档、Cloudflare Quick Tunnel |
 | [liorium-gateway](../packages/liorium-gateway/README.md) | 命令行外壳：`liorium-gateway --check` / 常驻运行 |
 
 ### 扩展者：给 Agent 加能力
@@ -77,7 +78,7 @@ graph LR
 | [plans/2026-11-14-agent-profile.md](plans/2026-11-14-agent-profile.md) | Agent Profile：JSON/Pydantic 装配配方、realm 自组装、模型池生命周期、CLI 取代 config（2026-11-14 定稿） |
 | [tests/test_architecture.py](../tests/test_architecture.py) | 架构守卫：依赖方向、禁词、命名空间包约定、禁止裸 `asyncio.create_task` |
 
-| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 17 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
+| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 20 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
 
 各模块的职责与最小示例见模块（workspace 包）README：
 [liorium-core](../packages/liorium-core/README.md) ·
@@ -90,6 +91,7 @@ graph LR
 [liorium-skills](../packages/liorium-skills/README.md) ·
 [liorium-mcp](../packages/liorium-mcp/README.md) ·
 [liorium-todo-realm](../packages/liorium-todo-realm/README.md) ·
+[liorium-trigger](../packages/liorium-trigger/README.md) ·
 [liorium-provider-manager](../packages/liorium-provider-manager/README.md) ·
 [liorium-profile](../packages/liorium-profile/README.md) ·
 [liorium-cli](../packages/liorium-cli/README.md) ·

@@ -22,6 +22,10 @@ dependencies = [
     "liorium-provider-manager[all]",
     # 装配配方：CLI 从 profile 编译出 spec / realm 工厂 / 模型池（2026-11-14）。
     "liorium-profile",
+    # CLI 现在也启动 profile.frontends，并直接使用前端句柄。
+    "liorium-frontend-base",
+    # 并发事件泵需要可重绘的输入行（prompt_toolkit 的 patch_stdout）。
+    "prompt_toolkit>=3.0,<4",
 ]
 
 [project.scripts]
@@ -37,6 +41,7 @@ liorium-skills = { workspace = true }
 liorium-todo-realm = { workspace = true }
 liorium-provider-manager = { workspace = true }
 liorium-profile = { workspace = true }
+liorium-frontend-base = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

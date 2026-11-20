@@ -58,7 +58,14 @@ liorium-wechat logout    --account bot1
 - 出站：文本按 `max_chars` 分片；`Outbound.attachments` 与工作区 `outbox/` 里的文件
   走 `getuploadurl → AES-128-ECB → CDN → sendmessage` 上传发送（语音按文件发）。
   要在人格提示词里告诉模型：需要发文件时用 `write` 写到工作区 `outbox/`（发送成功后会删除）。
-- 斜杠命令在本地处理、不进模型：`/status` `/clear` `/compact` `/stop` `/help`。
+- 斜杠命令在本地处理、不进模型：
+  - `/usage` 当前上下文 + 持久累计（`input` / `output` / 缓存读 / `total` / 调用次数）；
+    `/usage reset` 清空累计。累计写在 `<inbox>/usage.json`，跨压缩、跨重启保留。
+  - `/status` Agent 状态、模型、上下文占用、压缩阈值与累计用量。
+  - `/todo` 读 `todo://todo.md`；`/subagents [名字]` 列子代理 / 看概览。
+  - `/tools` 当前工具名；`/skills` 已挂载技能；`/id` 会话 / agent / 工作区。
+  - `/clear` 清空对话；`/compact` 手动压缩；`/stop` 中断当前回合；`/help [命令]` 帮助。
+  - 命令回复也按 `max_chars` 分片；未知命令回总帮助。
 - 未知发送者（不在路由表）丢弃 + debug 日志，**不回任何消息**。
 - 游标原子写 `~/.liorium/wechat/<account>/cursor.json`；`message_id` LRU 去重。
 - `-14` ⇒ 暂停轮询并把前端标成 `needs_relogin`；凭证文件更新后自动恢复，不自动弹二维码。

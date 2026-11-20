@@ -35,12 +35,64 @@ __all__ = ["WechatConfig", "WechatFrontend", "make_wechat_frontend"]
 _LOG = logging.getLogger("liorium.frontend.wechat")
 
 _HELP = """微信命令：
-/status   查看 Agent 状态
-/clear    清空对话（保留 system prompt）
-/compact  手动压缩上下文
-/stop     中断当前回合
-/help     显示本帮助
+/usage [reset]  Token 用量与当前上下文
+/status     Agent 状态、模型、上下文
+/todo       待办清单
+/subagents [名字]  子代理列表 / 查看概览
+/tools      当前装配的工具
+/skills     已挂载技能
+/id         会话 / agent / 工作区
+/clear      清空对话（保留 system prompt）
+/compact    手动压缩上下文
+/stop       中断当前回合
+/help [命令] 帮助；带命令看详细说明
 其他文字直接发给模型。"""
+
+_HELP_DETAIL = {
+    "/usage": "用法：/usage 查看当前上下文与累计用量；/usage reset 清空累计。",
+    "/status": "显示 Agent 运行状态、模型、上下文占用与累计用量。",
+    "/todo": "读取 todo://todo.md；todo realm 未启用时提示为空。",
+    "/subagents": "用法：/subagents 列子代理；/subagents <名字> 查看概览。",
+    "/tools": "列出当前装配的工具名（不展开参数）。",
+    "/skills": "列出 /skills 挂载点下的技能目录。",
+    "/id": "显示 agent id、会话 key、工作区与模型。",
+    "/clear": "清空对话历史，保留 system prompt；不调用模型。",
+    "/compact": "无视阈值手动压缩一次会话历史。",
+    "/stop": "中断当前正在运行的回合。",
+    "/help": "显示命令总表；/help <命令> 查看单条说明。",
+}
+
+
+def _fmt(value: int) -> str:
+    return f"{value:,}"
+
+
+def _context_lines(
+    tokens: int,
+    window: int,
+    threshold: int,
+    *,
+    reported: bool,
+) -> list[str]:
+    """上下文占用的人类可读行；未上报时不把 0 当成真实值。"""
+    if not reported:
+        return ["上下文：提供商未上报"]
+    if window <= 0:
+        return [f"上下文：{_fmt(tokens)} tokens（窗口未知）"]
+    lines = [
+        f"上下文：{_fmt(tokens)} / {_fmt(window)}（{tokens / window * 100:.1f}%）"
+    ]
+    if threshold > 0:
+        lines.append(
+            f"压缩阈值：{_fmt(threshold)}（距阈值 {_fmt(max(0, threshold - tokens))}）"
+        )
+    return lines
+
+
+def _chunks(text: str, limit: int) -> list[str]:
+    if limit <= 0 or len(text) <= limit:
+        return [text]
+    return [text[i : i + limit] for i in range(0, len(text), limit)]
 
 
 class WechatConfig(BaseModel):
@@ -137,10 +189,13 @@ class WechatFrontend(FrontendBase):
     async def _run_command(self, line: str) -> None:
         parts = line.split(maxsplit=1)
         command = parts[0].lower()
+        argument = parts[1].strip() if len(parts) > 1 else ""
         async with self._commands:
             try:
                 if command == "/help":
-                    await self._reply(_HELP)
+                    await self._reply(self._help_text(argument))
+                elif command == "/usage":
+                    await self._usage_command(argument)
                 elif command == "/status":
                     await self._reply(self._status_text())
                 elif command == "/clear":
@@ -149,33 +204,145 @@ class WechatFrontend(FrontendBase):
                 elif command == "/compact":
                     await self._reply("正在压缩上下文…")
                     changed = await self.handle.compact()
-                    await self._reply(
-                        "压缩完成" if changed else "没有可压缩的历史轮次"
-                    )
+                    text = "压缩完成" if changed else "没有可压缩的历史轮次"
+                    if changed:
+                        text += "\n上下文占用会在下一回合后更新"
+                    await self._reply(text)
                 elif command == "/stop":
                     stopped = await self.handle.interrupt()
                     await self._reply(
                         "已请求中断" if stopped else "当前没有运行中的回合"
                     )
+                elif command == "/todo":
+                    await self._reply(await self._todo_text())
+                elif command == "/subagents":
+                    await self._reply(await self._subagents_text(argument))
+                elif command == "/tools":
+                    await self._reply(self._tools_text())
+                elif command == "/skills":
+                    await self._reply(await self._skills_text())
+                elif command == "/id":
+                    await self._reply(self._id_text())
                 else:
                     await self._reply(f"未知命令：{command}\n{_HELP}")
             except Exception as exc:  # noqa: BLE001 - 命令失败要回话，不能静默
                 _LOG.error("命令 %s 失败: %s", command, exc, exc_info=exc)
                 await self._reply(f"命令失败：{exc}")
 
+    async def _usage_command(self, argument: str) -> None:
+        if argument.lower() == "reset":
+            await self.handle.reset_usage()
+            await self._reply("已清空本会话的累计 Token 用量")
+            return
+        if argument:
+            await self._reply("用法：/usage 或 /usage reset")
+            return
+        usage = await self.handle.usage()
+        totals = usage.totals
+        lines = [f"Token 用量 · {usage.model or self.handle.status().agent_id}"]
+        lines.extend(
+            _context_lines(
+                usage.context_tokens,
+                usage.context_window,
+                usage.compact_threshold,
+                reported=usage.context_reported,
+            )
+        )
+        if totals.calls:
+            lines.append(
+                f"累计：输入 {_fmt(totals.input_tokens)} · 输出 {_fmt(totals.output_tokens)}"
+                f" · 缓存读 {_fmt(totals.cache_read_tokens)}"
+            )
+            lines.append(
+                f"总计：{_fmt(totals.total_tokens)} tokens · 模型调用 {totals.calls} 次"
+            )
+        else:
+            lines.append("累计：暂无 provider 上报的用量")
+        await self._reply("\n".join(lines))
+
+    def _help_text(self, argument: str) -> str:
+        if not argument:
+            return _HELP
+        key = argument.split(maxsplit=1)[0].lower()
+        if not key.startswith("/"):
+            key = f"/{key}"
+        detail = _HELP_DETAIL.get(key)
+        if detail is None:
+            return f"未知命令：{key}\n{_HELP}"
+        return detail
+
+    async def _todo_text(self) -> str:
+        try:
+            text = await self.handle.read_text("todo://todo.md")
+        except Exception as exc:  # noqa: BLE001 - 未启用/没有清单都按空处理
+            _LOG.debug("读取 todo 失败: %s", exc)
+            return "当前没有待办（todo realm 未启用或清单为空）"
+        text = text.strip()
+        return text or "当前没有待办"
+
+    async def _subagents_text(self, name: str) -> str:
+        if name:
+            path = f"subagents://{name}/overview.md"
+            try:
+                text = await self.handle.read_text(path)
+            except Exception as exc:  # noqa: BLE001 - 不存在/未启用都按空处理
+                _LOG.debug("读取子代理概览失败: %s", exc)
+                return f"没有这个子代理：{name}"
+            text = text.strip()
+            return text or f"子代理 {name} 暂无概览"
+        try:
+            names = await self.handle.list_vfs("/subagents")
+        except Exception as exc:  # noqa: BLE001 - 未启用按空处理
+            _LOG.debug("列出子代理失败: %s", exc)
+            names = ()
+        if not names:
+            return "还没有子代理"
+        return "子代理：\n" + "\n".join(f"- {item}" for item in names)
+
+    def _tools_text(self) -> str:
+        names = self.handle.tool_names()
+        if not names:
+            return "当前没有装配工具"
+        return f"工具（{len(names)}）：\n" + "\n".join(f"- {name}" for name in names)
+
+    async def _skills_text(self) -> str:
+        try:
+            names = await self.handle.list_vfs("/skills")
+        except Exception as exc:  # noqa: BLE001 - 未挂载按空处理
+            _LOG.debug("列出技能失败: %s", exc)
+            names = ()
+        if not names:
+            return "没有已挂载技能"
+        return f"技能（{len(names)}）：\n" + "\n".join(f"- {name}" for name in names)
+
+    def _id_text(self) -> str:
+        status = self.handle.status()
+        lines = [
+            f"agent：{status.agent_id}",
+            f"会话：{self._peer}",
+            f"模型：{self.handle.model}",
+            f"工作区：{self.handle.workspace}",
+        ]
+        return "\n".join(lines)
+
     async def _reply(self, text: str) -> None:
         client = self._client
         if client is None:
             return
-        try:
-            await client.send_text(self._peer, text, self._tokens.get(self._peer))
-        except NeedsRelogin as exc:
-            _LOG.error("命令回复失败（等待重新登录）: %s", exc)
-        except WechatError as exc:
-            _LOG.error("命令回复失败: %s", exc)
+        for chunk in _chunks(text, self._config.max_chars):
+            try:
+                await client.send_text(self._peer, chunk, self._tokens.get(self._peer))
+            except NeedsRelogin as exc:
+                _LOG.error("命令回复失败（等待重新登录）: %s", exc)
+                return
+            except WechatError as exc:
+                _LOG.error("命令回复失败: %s", exc)
+                return
 
     def _status_text(self) -> str:
         status = self.handle.status()
+        usage = getattr(status, "usage", None)
+        model = getattr(status, "model", "")
         lines = [
             f"agent：{status.agent_id}",
             f"状态：{'运行中' if status.running else '空闲'}",
@@ -184,6 +351,20 @@ class WechatFrontend(FrontendBase):
             f"消息数：{status.messages}",
             f"epoch：{status.epoch.value}",
         ]
+        if model:
+            lines.append(f"模型：{model}")
+        if usage is not None:
+            lines.extend(
+                _context_lines(
+                    usage.context_tokens,
+                    getattr(status, "context_window", 0),
+                    getattr(status, "compact_threshold", 0),
+                    reported=usage.context_tokens > 0,
+                )
+            )
+            lines.append(
+                f"累计：{_fmt(usage.total_tokens)} tokens · 模型调用 {usage.calls} 次"
+            )
         if status.realms:
             realms = ", ".join(f"{item.id}:{item.state}" for item in status.realms)
             lines.append(f"realm：{realms}")

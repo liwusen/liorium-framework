@@ -20,6 +20,7 @@ from liorium.frontend import (
     Inbound,
     resolve_entries,
 )
+from liorium.frontend.handle import _vfs_path
 
 
 class _Vfs:
@@ -344,3 +345,12 @@ def test_resolve_entries_rejects_duplicate_ids_and_bad_config() -> None:
             resolve_source=resolve_source,
             validate_config=validate,
         )
+
+
+def test_vfs_scheme_paths_map_to_mounts() -> None:
+    assert _vfs_path("todo://todo.md") == "/todo/todo.md"
+    assert _vfs_path("subagents://research/overview.md") == (
+        "/subagents/research/overview.md"
+    )
+    assert _vfs_path("agent://notes/a.md") == "/notes/a.md"
+    assert _vfs_path("/skills") == "/skills"

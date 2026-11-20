@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from liorium.agent import AgentStatus, CacheEpoch, UsageSnapshot, UsageTotals
 from liorium.core.types import ev_done, ev_start
 from liorium.frontend import FrontendSpec, Inbound, Outbound
 from liorium.frontend_wechat import protocol
@@ -619,8 +620,34 @@ class _FakeHandle:
         self.ready = asyncio.Event()
         self.workspace: Path | None = None
         self.reset_calls = 0
+        self.reset_usage_calls = 0
         self.compact_result = True
         self.interrupt_result = True
+        self.model = "fake::chat"
+        self.usage_snapshot = UsageSnapshot(
+            model=self.model,
+            totals=UsageTotals(
+                calls=2,
+                input_tokens=1200,
+                output_tokens=80,
+                cache_read_tokens=900,
+                total_tokens=1280,
+                context_tokens=1234,
+            ),
+            context_tokens=1234,
+            context_reported=True,
+            context_window=8000,
+            compact_threshold=6400,
+        )
+        self.texts: dict[str, str] = {
+            "todo://todo.md": "# 待办\n\n- [pending] t1 写周报\n",
+            "subagents://research/overview.md": "research：running\n工具：read, find",
+        }
+        self.dirs: dict[str, tuple[str, ...]] = {
+            "/subagents": ("research",),
+            "/skills": ("debug", "release"),
+        }
+        self.tools = ("read", "write", "edit")
 
     def outbound(self, **_kwargs: Any):
         async def gen():
@@ -651,18 +678,38 @@ class _FakeHandle:
     async def interrupt(self, **_kwargs: Any) -> bool:
         return self.interrupt_result
 
-    def status(self) -> Any:
-        from types import SimpleNamespace
+    async def usage(self) -> UsageSnapshot:
+        return self.usage_snapshot
 
-        return SimpleNamespace(
+    async def reset_usage(self) -> None:
+        self.reset_usage_calls += 1
+
+    async def read_text(self, path: str) -> str:
+        try:
+            return self.texts[path]
+        except KeyError:
+            raise FileNotFoundError(path) from None
+
+    async def list_vfs(self, path: str = "/") -> tuple[str, ...]:
+        return self.dirs.get(path, ())
+
+    def tool_names(self) -> tuple[str, ...]:
+        return self.tools
+
+    def status(self) -> AgentStatus:
+        return AgentStatus(
             agent_id="agent-1",
             running=False,
             turn_id=None,
             queue_depth=2,
             pending_context=0,
             messages=7,
-            epoch=SimpleNamespace(value=3),
+            epoch=CacheEpoch(value=3),
             realms=(),
+            model=self.model,
+            context_window=8000,
+            compact_threshold=6400,
+            usage=self.usage_snapshot.totals,
         )
 
 
@@ -965,6 +1012,10 @@ async def test_slash_commands_are_handled_locally(monkeypatch: pytest.MonkeyPatc
 
         await send("/status")
         await _wait_for(lambda: any("agent-1" in item[1] for item in client.sent))
+        await _wait_for(lambda: any("模型：fake::chat" in item[1] for item in client.sent))
+        await _wait_for(
+            lambda: any("累计：1,280 tokens · 模型调用 2 次" in item[1] for item in client.sent)
+        )
         await send("/clear")
         await _wait_for(lambda: handle.reset_calls == 1)
         await send("/compact")
@@ -973,6 +1024,55 @@ async def test_slash_commands_are_handled_locally(monkeypatch: pytest.MonkeyPatc
         await _wait_for(lambda: any("已请求中断" in item[1] for item in client.sent))
         await send("/nope")
         await _wait_for(lambda: any("未知命令" in item[1] for item in client.sent))
+
+        assert handle.delivered == []
+        assert all(token == "ctx" for _, _, token in client.sent)
+    finally:
+        await frontend.stop()
+
+
+async def test_extended_slash_commands(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    client = _FakeClient()
+    _patch_client(monkeypatch, client)
+    handle = _FakeHandle([], [])
+    handle.workspace = tmp_path
+    frontend = WechatFrontend(FrontendSpec(id="wechat", conversation="c1", config={}))
+    await frontend.start(handle)
+    try:
+        callback = client.subs["c1"]
+
+        async def send(text: str) -> None:
+            await callback(
+                Inbound("c1", f"m-{text}", "u1", text=text, meta={"context_token": "ctx"})
+            )
+
+        await send("/usage")
+        await _wait_for(lambda: any("Token 用量" in item[1] for item in client.sent))
+        usage_text = "\n".join(item[1] for item in client.sent)
+        assert "上下文：1,234 / 8,000（15.4%）" in usage_text
+        assert "压缩阈值：6,400" in usage_text
+        assert "总计：1,280 tokens · 模型调用 2 次" in usage_text
+
+        await send("/usage reset")
+        await _wait_for(lambda: handle.reset_usage_calls == 1)
+        await _wait_for(lambda: any("已清空" in item[1] for item in client.sent))
+
+        await send("/todo")
+        await _wait_for(lambda: any("写周报" in item[1] for item in client.sent))
+        await send("/subagents")
+        await _wait_for(lambda: any("research" in item[1] for item in client.sent))
+        await send("/subagents research")
+        await _wait_for(lambda: any("工具：read, find" in item[1] for item in client.sent))
+        await send("/tools")
+        await _wait_for(lambda: any("工具（3）" in item[1] for item in client.sent))
+        await send("/skills")
+        await _wait_for(lambda: any("debug" in item[1] for item in client.sent))
+        await send("/id")
+        await _wait_for(lambda: any(str(tmp_path) in item[1] for item in client.sent))
+        await send("/help /usage")
+        await _wait_for(lambda: any("用法：/usage" in item[1] for item in client.sent))
 
         assert handle.delivered == []
         assert all(token == "ctx" for _, _, token in client.sent)

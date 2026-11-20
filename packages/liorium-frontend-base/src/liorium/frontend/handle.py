@@ -18,11 +18,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from liorium.core.types import Event, Image
+from liorium.core.uri import normalize_vfs_path, parse
 
 from .types import Attachment, Inbound, Outbound
 
 if TYPE_CHECKING:  # pragma: no cover - 只用于类型
-    from liorium.agent import AgentStatus, LioriumAgent
+    from liorium.agent import AgentStatus, LioriumAgent, UsageSnapshot
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _DISK_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
@@ -147,6 +148,37 @@ class ConversationHandle:
     def status(self) -> "AgentStatus":
         return self._agent.status()
 
+    async def usage(self) -> "UsageSnapshot":
+        """当前上下文 + 持久累计用量（供 ``/usage`` / ``/status``）。"""
+        return await self._agent.usage()
+
+    async def reset_usage(self) -> None:
+        """清空本 Agent 的持久累计用量。"""
+        await self._agent.reset_usage()
+
+    async def read_text(self, path: str) -> str:
+        """读 Agent VFS 的文本节点（接受 ``todo://todo.md`` 或 ``/todo/todo.md``）。"""
+        return await self._agent.vfs.read_text(_vfs_path(path))
+
+    async def list_vfs(self, path: str = "/") -> tuple[str, ...]:
+        """列 VFS 目录的直接子节点名（穿透挂载点；接受 ``subagents://`` 之类）。"""
+        nodes = await self._agent.vfs.list(_vfs_path(path))
+        return tuple(node.name for node in nodes)
+
+    def tool_names(self) -> tuple[str, ...]:
+        """当前装配的工具名（稳定顺序：装配顺序）。"""
+        names: list[str] = []
+        for tool in self._agent.tools:
+            name = str(getattr(tool, "name", "") or "")
+            if name:
+                names.append(name)
+        return tuple(names)
+
+    @property
+    def model(self) -> str:
+        """``provider::model`` 标签。"""
+        return self._agent.spec.model
+
     # -- 内部 -----------------------------------------------------------
 
     def _default_origin(self) -> str:
@@ -182,6 +214,16 @@ class ConversationHandle:
 def _is_image(attachment: Attachment) -> bool:
     mime = attachment.mime or ""
     return attachment.kind == "image" or mime.startswith("image/")
+
+
+def _vfs_path(path: str) -> str:
+    """``<scheme>://a/b`` → VFS 绝对路径；``agent://`` 特判到根。"""
+    parsed = parse(path)
+    if not parsed.is_vfs:
+        return path
+    if parsed.scheme == "agent":
+        return normalize_vfs_path(parsed.path)
+    return parsed.vfs_path()
 
 
 def _disk_name(raw: str, fallback: str) -> str:

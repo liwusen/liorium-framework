@@ -33,6 +33,7 @@ from liorium.vfs.fs import VirtualFileSystem
 
 from .context import ContextChannel
 from .realm.base import RealmMessage, TurnInfo
+from .realm.harness_port import AgentHarnessPort
 from .realm.hooks import hook_middleware
 from .realm.host import RealmHostPort
 from .realm.manager import CURRENT_REALM_MESSAGE, RealmFactory, RealmManager
@@ -104,6 +105,7 @@ class _RuntimeParts:
     spec: AgentSpec
     model: Any
     tools: list[Any]
+    raw_tools: dict[str, Any]
     middleware: list[Any]
     compact: Any
     graph: Any
@@ -181,6 +183,7 @@ class LioriumAgent:
             # realm 主动推送的端口（2026-11-14）：`ctx.emit/push/interrupt/turn`。
             # 用工厂而不是实例：端口要绑定 realm_id，而 realm 在 start() 时才逐一起。
             host_factory=self._make_realm_host,
+            harness_factory=self._make_harness_port,
             # 树级 realm 的实例生命周期受**借用它的**子 Agent 约束（挂载会指向旧实例）；
             # ``subagents`` 自己不会被继承，所以仍可在有子代理时开关。
             borrowed_by_children=lambda realm_id: any(
@@ -210,6 +213,7 @@ class LioriumAgent:
         self._model: Any = None
         self._graph: Any = None
         self._tools: list[Any] = []
+        self._raw_tools: dict[str, Any] = {}
         self._middleware: list[Any] = []
         self._compact: Any = None
         self._epoch = CacheEpoch()
@@ -298,6 +302,10 @@ class LioriumAgent:
     def _make_realm_host(self, realm_id: str) -> RealmHostPort:
         """给一个 realm 建宿主端口（``RealmManager.start()`` 时逐个调用）。"""
         return RealmHostPort(self, realm_id)
+
+    def _make_harness_port(self, realm_id: str) -> AgentHarnessPort:
+        """给一个 realm 建 harness 端口（桥会通过它回调当前 Agent 的工具 / 状态）。"""
+        return AgentHarnessPort(self, realm_id)
 
     def _aux_for(self, spec: AgentSpec) -> Any:
         """realm 的 aux 模型（``ctx.model``）：优先 compact 工厂（不思考、无工具）。
@@ -461,6 +469,9 @@ class LioriumAgent:
                 )
             tools = kept
         self._assert_tool_uniqueness(tools)
+        raw_tools = {
+            str(getattr(item, "name", "")): item for item in tools
+        }
         if not tools:
             log.info(
                 "agent %s 没有装配任何工具（realms=%s）：模型看不到任何工具",
@@ -540,6 +551,7 @@ class LioriumAgent:
             spec=spec,
             model=model,
             tools=wrapped,
+            raw_tools=raw_tools,
             middleware=chain,
             compact=compact,
             graph=graph,
@@ -556,6 +568,7 @@ class LioriumAgent:
         self.spec = parts.spec
         self._model = parts.model
         self._tools = parts.tools
+        self._raw_tools = dict(parts.raw_tools)
         self._middleware = parts.middleware
         self._compact = parts.compact
         self._graph = parts.graph

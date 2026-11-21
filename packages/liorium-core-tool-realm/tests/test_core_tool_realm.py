@@ -51,6 +51,7 @@ async def started(
     params: dict[str, Any] | None = None,
     toolsets: dict[str, Any] | None = None,
     artifacts: Any = "__default__",
+    harness: Any = None,
 ) -> tuple[CoreToolRealm, RealmContext]:
     realm = CoreToolRealm(SimpleNamespace(params=dict(params or {})))
     ctx = RealmContext(
@@ -62,6 +63,7 @@ async def started(
         workspace_root=tmp_path,
         artifacts=StubArtifacts() if artifacts == "__default__" else artifacts,
         agent_spec=SimpleNamespace(toolsets=dict(toolsets or {})),
+        harness=harness,
     )
     # 与 RealmManager.start() 一致：先 load 再 start
     ctx.state.load()
@@ -201,3 +203,67 @@ async def test_prompt_fragment_before_start_assumes_all(tmp_path: Path) -> None:
     fragment = realm.prompt_fragment()
     for name in CORE_TOOL_NAMES:
         assert name in fragment
+
+
+# ---------------------------------------------------------------------------
+# docs 挂载 / 生命周期
+# ---------------------------------------------------------------------------
+
+
+async def test_mounts_core_docs(tmp_path: Path) -> None:
+    realm, _ctx = await started(tmp_path)
+    mounts = realm.mounts()
+    assert "/docs/core" in mounts
+    mount = mounts["/docs/core"]
+    assert mount.readonly is True
+    text = await mount.vfs.read_text("EXECUTE.md")
+    assert "execute" in text
+    bridge = await mount.vfs.read_text("BRIDGE.md")
+    assert "liorium-bridge" in bridge
+    await realm.stop(_ctx)
+
+
+async def test_harness_is_passed_to_runtime(tmp_path: Path) -> None:
+    class Harness:
+        def info(self):
+            return {}
+
+        def list_tools(self):
+            return []
+
+        async def invoke_tool(self, name, args):
+            return None
+
+        def emit(self, name, data):
+            return None
+
+        def log(self, level, message, **fields):
+            return None
+
+        async def usage(self):
+            return {}
+
+        def status(self):
+            return {}
+
+    harness = Harness()
+    realm, ctx = await started(tmp_path, harness=harness)
+    assert realm._runtime.harness is harness
+    await realm.stop(ctx)
+
+
+async def test_stop_closes_runtime(tmp_path: Path, monkeypatch) -> None:
+    from liorium.core_tool.runtime import ToolRuntime
+
+    closed = []
+    original = ToolRuntime.aclose
+
+    async def fake_aclose(self):
+        closed.append(self)
+
+    monkeypatch.setattr(ToolRuntime, "aclose", fake_aclose)
+    realm, ctx = await started(tmp_path)
+    runtime = realm._runtime
+    await realm.stop(ctx)
+    assert closed == [runtime]
+    monkeypatch.setattr(ToolRuntime, "aclose", original)

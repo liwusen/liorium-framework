@@ -136,6 +136,11 @@ ASYNCIO_CREATE_TASK_WHITELIST = frozenset(
         # CLI 的宿主事件泵：常驻消费 agent.stream()，把所有回合统一渲染
         # （docs/plans/2026-11-20-nimble-window.md）。
         "packages/liorium-cli/src/liorium/cli/session.py",
+        # execute 的 Runner 自己管理执行句柄：没有 realm ctx 可挂，任务生命周期
+        # 由 RunnerPool.aclose()/会话 reset 负责（docs/design/execute-runner.md）。
+        "packages/liorium-core-tool/src/liorium/core_tool/runner/one_shot.py",
+        "packages/liorium-core-tool/src/liorium/core_tool/runner/shell_session.py",
+        "packages/liorium-core-tool/src/liorium/core_tool/runner/python_session.py",
     }
 )
 

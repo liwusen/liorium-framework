@@ -235,36 +235,80 @@ async def test_vfs_edit_dispatches_edit_handler(runtime: ToolRuntime) -> None:
 
 
 class _RecordingRunner:
-    """记录调用参数的 ``ProcessRunner`` 替身。"""
+    """记录调用参数的 Runner 替身。"""
 
-    def __init__(self) -> None:
+    def __init__(self, spec) -> None:
+        self.spec = spec
         self.calls: list[dict[str, object]] = []
 
-    async def run(self, command, *, cwd=None, timeout=None, env=None):
-        self.calls.append({"command": command, "cwd": cwd, "timeout": timeout, "env": env})
-        return 0, f"ran: {command}", ""
+    @property
+    def label(self) -> str:
+        return "fake-runner"
+
+    @property
+    def alive(self) -> bool:
+        return False
+
+    def submit(self, request):
+        from liorium.core_tool.runner.models import CompletedExecution, ExecResult
+
+        self.calls.append(
+            {
+                "code": request.code,
+                "cwd": request.cwd,
+                "timeout": request.timeout,
+            }
+        )
+        return CompletedExecution(
+            ExecResult(returncode=0, stdout=f"ran: {request.code}")
+        )
+
+    async def reset(self) -> None:
+        return None
+
+    async def aclose(self) -> None:
+        return None
 
 
-async def test_process_runner_port_is_used(
+class _RecordingFactory:
+    def __init__(self) -> None:
+        self.runners: list[_RecordingRunner] = []
+
+    def create(self, spec):
+        runner = _RecordingRunner(spec)
+        self.runners.append(runner)
+        return runner
+
+
+async def test_runner_factory_is_used(
     workspace: Path, vfs: VirtualFileSystem, store
 ) -> None:
-    runner = _RecordingRunner()
+    factory = _RecordingFactory()
     runtime = ToolRuntime(
         vfs=vfs,
         workspace_root=workspace,
         artifacts=store,
-        process_runner=runner,
+        runner_factory=factory,
         env={"LIORIUM_TEST_ENV": "1"},
         default_timeout=42.0,
     )
     tool = make_execute_tool(runtime)
-    output = await tool.ainvoke({"command": "hello"})
-    assert output.startswith("[Shell: ")
-    assert output.split("\n", 1)[1] == "ran: hello"
-    assert runner.calls[0]["command"] == "hello"
-    assert Path(str(runner.calls[0]["cwd"])) == workspace.resolve()
+    output = await tool.ainvoke({"command": "hello", "persistent": False})
+    assert output.startswith("[Shell: fake-runner]")
+    assert "ran: hello" in output
+    runner = factory.runners[0]
+    assert runner.calls[0]["code"] == "hello"
+    assert runner.calls[0]["cwd"] is None
+    assert Path(str(runner.spec.workspace_root)) == workspace.resolve()
     assert runner.calls[0]["timeout"] == 42.0
-    assert runner.calls[0]["env"] == {"LIORIUM_TEST_ENV": "1"}
+    assert runner.spec.env["LIORIUM_TEST_ENV"] == "1"
+    assert "LIORIUM_BRIDGE_URL" in runner.spec.env
+    await runtime.aclose()
+
+
+def test_harness_must_implement_protocol(workspace: Path, vfs: VirtualFileSystem, store) -> None:
+    with pytest.raises(ConfigError):
+        ToolRuntime(vfs=vfs, workspace_root=workspace, artifacts=store, harness=object())
 
 
 def test_artifacts_must_implement_protocol(workspace: Path, vfs: VirtualFileSystem) -> None:

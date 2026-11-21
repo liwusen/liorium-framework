@@ -7,7 +7,8 @@
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Protocol, runtime_checkable
+from dataclasses import dataclass
+from typing import Any, Mapping, Protocol, Sequence, runtime_checkable
 
 
 @runtime_checkable
@@ -48,20 +49,50 @@ class Clock(Protocol):
         ...
 
 
-@runtime_checkable
-class ProcessRunner(Protocol):
-    """``execute`` 工具的进程执行端口（便于宿主替换沙箱/审计）。"""
+@dataclass(frozen=True, slots=True)
+class ToolDescriptor:
+    """给桥 / 外部程序看的工具元信息（JSON 可序列化）。"""
 
-    async def run(
-        self,
-        command: str,
-        *,
-        cwd: str | None = None,
-        timeout: float | None = None,
-        env: Mapping[str, str] | None = None,
-    ) -> tuple[int, str, str]:
-        """返回 ``(returncode, stdout, stderr)``。"""
+    name: str
+    description: str = ""
+    schema: Mapping[str, Any] | None = None
+
+
+@runtime_checkable
+class HarnessPort(Protocol):
+    """Agent 的只读/受控能力面：桥用它调用工具、看用量、发事件。
+
+    刻意**不**包含 ``inject`` / ``push`` / ``completion`` / 子代理管理：
+    这些会改变回合调度，不属于「代码里顺手调一下」的范畴。
+    """
+
+    def info(self) -> Mapping[str, Any]:
+        """当前 Agent / 回合 / 工作区 / 模型等只读事实。"""
+        ...
+
+    def list_tools(self) -> Sequence[ToolDescriptor]:
+        """当前 Agent **实际可见**的工具（已按 toolsets 过滤）。"""
+        ...
+
+    async def invoke_tool(self, name: str, args: Mapping[str, Any]) -> Any:
+        """调用一个原始工具实现；未知工具 / 禁止递归时抛异常。"""
+        ...
+
+    def emit(self, name: str, data: Mapping[str, Any]) -> None:
+        """往事件流发一帧 ``realm``（不打断、不开回合）。"""
+        ...
+
+    def log(self, level: str, message: str, **fields: Any) -> None:
+        """写一条宿主日志。"""
+        ...
+
+    async def usage(self) -> Mapping[str, Any]:
+        """用量快照（JSON 化）。"""
+        ...
+
+    def status(self) -> Mapping[str, Any]:
+        """Agent 状态快照（JSON 化）。"""
         ...
 
 
-__all__ = ["ArtifactStore", "Clock", "ProcessRunner"]
+__all__ = ["ArtifactStore", "Clock", "HarnessPort", "ToolDescriptor"]

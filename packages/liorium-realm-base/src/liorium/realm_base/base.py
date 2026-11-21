@@ -206,6 +206,12 @@ class RealmContext:
     context: "ContextSink | None" = None
     """Context 通道（由 ``RealmManager`` 注入；独立使用时为 ``None``）。"""
     host: "RealmHost | None" = None
+    harness: Any = None
+    """``HarnessPort``（由 ``RealmManager`` 注入）：桥回调当前 Agent 的能力面。
+
+    独立使用（测试 / 不装进 Agent）时为 ``None``。与 ``host`` 不同，它**不是**
+    按 realm 隔离的推送端口，而是当前 Agent 的工具 / 用量 / 状态视图。
+    """
     """宿主端口（由 ``RealmManager`` 注入）：``emit`` / ``push`` / ``interrupt`` / ``turn``。
 
     独立使用（测试 / 不装进 Agent）时为 ``None``。
@@ -373,6 +379,7 @@ class TreeRealmContext(RealmContext):
         {
             "vfs",
             "host",
+            "harness",
             "context",
             "turn",
             "emit",

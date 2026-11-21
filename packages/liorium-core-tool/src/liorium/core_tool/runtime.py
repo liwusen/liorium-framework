@@ -31,11 +31,13 @@ from liorium.core.errors import (
     VfsReadOnlyError,
 )
 from liorium.core.paths import normalize_fs_path
-from liorium.core.ports import ArtifactStore, ProcessRunner
+from liorium.core.ports import ArtifactStore, HarnessPort
 from liorium.core.types import Text, content_to_text
 from liorium.core.uri import ParsedUri, normalize_vfs_path, parse
 from liorium.vfs import VirtualFileSystem, VfsNode
 from liorium.vfs.node import maybe_await
+
+from .runner import ExecResult, RunnerFactory, RunnerPool
 
 ROOT_SCHEME = "agent"
 """Agent 自身 VFS 根（``/``）的 scheme。历史名字已冻结，不要改名。"""
@@ -147,8 +149,10 @@ class ToolRuntime:
     max_output_chars: int = 120
     default_timeout: float = 120.0
     env: Mapping[str, str] | None = None
-    process_runner: ProcessRunner | None = None
-    """None → 用 ``execute.DefaultProcessRunner``（宿主可换成沙箱/审计实现）。"""
+    harness: HarnessPort | None = None
+    """桥 / 外部代码可用的 harness 能力面；独立使用时可为 ``None``。"""
+    runner_factory: RunnerFactory | None = None
+    """``None`` → :class:`RunnerPool` 的默认工厂；宿主可换成沙箱实现。"""
 
     def __post_init__(self) -> None:
         if not isinstance(self.vfs, VirtualFileSystem):
@@ -163,10 +167,20 @@ class ToolRuntime:
                 "ToolRuntime.artifacts 必须实现 ArtifactStore 协议"
                 f"（缺少 put/put_multimodal/get/summary/exists）: {type(self.artifacts).__name__}"
             )
+        if self.harness is not None and not isinstance(self.harness, HarnessPort):
+            raise ConfigError(
+                "ToolRuntime.harness 必须实现 HarnessPort 协议"
+                f"（info/list_tools/invoke_tool/emit/log/usage/status）: "
+                f"{type(self.harness).__name__}"
+            )
         if self.max_output_chars < 0:
             raise ConfigError(f"max_output_chars 不能为负: {self.max_output_chars}")
         if self.default_timeout <= 0:
             raise ConfigError(f"default_timeout 必须为正数: {self.default_timeout}")
+        self._runner_pool: RunnerPool | None = None
+        self._bridge: object | None = None
+        self._pool_lock = asyncio.Lock()
+        self._bridge_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # 路径解析
@@ -318,40 +332,75 @@ class ToolRuntime:
         return None
 
     # ------------------------------------------------------------------
-    # 进程端口
+    # 执行（Runner）
     # ------------------------------------------------------------------
 
-    async def run_process(
+    async def runner_pool(self) -> RunnerPool:
+        """懒建 RunnerPool；首次调用需要桥环境（会启动回环服务器）。"""
+        if self._runner_pool is None:
+            async with self._pool_lock:
+                if self._runner_pool is None:
+                    self._runner_pool = RunnerPool(
+                        factory=self.runner_factory,
+                        workspace_root=self.workspace_root,
+                        base_env=self.env,
+                        bridge_env=self.bridge_env,
+                    )
+        assert self._runner_pool is not None
+        return self._runner_pool
+
+    async def bridge_env(self) -> Mapping[str, str]:
+        """当前桥的注入环境（``LIORIUM_BRIDGE_*`` + ``PYTHONPATH`` / ``PATH``）。"""
+        bridge = await self.start_bridge()
+        base = dict(os.environ)
+        base.update(self.env or {})
+        return bridge.env_overlay(base)  # type: ignore[attr-defined]
+
+    async def start_bridge(self):
+        """懒启动回环桥；返回带 ``env_overlay`` / ``aclose`` 的服务。"""
+        if self._bridge is None:
+            async with self._bridge_lock:
+                if self._bridge is None:
+                    from .bridge.server import BridgeServer
+
+                    bridge = BridgeServer(self, harness=self.harness)
+                    await bridge.start()
+                    self._bridge = bridge
+        return self._bridge
+
+    async def run_execute(
         self,
-        command: str,
         *,
-        cwd: str | Path | None = None,
-        timeout: float | None = None,
-        env: Mapping[str, str] | None = None,
-        shell: str = "auto",
-    ) -> tuple[int, str, str]:
-        """跑一条命令，返回 ``(returncode, stdout, stderr)``（已是文本）。
-
-        ``process_runner`` 为空时用 ``execute.DefaultProcessRunner``（``shell`` 生效）；
-        宿主给了自定义 runner 时 ``shell`` 由它自己解释 —— 协议
-        （``liorium.core.ports.ProcessRunner``）不因 shell 选择而变。
-        超时抛 ``TimeoutError``，由 ``execute`` 工具翻译成冻结文案。
-        """
-        merged: dict[str, str] | None = None
-        if self.env or env:
-            merged = dict(self.env or {})
-            merged.update(env or {})
-        runner = self.process_runner
-        if runner is None:
-            from .execute import DefaultProcessRunner
-
-            runner = DefaultProcessRunner(shell=shell)
-        return await runner.run(
-            command,
-            cwd=str(cwd) if cwd is not None else None,
+        language: str,
+        shell: str,
+        code: str,
+        cwd: Path | None,
+        timeout: float | None,
+        persistent: bool,
+        reset: bool = False,
+    ) -> ExecResult:
+        """前台执行一条命令；会话由 :class:`RunnerPool` 管理。"""
+        pool = await self.runner_pool()
+        return await pool.run(
+            language=language,  # type: ignore[arg-type]
+            shell=shell,
+            code=code,
+            cwd=cwd,
             timeout=timeout,
-            env=merged,
+            persistent=persistent,
+            reset=reset,
         )
+
+    async def aclose(self) -> None:
+        """销毁会话、关闭桥、删除临时启动器；幂等。"""
+        pool, self._runner_pool = self._runner_pool, None
+        bridge, self._bridge = self._bridge, None
+        try:
+            if pool is not None:
+                await pool.aclose()
+        finally:
+            if bridge is not None:
+                await bridge.aclose()  # type: ignore[attr-defined]
 
 
 __all__ = [

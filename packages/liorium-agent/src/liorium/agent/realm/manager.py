@@ -100,6 +100,7 @@ class RealmManager:
         workspace_root: Path | None = None,
         artifacts: Any = None,
         host_factory: Callable[[str], Any] | None = None,
+        harness_factory: Callable[[str], Any] | None = None,
         borrowed_by_children: Callable[[str], bool] | None = None,
     ) -> None:
         self.agent_id = agent_id
@@ -127,6 +128,8 @@ class RealmManager:
         """
         self._on_turn_event = on_turn_event
         self._host_factory = host_factory
+        self._harness_factory = harness_factory
+        """``realm_id -> HarnessPort``：桥回调工具 / 事件 / 用量的入口。"""
         """``realm_id -> RealmHost``：realm 主动推送的端口（``ctx.emit/push/interrupt/turn``）。
 
         独立使用 ``RealmManager``（测试）时为 ``None``，``ctx.host`` 就是 ``None``。
@@ -345,6 +348,11 @@ class RealmManager:
                 host=(
                     self._host_factory(realm_id)
                     if self._host_factory is not None
+                    else None
+                ),
+                harness=(
+                    self._harness_factory(realm_id)
+                    if self._harness_factory is not None
                     else None
                 ),
             )

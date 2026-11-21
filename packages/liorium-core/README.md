@@ -26,8 +26,8 @@ Liorium 的叶子包：**零第三方依赖**（只用标准库），不做任�
 | `log` | `configure`、`get_logger` | `liorium.*` 命名空间日志 |
 | `errors` | `LioriumError` 及具体异常 | 见 [API](../../docs/API.md) |
 
-子模块里还有 `liorium.core.ports`（`ArtifactStore` / `ProcessRunner` / `Clock` 三个
-`Protocol`）与 `liorium.core.paths`（`ensure_dir` / `resolve_workspace_path` /
+子模块里还有 `liorium.core.ports`（`ArtifactStore` / `HarnessPort` / `Clock` 三个
+`Protocol`，以及 `ToolDescriptor`）与 `liorium.core.paths`（`ensure_dir` / `resolve_workspace_path` /
 `resolve_file_uri`）；它们不在包的 `__all__` 里，属于实现者接口。
 
 ## 最小示例

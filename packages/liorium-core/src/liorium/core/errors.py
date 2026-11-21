@@ -100,6 +100,10 @@ class TurnError(LioriumError):
         super().__init__(message)
 
 
+class HarnessError(LioriumError):
+    """桥 / 外部程序调用 harness 能力被拒绝或失败（桥会转成 ``error`` 帧）。"""
+
+
 class CheckpointError(LioriumError):
     """checkpoint 打开/读取/写入失败。"""
 
@@ -108,6 +112,7 @@ __all__ = [
     "CheckpointError",
     "ConfigError",
     "ContentTypeError",
+    "HarnessError",
     "MountConflictError",
     "MountCycleError",
     "NodeNotFoundError",

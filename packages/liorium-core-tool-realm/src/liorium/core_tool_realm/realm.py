@@ -6,8 +6,9 @@
 - 本包：把同一批工具装成**能力包**。工具不再由 Agent 隐式添加，用户写
   ``RealmSpec(id="core")`` 才装、``/realm disable core`` 就撤。
 
-实例作用域 ``instance_scope="agent"``：本 realm 没有挂载、没有外部连接、没有状态，
-每个 Agent（含子代理）各建一份是安全的；子代理因此可以用 ``toolsets`` 拿到不同的子集。
+实例作用域 ``instance_scope="agent"``：本 realm 只有只读文档挂载、没有外部连接、没有
+持久状态，每个 Agent（含子代理）各建一份是安全的；子代理因此可以用 ``toolsets`` 拿到
+不同的子集。
 
 工具子集的来源（先到先得）：
 
@@ -21,12 +22,15 @@
 
 from __future__ import annotations
 
+from importlib import resources
 from pathlib import Path
 from typing import Any, Sequence
 
 from liorium.core.errors import RealmError
 from liorium.core_tool.tools import CORE_TOOL_NAMES, build_core_tools
+from liorium.core.types import Text
 from liorium.realm_base import BaseRealm
+from liorium.vfs import VirtualFileSystem, VfsMount, VfsNode
 
 CORE_REALM_ID = "core"
 """realm id（固定：``RealmManager`` 要求工厂返回的实例 id 与 spec 一致）。"""
@@ -36,7 +40,7 @@ DEFAULT_MAX_OUTPUT_CHARS = 120
 
 
 class CoreToolRealm(BaseRealm):
-    """六个核心工具的能力包（无挂载、无状态、无周期上下文）。"""
+    """六个核心工具的能力包（只读文档挂载、无持久状态、无周期上下文）。"""
 
     id = CORE_REALM_ID
     instance_scope = "agent"
@@ -49,6 +53,8 @@ class CoreToolRealm(BaseRealm):
         self._artifacts_override = artifacts
         self._tools: list[Any] = []
         self._names: tuple[str, ...] | None = None
+        self._runtime: Any = None
+        self._docs_vfs: VirtualFileSystem | None = None
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -56,11 +62,17 @@ class CoreToolRealm(BaseRealm):
 
     async def on_start(self) -> None:
         self._names = self._resolve_names()
-        self._tools = self._build(self._names)
+        self._tools = await self._build(self._names)
 
     async def on_stop(self) -> None:
-        self._tools = []
-        self._names = None
+        runtime, self._runtime = self._runtime, None
+        try:
+            if runtime is not None:
+                await runtime.aclose()
+        finally:
+            self._tools = []
+            self._names = None
+            self._docs_vfs = None
 
     # ------------------------------------------------------------------
     # 四件套
@@ -91,7 +103,11 @@ class CoreToolRealm(BaseRealm):
         if "search" in names or "find" in names:
             lines.append("- `search` 按内容找、`find` 按名字找；都在目录树上递归。")
         if "execute" in names:
-            lines.append("- `execute` 会真的在本机 shell 执行命令；破坏性操作前先说清楚要做什么。")
+            lines.append("- `execute` 会真的在本机 shell / Python 执行；破坏性操作前先说清楚要做什么。")
+            lines.append(
+                "- execute 的完整说明见 `agent://docs/core/EXECUTE.md`；"
+                "桥 API 见 `agent://docs/core/BRIDGE.md`。"
+            )
         lines.append("- 长输出会被截断成 `artifact://<id>` 引用；需要全文时用行选择器读那个引用。")
         return "\n".join(lines)
 
@@ -110,7 +126,7 @@ class CoreToolRealm(BaseRealm):
             return _parse_names(toolsets["default"], source="AgentSpec.toolsets['default']")
         return None
 
-    def _build(self, names: tuple[str, ...] | None) -> list[Any]:
+    async def _build(self, names: tuple[str, ...] | None) -> list[Any]:
         from liorium.core_tool.runtime import ToolRuntime
 
         ctx = self.ctx
@@ -121,8 +137,17 @@ class CoreToolRealm(BaseRealm):
             workspace_root=self._workspace_root(),
             artifacts=self._artifacts(),
             max_output_chars=self._max_output_chars(),
+            harness=getattr(ctx, "harness", None),
         )
-        return build_core_tools(runtime, names=list(names) if names is not None else None)
+        self._runtime = runtime
+        try:
+            return build_core_tools(
+                runtime, names=list(names) if names is not None else None
+            )
+        except Exception:
+            self._runtime = None
+            await runtime.aclose()
+            raise
 
     def _workspace_root(self) -> Path:
         ctx = self.ctx
@@ -153,6 +178,30 @@ class CoreToolRealm(BaseRealm):
                 f"core realm 的 max_tool_output_chars 非法: {raw!r}（需要 >= 0 的整数）"
             )
         return raw
+
+    def mounts(self) -> dict[str, Any]:
+        """把 execute / bridge 的完整文档挂到 ``agent://docs/core``（只读）。"""
+        if self._docs_vfs is None:
+            vfs = VirtualFileSystem(root_name="core-docs", owner_id="core:docs")
+            for name in ("EXECUTE.md", "BRIDGE.md"):
+                try:
+                    text = (
+                        resources.files("liorium.core_tool")
+                        .joinpath("docs", name)
+                        .read_text(encoding="utf-8")
+                    )
+                except (FileNotFoundError, ModuleNotFoundError) as exc:
+                    raise RealmError(f"核心工具文档缺失: docs/{name}: {exc}") from exc
+                vfs.root.children[name] = VfsNode(name=name, content=Text(text))
+            self._docs_vfs = vfs
+        return {
+            "/docs/core": VfsMount(
+                prefix="/docs/core",
+                vfs=self._docs_vfs,
+                readonly=True,
+                description="核心工具文档（EXECUTE.md / BRIDGE.md）",
+            )
+        }
 
     def __repr__(self) -> str:  # pragma: no cover - 日志可读性
         return f"<CoreToolRealm id={self.id!r} tools={len(self._tools)}>"

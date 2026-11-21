@@ -48,7 +48,8 @@ ParsedUri.vfs_path() -> "/<scheme>/<path>"
 
 # liorium.core.ports
 ArtifactStore.put/put_multimodal/get/summary/exists
-ProcessRunner.run(command, *, cwd, timeout, env) -> (rc, out, err)
+HarnessPort.info/list_tools/invoke_tool/emit/log/usage/status
+ToolDescriptor(name, description, schema)
 
 # liorium.agent.runtime.types
 TurnRequest(agent_id, turn_id, text, context, origin)

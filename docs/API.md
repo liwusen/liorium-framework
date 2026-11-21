@@ -101,12 +101,13 @@
 
 ### 1.4 端口（子模块 `liorium.core.ports`）
 
-这三个 `Protocol` 是库与工具之间唯一允许的跨包契约（不在包 `__all__`，从子模块导入）：
+这些 `Protocol` 是库与工具之间唯一允许的跨包契约（不在包 `__all__`，从子模块导入）：
 
 | 名字 | 方法 | 语义 |
 |---|---|---|
 | `ArtifactStore` | `put(text, *, tool_name="", metadata=None) -> str`、`put_multimodal(payload, *, tool_name="") -> str`、`get(artifact_id)`、`summary(artifact_id) -> str`、`exists(artifact_id) -> bool` | 工具输出完整内容存储；`OutputStore` 是内置实现 |
-| `ProcessRunner` | `async run(command, *, cwd=None, timeout=None, env=None) -> tuple[int, str, str]` | `execute` 工具的进程端口（宿主可替换成沙箱/审计） |
+| `HarnessPort` | `info()`、`list_tools()`、`async invoke_tool(name, args)`、`emit`、`log`、`async usage()`、`status()` | 桥回调当前 Agent 的只读能力面；`AgentHarnessPort` 是内置实现 |
+| `ToolDescriptor` | frozen dataclass：`name` / `description` / `schema` | `HarnessPort.list_tools()` 的条目 |
 | `Clock` | `now() -> float` | 时间戳；播放/时限判断都在宿主侧 |
 
 ---
@@ -213,12 +214,13 @@ ToolRuntime(
     max_output_chars: int = 120,
     default_timeout: float = 120.0,
     env: Mapping[str, str] | None = None,
-    process_runner: ProcessRunner | None = None,
+    harness: HarnessPort | None = None,
+    runner_factory: RunnerFactory | None = None,
 )
 ```
 
 六个核心工具共享的运行时。构造校验：`vfs` 必须是 `VirtualFileSystem`、`artifacts` 必须实现
-`ArtifactStore`、`max_output_chars >= 0`、`default_timeout > 0`，否则 `ConfigError`；
+`ArtifactStore`、`max_output_chars >= 0`、`default_timeout > 0`；给了 `harness` 时还必须实现 `HarnessPort`，否则 `ConfigError`；
 `workspace_root` 会 `expanduser().resolve()`。
 
 | 成员 | 签名 | 语义 |
@@ -233,7 +235,10 @@ ToolRuntime(
 | `vfs_read_text` | `async vfs_read_text(path: str) -> str \| None` | 不存在/非文本返回 `None` |
 | `vfs_write_text` | `async vfs_write_text(path: str, text: str) -> str \| None` | 返回 handler 的 ACK；只读抛 `VfsReadOnlyError`，写失败抛 `VfsError`（不静默丢内容） |
 | `vfs_edit_text` | `async vfs_edit_text(path: str, old: str, new: str) -> str \| None` | 有 `edit_handler` 时给它 `(old, {"new": new})`，否则「替换第一处」 |
-| `run_process` | `async run_process(command, *, cwd=None, timeout=None, env=None) -> tuple[int, str, str]` | `process_runner` 为空时用 `execute.DefaultProcessRunner`；超时抛 `TimeoutError` |
+| `runner_pool` | `async runner_pool() -> RunnerPool` | 懒建执行池；首次调用会启动回环桥 |
+| `run_execute` | `async run_execute(*, language, shell, code, cwd, timeout, persistent, reset=False) -> ExecResult` | 前台执行一条命令 / cell |
+| `start_bridge` | `async start_bridge() -> BridgeServer` | 懒启动回环桥（`LIORIUM_BRIDGE_*` + `PYTHONPATH` / `PATH` 注入） |
+| `aclose` | `async aclose() -> None` | 杀会话、关桥、删临时启动器；幂等 |
 
 `ResolvedPath`（frozen dataclass）：`uri: ParsedUri`、`is_vfs: bool`、
 `path: str`（VFS 绝对路径或真实文件绝对路径）、`display: str`（面向模型的写法）、
@@ -259,15 +264,14 @@ property `scheme`。
 | `edit` | `async edit(path: str, old_str: str, new_str: str) -> str` | 恰好 1 处才写回；0 处/多处返回可操作错误文本且文件不动；成功 `已编辑 {label} (1 处替换)` |
 | `search` | `async search(pattern: str, path: str = "", root: str = "", max_results: int = 50) -> str` | `路径:行号: 命中行`；只搜文本（二进制/图片/投影节点跳过），隐藏文件跳过；上限 1000 |
 | `find` | `async find(pattern: str, root: str = "", max_results: int = 50) -> str` | glob 匹配文件与目录；**目录结果带 `/` 后缀**；上限 1000 |
-| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto") -> str` | 首行恒为 `[Shell: ...]`（披露这次交给谁跑），其后 `stdout` → `[stderr]` → `[exit code: N]` 分段；默认超时 `ToolRuntime.default_timeout`，上限 3600s；超时杀整个进程树并返回 `命令超时 (Ns)` |
+| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 默认常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；完整行为见 `docs/design/execute-runner.md` |
 
-不变量：工具层不做权限判断、不读产品配置（允许 import `liorium.agent`，当前未使用）；
-`execute` 在 Windows 单行走 `%COMSPEC% /c`、POSIX 走 `/bin/sh -c`；Windows 上**含换行的
-命令自动改走 `powershell.exe -NoProfile -Command`**（cmd.exe 会在第一个换行处截断，
-换行后的内容连同后续行被静默丢弃 —— 2026-11-08 实测），`shell="cmd"` 时宁可报错也不
-半截执行。`read` / `search` 的真实文件走 `liorium.core_tool.sniff`：UTF-16 / GB18030
-文本按文本读出（非 UTF-8 时首行加 `[编码: ...]`），只有判不出文本才回二进制说明，
-且 `类型:` 与内容判定一致（扩展名猜测降级为注脚）。
+不变量：工具层不做权限判断、不读产品配置；`execute` 的常驻 Shell / Python、超时与桥
+语义见 `docs/design/execute-runner.md`。`persistent=False` 的 Shell 保留旧路由（Windows
+单行 cmd、多行 PowerShell）；常驻 Shell 在 Windows 默认 PowerShell，`shell="cmd"` 显式
+开 cmd 会话且多行仍拒绝。`read` / `search` 的真实文件走 `liorium.core_tool.sniff`：
+UTF-16 / GB18030 文本按文本读出（非 UTF-8 时首行加 `[编码: ...]`），只有判不出文本
+才回二进制说明，且 `类型:` 与内容判定一致（扩展名猜测降级为注脚）。
 
 ### 3.4 `liorium.core-tool-realm`（同族 realm 壳）
 
@@ -277,10 +281,10 @@ property `scheme`。
 | 名字 | 签名 / 取值 | 语义 |
 |---|---|---|
 | `CORE_REALM_ID` | `"core"` | realm id（`RealmSpec(id=...)` 与工厂键） |
-| `CoreToolRealm` | `CoreToolRealm(spec, *, artifacts=None)` | `BaseRealm` 子类：`id="core"`、`instance_scope="agent"`、`state_scope="agent"`、无挂载、无周期上下文 |
+| `CoreToolRealm` | `CoreToolRealm(spec, *, artifacts=None)` | `BaseRealm` 子类：`id="core"`、`instance_scope="agent"`、`state_scope="agent"`；只读文档挂载 `/docs/core`（`EXECUTE.md` / `BRIDGE.md`），无周期上下文 |
 | 工具子集 | `config={"tools": ...}` > `AgentSpec.toolsets["default"]` > 六个全给 | 未知名字由 `build_core_tools` 抛 `ValueError` ⇒ realm 标 `failed` |
 | `config` | `tools`、`max_tool_output_chars`（默认 120） | 在 `RealmSpec.config` 里（参与指纹）；`params` 是旧别名 |
-| 运行时依赖 | `RealmContext.vfs` / `workspace_root` / `artifacts` | 由 Agent 填；独立使用时用 `CoreToolRealm(spec, artifacts=...)` |
+| 运行时依赖 | `RealmContext.vfs` / `workspace_root` / `artifacts` / `harness` | 由 Agent 填；独立使用时用 `CoreToolRealm(spec, artifacts=...)`；`harness` 缺失时桥的 `tool.*` 报 `harness_unavailable` |
 
 `prompt_fragment()` 只描述本实例实际挂上的工具（子集里没有 `execute` 就不提它）。
 

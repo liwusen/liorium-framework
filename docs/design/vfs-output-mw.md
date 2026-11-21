@@ -233,19 +233,31 @@ return content.replace(old_str, new_str, 1), 1
 
 ## 3. `execute` 工具
 
-签名 `async def execute(language: str, code: str, *, timeout: int = 30, cwd: str = "") -> str`；`timeout = max(5, min(int(timeout), 300))`，`lang = language.strip().lower()`。分派：`shell`、`python`（`sys.executable -c code`）、`js`（`bun` → `LIORIUM_NODEJS`（须是文件）→ `<PROJECT_ROOT 父>/.nodejs/node.exe` → `node`，按序试、`FileNotFoundError` 跳过，全败返回 `找不到 JavaScript 运行时 (bun/node)`）；`java` 且 `code == "world.execute(me);"` → 返回 `EXECUTION` 并 `log.critical("ILLEGAL ARGUMENT")`（彩蛋，保留）；其它 → `不支持的语言: {language}。支持 shell`。
+> 2026-11-21 起本节行为已重写。冻结设计见 `docs/design/execute-runner.md`；这里只保留
+> 与本文档相关的约束。
 
-**Shell 解析**：候选 `("zsh","bash","sh","pwsh","powershell","cmd")`；参数前缀 `pwsh`/`powershell` → `("-NoProfile","-Command")`、`cmd` → `("/c",)`、其余 `("-c",)`。`shutil.which` 命中后再真正探测 `(*argv, "exit 0")`（10s 超时，返回码 0 才算可用；超时则杀进程跳过），结果缓存进模块级 `_shell_argv`/`_shell_resolved`（`asyncio.Lock` 保护，**进程内只探一次**）；全不可用 → `找不到命令解释器`。
+签名：
 
-**进程与 cwd**：`asyncio.create_subprocess_exec(*argv, command, stdout=PIPE, stderr=PIPE, cwd=work_dir)`；无 `shell=True`、无 env 覆盖（python 额外 `env.setdefault("PYTHONIOENCODING","utf-8")`）；`work_dir = cwd or WORKDIR_ROOT`，`cwd` **原样传入、不校验**，非法 cwd 的 `FileNotFoundError` 与「解释器不存在」共用同一条 `找不到命令解释器`；stdout/stderr 全量进内存。
+```python
+async def execute(
+    command: str,
+    cwd: str = "",
+    timeout: float | None = None,
+    shell: str = "auto",
+    language: str = "shell",
+    persistent: bool = True,
+    reset: bool = False,
+) -> str
+```
 
-**危险命令（仅 shell）**：`SECURITY_SYS_ENABLED` 为假（默认）直接执行；`security_check_command` 导入失败（`ImportError`）也直接执行；`ok = await security_check_command(command)`，`not ok` → `安全检查拒绝执行该命令`，抛异常 → `f"安全检查失败，拒绝执行命令: {e}"`（失败即拒绝，不降级放行）。`python`/`js` **不做**安全检查。
-
-**超时与终止**：`asyncio.wait_for(proc.communicate(), timeout=timeout)`；超时后 Windows 用 `taskkill /F /T /PID {pid}`（杀进程树，10s 上限后 `kill()`），其它平台 `proc.kill()`，再次 `wait_for(proc.communicate(), timeout=5)` 并吞异常。返回 `命令超时 ({timeout}s)` / `Python 执行超时 ({timeout}s)` / `JS 执行超时 ({timeout}s)`。解释器不存在：shell 与非法 cwd 均为 `找不到命令解释器`，python 为 `找不到 Python 解释器`，js 为 `找不到 JavaScript 运行时 (bun/node)`。
-
-**返回文本**：按序 `"\n".join` —— ① `stdout.decode('utf-8', errors='ignore').strip()`（python/js 用 `errors='replace'`）② `f"[stderr]\n{stderr...strip()}"` ③ `f"[exit code: {proc.returncode}]"`（仅非 0）；全空 → `(无输出)`。空 stdout 不产生空段。**工具内无输出上限**：截断只发生在包装层（§4.6，>60000 字符或 >300 行换摘要）。
-
----
+- 默认常驻：每个 Agent 每种 language 至多一个会话（Shell + Python）。
+- `persistent=False` 回到一次一个子进程（Shell）/ 一次性内核（Python）。
+- `reset=True` 只重建所选 language 的会话，然后照常执行。
+- 返回首行 `[Shell: ...]` / `[Python: ...]`；非 `reused` 时多一行 `[Session: ...]`。
+- 超时：Shell 杀整棵进程树并丢弃会话；Python 先中断，5 秒不响应再杀内核。
+- 输出仍不截断；长结果由 §4.6 的包装层换成 `artifact://<id>`。
+- 被执行的代码可以通过环回桥调用 `tool` / `vfs` / `artifacts` / `harness`；
+  完整 API 见 `docs/design/execute-runner.md` §6 与 `agent://docs/core/BRIDGE.md`。
 
 ## 4. `OutputStore`（`agent/runtime/turn/output_store.py`）
 

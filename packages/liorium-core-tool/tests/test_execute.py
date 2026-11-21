@@ -1,86 +1,190 @@
-"""``execute``：正常命令 / 非零退出 / 超时杀进程树 / 中文输出 / cwd / shell 披露。"""
+"""``execute``：常驻 Shell / 常驻 Python / 一次性 / 超时 / cwd / 会话状态。"""
 
 from __future__ import annotations
 
+import shutil
 import sys
 import time
 from pathlib import Path
 
+import pytest
+
 PYTHON = sys.executable
+IS_WINDOWS = sys.platform == "win32"
 
 
 def _python(code: str) -> str:
-    """拼一条跨平台的 Python 单行命令（cmd/sh 都能跑）。"""
     return f'"{PYTHON}" -c "{code}"'
 
 
-def _body(output: str) -> str:
-    """去掉首行 ``[Shell: ...]`` 后的结果正文（换行统一成 ``\\n``）。"""
-    head, _, rest = output.partition("\n")
-    assert head.startswith("[Shell: "), f"首行不是 shell 披露行: {output!r}"
-    assert head.endswith("]"), f"shell 披露行没有收尾: {head!r}"
-    return rest.replace("\r\n", "\n")
+def _payload(output: str) -> str:
+    """去掉首行 ``[Shell/Python: ...]`` 与可选的 ``[Session: ...]``，换行统一成 ``\\n``。"""
+    lines = output.split("\n")
+    assert lines and lines[0].startswith(("[Shell: ", "[Python: ")), output
+    assert lines[0].endswith("]")
+    lines = lines[1:]
+    if lines and lines[0].startswith("[Session: "):
+        lines = lines[1:]
+    return "\n".join(lines).replace("\r\n", "\n")
 
 
-def _shell_label(output: str) -> str:
-    return output.split("\n", 1)[0][len("[Shell: ") : -1]
+def _label(output: str) -> str:
+    return output.split("\n", 1)[0].split(": ", 1)[1][:-1]
 
 
-async def test_execute_echo(execute_tool) -> None:
-    output = await execute_tool.ainvoke({"command": "echo hello"})
-    assert _body(output).strip() == "hello"
+def _session(output: str) -> str | None:
+    lines = output.split("\n")
+    if len(lines) > 1 and lines[1].startswith("[Session: "):
+        return lines[1][len("[Session: ") : -1]
+    return None
+
+
+async def test_execute_default_is_persistent(execute_tool) -> None:
+    first = await execute_tool.ainvoke({"command": "echo hello"})
+    assert _payload(first).strip() == "hello"
+    assert _session(first) == "new"
+    second = await execute_tool.ainvoke({"command": "echo again"})
+    assert _payload(second).strip() == "again"
+    assert _session(second) is None
 
 
 async def test_execute_shell_is_disclosed(execute_tool) -> None:
-    """宿主反馈：分不清一条命令走的是 cmd 还是 PATH 里的 MSYS 工具。"""
-    output = await execute_tool.ainvoke({"command": "echo hi"})
-    label = _shell_label(output)
-    if sys.platform == "win32":
-        assert label.endswith("/c") and "cmd" in label.lower()
+    label = _label(await execute_tool.ainvoke({"command": "echo hi"}))
+    if IS_WINDOWS:
+        assert "powershell" in label.lower()
+        assert "ps_agent.ps1" in label
     else:
-        assert label == "sh -c"
+        assert label == "sh"
 
 
-async def test_execute_python_stdout(execute_tool) -> None:
-    output = await execute_tool.ainvoke({"command": _python("print(1 + 1)")})
-    assert _body(output) == "2"
+async def test_execute_shell_state_survives(execute_tool) -> None:
+    if IS_WINDOWS:
+        await execute_tool.ainvoke({"command": "$x = 41"})
+        output = await execute_tool.ainvoke({"command": "$x + 1"})
+        assert _payload(output).strip() == "42"
+    else:
+        await execute_tool.ainvoke({"command": "x=41"})
+        output = await execute_tool.ainvoke({"command": "echo $((x + 1))"})
+        assert _payload(output).strip() == "42"
 
 
-async def test_execute_nonzero_exit_has_stderr_and_code(execute_tool) -> None:
+async def test_execute_shell_reset_clears_state(execute_tool) -> None:
+    if IS_WINDOWS:
+        await execute_tool.ainvoke({"command": "$x = 7"})
+        output = await execute_tool.ainvoke({"command": "$x", "reset": True})
+        assert _session(output) == "reset"
+        assert "(无输出)" in _payload(output)
+    else:
+        await execute_tool.ainvoke({"command": "x=7"})
+        output = await execute_tool.ainvoke({"command": "echo ${x:-empty}", "reset": True})
+        assert _session(output) == "reset"
+        assert _payload(output).strip() == "empty"
+
+
+async def test_execute_one_shot_does_not_keep_state(execute_tool) -> None:
+    if IS_WINDOWS:
+        await execute_tool.ainvoke({"command": "set x=7", "persistent": False})
+        output = await execute_tool.ainvoke({"command": "echo %x%", "persistent": False})
+    else:
+        await execute_tool.ainvoke({"command": "x=7", "persistent": False})
+        output = await execute_tool.ainvoke({"command": "echo ${x:-empty}", "persistent": False})
+        assert _payload(output).strip() == "empty"
+        return
+    assert _payload(output).strip() in ("", "(无输出)", "%x%")
+
+
+async def test_execute_python_stdout_and_echo(execute_tool) -> None:
+    output = await execute_tool.ainvoke({"command": "print(1 + 1)", "language": "python"})
+    assert _payload(output).strip() == "2"
+    echo = await execute_tool.ainvoke({"command": "40 + 2", "language": "python"})
+    assert _payload(echo).strip() == "42"
+
+
+async def test_execute_python_state_survives(execute_tool) -> None:
+    assert _session(await execute_tool.ainvoke({"command": "x = 10", "language": "python"})) == "new"
+    output = await execute_tool.ainvoke({"command": "x + 5", "language": "python"})
+    assert _payload(output).strip() == "15"
+
+
+async def test_execute_python_top_level_await(execute_tool) -> None:
+    code = "import asyncio\nawait asyncio.sleep(0)\n7"
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    assert _payload(output).strip() == "7"
+
+
+async def test_execute_python_exception_keeps_kernel(execute_tool) -> None:
+    output = await execute_tool.ainvoke({"command": "1/0", "language": "python"})
+    body = _payload(output)
+    assert "ZeroDivisionError" in body
+    assert "[exit code: 1]" in body
+    again = await execute_tool.ainvoke({"command": "2+2", "language": "python"})
+    assert _payload(again).strip() == "4"
+
+
+async def test_execute_python_reset(execute_tool) -> None:
+    await execute_tool.ainvoke({"command": "x = 9", "language": "python"})
+    output = await execute_tool.ainvoke(
+        {"command": "x", "language": "python", "reset": True}
+    )
+    assert _session(output) == "reset"
+    assert "NameError" in _payload(output)
+
+
+async def test_execute_python_one_shot(execute_tool) -> None:
+    await execute_tool.ainvoke(
+        {"command": "x = 9", "language": "python", "persistent": False}
+    )
+    output = await execute_tool.ainvoke(
+        {"command": "print('fresh')", "language": "python", "persistent": False}
+    )
+    assert _payload(output).strip() == "fresh"
+
+
+async def test_execute_python_cwd_resets_each_cell(execute_tool, workspace: Path) -> None:
+    code = "import os; print(os.getcwd())"
+    first = await execute_tool.ainvoke(
+        {"command": code, "language": "python", "cwd": str(workspace)}
+    )
+    assert str(workspace) in _payload(first)
+    second = await execute_tool.ainvoke({"command": "print(os.getcwd())", "language": "python"})
+    assert str(workspace) in _payload(second)
+
+
+async def test_execute_shell_cwd_persists(execute_tool, workspace: Path) -> None:
+    command = "(Get-Location).Path" if IS_WINDOWS else "pwd"
+    first = await execute_tool.ainvoke({"command": command, "cwd": str(workspace)})
+    assert str(workspace) in _payload(first)
+    second = await execute_tool.ainvoke({"command": command})
+    assert str(workspace) in _payload(second)
+
+
+async def test_execute_nonzero_exit(execute_tool) -> None:
     command = _python("import sys; sys.stderr.write('boom'); sys.exit(3)")
-    output = await execute_tool.ainvoke({"command": command})
-    assert _body(output) == "[stderr]\nboom\n[exit code: 3]"
+    body = _payload(await execute_tool.ainvoke({"command": command}))
+    assert body == "[stderr]\nboom\n[exit code: 3]"
 
 
 async def test_execute_no_output(execute_tool) -> None:
-    output = await execute_tool.ainvoke({"command": _python("pass")})
-    assert _body(output) == "(无输出)"
+    body = _payload(await execute_tool.ainvoke({"command": _python("pass")}))
+    assert body == "(无输出)"
 
 
 async def test_execute_multiline_python_keeps_every_line(execute_tool) -> None:
-    """2026-11-08 回归：``cmd.exe`` 在第一个换行处截断，整段脚本会变成空程序。
-
-    实测（改前）``python -c "⏎print(1)⏎print(2)"`` 的子进程 argv 是 ``['-c', '']``
-    —— 退出码 0、无输出、没有任何报错。多行命令现在自动改走 PowerShell。
-    """
     code = "\nprint(1)\nprint(2)"
     output = await execute_tool.ainvoke({"command": f'"{PYTHON}" -c "{code}"'})
-    assert _body(output) == "1\n2"
+    assert _payload(output) == "1\n2"
 
 
 async def test_execute_multiline_failure_propagates(execute_tool) -> None:
-    """多行不只是"能跑"：非零退出码也要如实回来（PowerShell 路由的退出码收尾）。"""
     code = "\nimport sys\nsys.stderr.write('boom')\nsys.exit(4)"
-    output = await execute_tool.ainvoke({"command": f'"{PYTHON}" -c "{code}"'})
-    body = _body(output)
+    body = _payload(await execute_tool.ainvoke({"command": f'"{PYTHON}" -c "{code}"'}))
     assert "[stderr]\nboom" in body
     assert "[exit code: 4]" in body
 
 
 async def test_execute_forced_cmd_refuses_multiline(execute_tool) -> None:
-    """显式 ``shell="cmd"`` 时不能静默只跑第一行：直接拒绝并说明。"""
-    if sys.platform != "win32":
-        return
+    if not IS_WINDOWS:
+        pytest.skip("cmd.exe 只在 Windows")
     output = await execute_tool.ainvoke({"command": "echo A\necho B", "shell": "cmd"})
     assert "换行" in output and "截断" in output
     assert "echo B" not in output
@@ -92,15 +196,43 @@ async def test_execute_unknown_shell_is_rejected(execute_tool) -> None:
     )
 
 
-async def test_execute_timeout_kills_process_tree(execute_tool) -> None:
-    started = time.monotonic()
+async def test_execute_unknown_language_is_rejected(execute_tool) -> None:
+    output = await execute_tool.ainvoke({"command": "x", "language": "ruby"})
+    assert "language 只能是 shell/python" in output
+
+
+async def test_execute_python_rejects_shell(execute_tool) -> None:
     output = await execute_tool.ainvoke(
-        {"command": _python("import time; time.sleep(30)"), "timeout": 0.5}
+        {"command": "1", "language": "python", "shell": "powershell"}
     )
+    assert "shell 只能是" in output
+
+
+async def test_execute_reset_requires_persistent(execute_tool) -> None:
+    output = await execute_tool.ainvoke(
+        {"command": "x", "persistent": False, "reset": True}
+    )
+    assert "reset=True 需要 persistent=True" in output
+
+
+async def test_execute_shell_timeout_marks_session_lost(execute_tool) -> None:
+    started = time.monotonic()
+    command = "Start-Sleep -Seconds 30" if IS_WINDOWS else "sleep 30"
+    output = await execute_tool.ainvoke({"command": command, "timeout": 0.5})
     elapsed = time.monotonic() - started
-    assert _body(output) == "命令超时 (0.5s)"
-    # 整棵进程树被杀：不该等到 30 秒
-    assert elapsed < 10
+    assert "命令超时 (0.5s)" in output
+    assert _session(output) == "lost"
+    assert elapsed < 15
+
+
+async def test_execute_python_timeout_keeps_kernel(execute_tool) -> None:
+    output = await execute_tool.ainvoke(
+        {"command": "while True: pass", "language": "python", "timeout": 0.5}
+    )
+    assert "命令超时 (0.5s)" in output
+    assert _session(output) is None  # 内核被中断后保留
+    again = await execute_tool.ainvoke({"command": "1+1", "language": "python"})
+    assert _payload(again).strip() == "2"
 
 
 async def test_execute_chinese_output(execute_tool) -> None:
@@ -111,7 +243,7 @@ async def test_execute_chinese_output(execute_tool) -> None:
 async def test_execute_cwd(execute_tool, workspace: Path) -> None:
     command = _python("import os; print(os.path.basename(os.getcwd()))")
     output = await execute_tool.ainvoke({"command": command, "cwd": str(workspace)})
-    assert _body(output) == workspace.name
+    assert _payload(output).strip() == workspace.name
 
 
 async def test_execute_missing_cwd(execute_tool, workspace: Path) -> None:
@@ -125,30 +257,89 @@ async def test_execute_empty_command(execute_tool) -> None:
     assert await execute_tool.ainvoke({"command": "   "}) == "错误: command 不能为空"
 
 
-async def test_execute_default_timeout_comes_from_runtime(
-    workspace: Path, vfs, store
-) -> None:
-    from liorium.core_tool.runtime import ToolRuntime
+def test_clamp_timeout_uses_runtime_default() -> None:
+    from liorium.core_tool.execute import _clamp_timeout
 
-    class _Runner:
-        def __init__(self) -> None:
-            self.timeout = None
+    assert _clamp_timeout(None, 7.0) == 7.0
+    assert _clamp_timeout(0, 7.0) == 7.0
+    assert _clamp_timeout(-1, 7.0) == 7.0
+    assert _clamp_timeout(99999, 7.0) == 3600.0
 
-        async def run(self, command, *, cwd=None, timeout=None, env=None):
-            self.timeout = timeout
-            return 0, "ok", ""
 
-    runner = _Runner()
-    runtime = ToolRuntime(
-        vfs=vfs, workspace_root=workspace, artifacts=store, process_runner=runner,
-        default_timeout=7.0,
+async def test_execute_shell_stdin_is_nul(execute_tool) -> None:
+    """用户命令的 stdin 必须是 EOF/NUL，不能吃掉后续命令流。"""
+    output = await execute_tool.ainvoke(
+        {"command": _python("print(input())"), "timeout": 10}
     )
-    from liorium.core_tool.execute import make_execute_tool
+    assert "命令超时" not in output
+    assert "EOFError" in output
+    assert _session(output) is None or _session(output) == "new"
+    again = await execute_tool.ainvoke({"command": "echo alive"})
+    assert _payload(again).strip() == "alive"
 
-    tool = make_execute_tool(runtime)
-    assert _body(await tool.ainvoke({"command": "x"})) == "ok"
-    assert runner.timeout == 7.0
-    assert _body(await tool.ainvoke({"command": "x", "timeout": 0})) == "ok"
-    assert runner.timeout == 7.0
-    assert _body(await tool.ainvoke({"command": "x", "timeout": 99999})) == "ok"
-    assert runner.timeout == 3600.0
+
+async def test_execute_python_stdin_is_nul(execute_tool) -> None:
+    output = await execute_tool.ainvoke(
+        {"command": "input()", "language": "python", "timeout": 10}
+    )
+    assert "EOFError" in output
+    again = await execute_tool.ainvoke({"command": "1+1", "language": "python"})
+    assert _payload(again).strip() == "2"
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="需要 POSIX sh")
+async def test_execute_posix_sh_session(execute_tool, workspace: Path) -> None:
+    await execute_tool.ainvoke({"command": "x=41", "shell": "sh"})
+    output = await execute_tool.ainvoke({"command": "echo $((x + 1))", "shell": "sh"})
+    assert _payload(output).strip() == "42"
+    # stdin 是 /dev/null：read 立即失败，但命令流没被吃掉。
+    read = await execute_tool.ainvoke({"command": "read x", "shell": "sh", "timeout": 10})
+    assert "命令超时" not in read
+    alive = await execute_tool.ainvoke({"command": "echo alive", "shell": "sh"})
+    assert _payload(alive).strip() == "alive"
+    # cd 持久
+    first = await execute_tool.ainvoke(
+        {"command": "pwd", "shell": "sh", "cwd": str(workspace)}
+    )
+    assert str(workspace).split("\\")[-1] in _payload(first)
+    second = await execute_tool.ainvoke({"command": "pwd", "shell": "sh"})
+    assert str(workspace).split("\\")[-1] in _payload(second)
+
+
+async def test_execute_shell_cd_persists_without_cwd(execute_tool, workspace: Path) -> None:
+    sub = workspace / "sub"
+    sub.mkdir()
+    command = (
+        f"Set-Location -LiteralPath '{sub}'" if IS_WINDOWS else f"cd -- '{sub}'"
+    )
+    await execute_tool.ainvoke({"command": command})
+    output = await execute_tool.ainvoke(
+        {"command": "(Get-Location).Path" if IS_WINDOWS else "pwd"}
+    )
+    assert "sub" in _payload(output)
+
+
+@pytest.mark.skipif(shutil.which("sh") is None, reason="需要 POSIX sh")
+async def test_execute_posix_export_reaches_child(execute_tool) -> None:
+    await execute_tool.ainvoke({"command": "export LIORIUM_SESSION_X=ok", "shell": "sh"})
+    output = await execute_tool.ainvoke(
+        {"command": "printenv LIORIUM_SESSION_X", "shell": "sh"}
+    )
+    assert _payload(output).strip() == "ok"
+
+
+async def test_execute_python_blocked_timeout_kills_kernel(execute_tool) -> None:
+    started = time.monotonic()
+    output = await execute_tool.ainvoke(
+        {
+            "command": "import time; time.sleep(30)",
+            "language": "python",
+            "timeout": 0.5,
+        }
+    )
+    elapsed = time.monotonic() - started
+    assert "命令超时" in output
+    assert _session(output) == "lost"
+    assert elapsed < 15
+    again = await execute_tool.ainvoke({"command": "1+1", "language": "python"})
+    assert _payload(again).strip() == "2"

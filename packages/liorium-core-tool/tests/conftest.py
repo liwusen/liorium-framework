@@ -88,8 +88,12 @@ def edit_tool(runtime: ToolRuntime):
 
 
 @pytest.fixture
-def execute_tool(runtime: ToolRuntime):
-    return make_execute_tool(runtime)
+async def execute_tool(runtime: ToolRuntime):
+    tool = make_execute_tool(runtime)
+    try:
+        yield tool
+    finally:
+        await runtime.aclose()
 
 
 @pytest.fixture

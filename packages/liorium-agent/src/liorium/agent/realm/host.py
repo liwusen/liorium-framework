@@ -24,7 +24,7 @@ from typing import TYPE_CHECKING, Any, Mapping
 from liorium.core.errors import RealmError
 from liorium.core.types import ev_realm
 
-from ..runtime.inbox import Bucket
+from ..runtime.inbox import Bucket, Flag
 from ..runtime.state import CURRENT_TURN_ID
 
 if TYPE_CHECKING:  # pragma: no cover
@@ -60,6 +60,7 @@ class RealmHostPort:
         text: str,
         *,
         bucket: str = "environment",
+        auto: bool = False,
         origin: str = "",
         timeout: float | None = None,
     ) -> str:
@@ -71,11 +72,16 @@ class RealmHostPort:
             raise RealmError(
                 f"realm {self._realm_id!r} 的 push() 收到未知 bucket {bucket!r}（允许：{allowed}）"
             ) from exc
+        if auto and bucket_value is not Bucket.MAJOR:
+            raise RealmError(
+                f"realm {self._realm_id!r} 的 push(auto=True) 只允许 bucket='major'"
+            )
         entry_id = f"realm:{self._realm_id}:{next(self._seq)}"
         self._agent.push(
             text,
             id=entry_id,
             bucket=bucket_value,
+            flags=Flag.AUTO if auto else Flag.NONE,
             origin=origin or f"realm:{self._realm_id}",
             timeout=timeout,
         )

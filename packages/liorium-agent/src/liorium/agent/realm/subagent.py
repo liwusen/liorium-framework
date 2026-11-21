@@ -12,7 +12,7 @@
 - 启动一回合：写 ``subagents://<name>/input.md``；
 - 改工具集：写 ``subagents://<name>/toolsets.md``；列表：``read subagents://``；
 - 工具只剩等待 / 叫停 / 删除：``wait_for_subagent`` / ``wait_for_subagents`` /
-  ``stopSubagent`` / ``removeSubagent``（无法用读或写表达的操作）。
+  ``stopSubagent``（无法用读或写表达的操作）；删除走 ``remove subagents://<name>``。
 
 **完成通知**（2026-11-08）：子代理进入终态（done/error/stopped）时不再只走宿主侧
 ``events()``，还会排一条 ``ContextItem``；``context_every = 1`` 让它在下一回合自动
@@ -237,7 +237,8 @@ class SubagentRealm(BaseRealm):
             "工作区文件、`/memories`、`/skills` 是共享的。要让它读某份内容，就写进 "
             "`TASK.md`/`input.md`，或先落到工作区文件。\n"
             "- 多个子代理可以同时运行（没有数量上限）；给它们互不依赖的任务才能真并行。\n"
-            "- `stopSubagent(name)` 叫停（已产生的输出保留），`removeSubagent(name)` 删除（不可恢复）。\n"
+            "- `stopSubagent(name)` 叫停（已产生的输出保留）；"
+            "`remove subagents://<name>` 删除（不可恢复）。\n"
             "- 任务 / 转录 / 结果都在 `subagents://<name>/` 下，**进程重启后仍在**；"
             "同名子代理再次写 `input.md` 会接着它上次的对话继续。\n"
             "- 子代理跑完（完成 / 失败 / 被叫停）会自动给你一条 `context` 提示，不用反复查进度。\n"
@@ -483,12 +484,7 @@ class SubagentRealm(BaseRealm):
             """叫停子代理当前回合（已产生的输出保留）。"""
             return await realm.stop_child(name)
 
-        @tool
-        async def removeSubagent(name: str) -> str:
-            """删除子代理及其目录（含对话记录与产出，不可恢复）。"""
-            return await realm.remove_child(name)
-
-        return [wait_for_subagent, wait_for_subagents, stopSubagent, removeSubagent]
+        return [wait_for_subagent, wait_for_subagents, stopSubagent]
 
     # ------------------------------------------------------------------
     # 生命周期实现
@@ -505,7 +501,7 @@ class SubagentRealm(BaseRealm):
             return json.dumps({"ok": False, "error": f"子代理已存在: {name}"}, ensure_ascii=False)
         if self._max_children > 0 and len(self.children) >= self._max_children:
             return json.dumps(
-                {"ok": False, "error": f"子代理数量已达上限 {self._max_children}；先 removeSubagent 掉不用的"},
+                {"ok": False, "error": f"子代理数量已达上限 {self._max_children}；先 remove subagents://<name> 掉不用的"},
                 ensure_ascii=False,
             )
         names = tuple(n.strip() for n in toolsets.split(",") if n.strip()) or self._default_toolset
@@ -612,10 +608,20 @@ class SubagentRealm(BaseRealm):
             return []
         return sorted(set(names) - known)
 
+    async def _remove_via_vfs(
+        self, node: VfsNode, _recursive: bool
+    ) -> tuple[bool, str]:
+        payload = json.loads(await self.remove_child(node.name))
+        if payload.get("ok"):
+            return True, f"已删除子代理 {node.name}"
+        return False, str(payload.get("error") or "删除子代理失败")
+
     def _mount_child(self, record: ChildRecord) -> None:
         node = VfsNode(
             name=record.name,
             is_directory=True,
+            removable=True,
+            remove_handler=self._remove_via_vfs,
             description=f"子代理 {record.name}",
         )
         node.add_child(

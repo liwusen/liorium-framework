@@ -37,7 +37,7 @@ liorium-cli --help
 | `liorium-vfs` | `liorium.vfs` | `VirtualFileSystem` / `VfsNode` / 挂载（零第三方依赖） |
 | `liorium-realm-base` | `liorium.realm_base` | realm 契约与写作 API：`BaseRealm` / `RealmContext` / `@realm_tool` |
 | `liorium-core-tool` | `liorium.core_tool` | `read` / `write` / `edit` / `search` / `find` / `execute`（工具实现 + `ToolRuntime`） |
-| `liorium-core-tool-realm` | `liorium.core_tool_realm` | 六个核心工具的 realm 壳：`RealmSpec(id="core")` 才装（extra `[core]`） |
+| `liorium-core-tool-realm` | `liorium.core_tool_realm` | 核心工具的 realm 壳：`RealmSpec(id="core")` 才装（extra `[core]`） |
 | `liorium-agent` | `liorium.agent` | Agent 运行时、realm、中间件、调度、checkpoint |
 | `liorium-memory` | `liorium.memory` | `memories://` 投影 + 混合检索 + 实体图谱（extra `[memory]`） |
 | `liorium-skills` | `liorium.skills` | `skills://` 只读挂载 + `list_skills`（extra `[skills]`） |
@@ -203,7 +203,7 @@ if __name__ == "__main__":
 | `model` | `str`（必填） | 不透明标签（`provider::model`），只进指纹与日志；实例由 `model_factory` 提供 |
 | `prompt_sources` | `tuple[str, ...] = ()` | prompt 文件，按序拼接；相对路径相对于 `inbox_dir`；文件缺失在 `start()` 报 `SpecError` |
 | `realms` | `tuple[RealmSpec, ...] = ()` | realm 声明（见 [EXTENDING](EXTENDING.md)） |
-| `toolsets` | `Mapping[str, tuple[str, ...]] = {}` | 由 `core` realm 读取：`"default"` 键筛六个核心工具名；未知名字抛 `ValueError`（Agent 自己不解释它） |
+| `toolsets` | `Mapping[str, tuple[str, ...]] = {}` | 由 `core` realm 读取：`"default"` 键筛核心工具名；未知名字抛 `ValueError`（Agent 自己不解释它） |
 | `limits` | `Limits()` | 阈值，见第 9 节 |
 | `boot` | `BootSpec \| None = None` | 首次引导语；**库不自动执行**，宿主自己决定要不要 `push(boot.message, id="boot")` |
 | `workspace_root` | `Path \| None = None` | 裸路径的基准；`None` 时等于 `inbox_dir` |
@@ -402,7 +402,7 @@ async def main() -> None:
             inbox_dir=workspace,
             model="local::scripted",
             prompt_sources=("AGENT.md",),
-            realms=(RealmSpec(id="core"),),  # ← 六个核心工具来自这个 realm
+            realms=(RealmSpec(id="core"),),  # ← 核心工具来自这个 realm
             limits=Limits(context_window=8000, max_turns=4),
             workspace_root=workspace,
         ),
@@ -809,7 +809,7 @@ asyncio.run(main())
 
 | 包 | 挂载 / 工具 | 真相源 | 默认参数 |
 |---|---|---|---|
-| `liorium-memory` | `/memories`（`memories://`，可写）+ `memory_search` / `memory_list` / `memory_delete` / `memory_tag` / `memory_score` / `memory_graph` / `memory_attach` | `<inbox>/memory/memory.sqlite`（与旧库同 schema）+ `content/<path>` | `config["dir"]`、`config["db_path"]`、`config["content_dir"]`、`config["list_limit"]`（默认 200）；`config["embed"]` 打开语义检索 |
+| `liorium-memory` | `/memories`（`memories://`，可写）+ `memory_search` / `memory_list` / `memory_tag` / `memory_score` / `memory_graph` / `memory_attach` | `<inbox>/memory/memory.sqlite`（与旧库同 schema）+ `content/<path>` | `config["dir"]`、`config["db_path"]`、`config["content_dir"]`、`config["list_limit"]`（默认 200）；`config["embed"]` 打开语义检索 |
 | `liorium-skills` | `/skills`（`skills://`，只读）+ `list_skills` | `<inbox>/skill.d/<slug>/SKILL.md` | `config["skills_dir"]`、`config["max_prompt_skills"]`（默认 20） |
 | `liorium-mcp` | 无挂载，工具名 `<server>_<tool>` | 运行中的 MCP server | `config["servers"]`、`config["strict"]`（默认 `False`）、`config["prefix_tools"]`（默认 `True`） |
 | `subagents` | `/subagents`（`subagents://`：写 `TASK.md` / `input.md` / `toolsets.md`）+ 4 个子代理工具（wait ×2 / stop / remove） | 子 Agent 的 inbox + `realm_state/subagents.json`（名册） | `config["default_toolsets"]`、`config["max_depth"]`、`config["max_children"]`（默认 0 = 不限） |

@@ -79,6 +79,7 @@ class RealmHost(Protocol):
         text: str,
         *,
         bucket: str = "environment",
+        auto: bool = False,
         origin: str = "",
         timeout: float | None = None,
     ) -> str: ...
@@ -312,6 +313,7 @@ class RealmContext:
         text: str,
         *,
         bucket: str = "environment",
+        auto: bool = False,
         origin: str | None = None,
         timeout: float | None = None,
     ) -> str:
@@ -320,6 +322,9 @@ class RealmContext:
         ``bucket`` 默认 ``"environment"``：**永不开回合**，参与 ``env_interval`` 节流；
         显式传 ``"major"`` / ``"batched"`` / ``"immediate"`` 才会开回合 / 抢回合
         （``liorium.agent.Bucket`` 是 ``str`` 枚举，直接传枚举实例也认）。
+
+        ``auto=True`` 只允许与 ``bucket="major"`` 组合：Agent 空闲时开回合，忙碌时
+        注入当前回合的安全点（``liorium.agent.Flag.AUTO``）。
 
         ``timeout`` 是消费截止时间（秒），过期的条目不会物化。
         没有宿主时抛 ``RealmError``：它会改变 Agent 行为，静默失败比报错更糟。
@@ -330,12 +335,14 @@ class RealmContext:
             raise RealmError(
                 f"realm {self.realm_id!r} 没有宿主端口（push 不可用；独立使用 RealmContext 时）"
             )
-        return self.host.push(
-            text,
-            bucket=bucket,
-            origin=origin or f"realm:{self.realm_id}",
-            timeout=timeout,
-        )
+        kwargs: dict[str, Any] = {
+            "bucket": bucket,
+            "origin": origin or f"realm:{self.realm_id}",
+            "timeout": timeout,
+        }
+        if auto:
+            kwargs["auto"] = True
+        return self.host.push(text, **kwargs)
 
     def interrupt(self, reason: str = "realm") -> bool:
         """叫停当前回合（同步）；返回是否真的打断了回合。

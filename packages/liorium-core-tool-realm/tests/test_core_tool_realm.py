@@ -52,6 +52,7 @@ async def started(
     toolsets: dict[str, Any] | None = None,
     artifacts: Any = "__default__",
     harness: Any = None,
+    host: Any = None,
 ) -> tuple[CoreToolRealm, RealmContext]:
     realm = CoreToolRealm(SimpleNamespace(params=dict(params or {})))
     ctx = RealmContext(
@@ -64,6 +65,7 @@ async def started(
         artifacts=StubArtifacts() if artifacts == "__default__" else artifacts,
         agent_spec=SimpleNamespace(toolsets=dict(toolsets or {})),
         harness=harness,
+        host=host,
     )
     # 与 RealmManager.start() 一致：先 load 再 start
     ctx.state.load()
@@ -75,6 +77,10 @@ def names(realm: CoreToolRealm) -> list[str]:
     return [tool.name for tool in realm.tools()]
 
 
+def expected_names() -> list[str]:
+    return list(CORE_TOOL_NAMES) + ["wait_for_job"]
+
+
 # ---------------------------------------------------------------------------
 # 工具面
 # ---------------------------------------------------------------------------
@@ -82,7 +88,7 @@ def names(realm: CoreToolRealm) -> list[str]:
 
 async def test_default_is_the_six_core_tools(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
-    assert names(realm) == list(CORE_TOOL_NAMES)
+    assert names(realm) == expected_names()
     assert realm.id == "core"
     assert realm.instance_scope == "agent"
 
@@ -90,6 +96,12 @@ async def test_default_is_the_six_core_tools(tmp_path: Path) -> None:
 async def test_params_tools_selects_subset(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path, params={"tools": ["read", "find"]})
     assert names(realm) == ["read", "find"]
+
+
+async def test_job_toolset_adds_wait_and_jobs_mount(tmp_path: Path) -> None:
+    realm, _ctx = await started(tmp_path, params={"tools": ["job"]})
+    assert names(realm) == ["job", "wait_for_job"]
+    assert "/jobs" in realm.mounts()
 
 
 async def test_params_tools_accepts_comma_string(tmp_path: Path) -> None:
@@ -137,7 +149,7 @@ async def test_tools_returns_a_copy(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
     listing = realm.tools()
     listing.clear()
-    assert len(realm.tools()) == len(CORE_TOOL_NAMES)
+    assert len(realm.tools()) == len(expected_names())
 
 
 # ---------------------------------------------------------------------------
@@ -171,7 +183,7 @@ async def test_artifacts_override_can_be_passed_to_constructor(tmp_path: Path) -
     )
     ctx.state.load()
     await realm.start(ctx)
-    assert names(realm) == list(CORE_TOOL_NAMES)
+    assert names(realm) == expected_names()
 
 
 async def test_invalid_max_output_chars_is_rejected(tmp_path: Path) -> None:
@@ -220,7 +232,78 @@ async def test_mounts_core_docs(tmp_path: Path) -> None:
     assert "execute" in text
     bridge = await mount.vfs.read_text("BRIDGE.md")
     assert "liorium-bridge" in bridge
+    jobs_doc = await mount.vfs.read_text("JOBS.md")
+    assert "jobs://" in jobs_doc and "reminder" in jobs_doc
     await realm.stop(_ctx)
+
+
+async def test_job_mount_and_auto_major_notification(tmp_path: Path) -> None:
+    class Host:
+        def __init__(self) -> None:
+            self.pushes: list[tuple[str, dict[str, Any]]] = []
+            self.emits: list[tuple[str, dict[str, Any]]] = []
+
+        def push(self, text: str, **kwargs: Any) -> str:
+            self.pushes.append((text, kwargs))
+            return "id"
+
+        def emit(self, name: str, data: Any) -> None:
+            self.emits.append((name, dict(data)))
+
+        def interrupt(self, reason: str = "realm") -> bool:
+            return False
+
+        def turn_info(self) -> None:
+            return None
+
+    host = Host()
+    realm, _ctx = await started(tmp_path, host=host)
+    try:
+        assert "/jobs" in realm.mounts()
+        tools = {tool.name: tool for tool in realm.tools()}
+        output = await tools["job"].ainvoke({"command": "echo hi", "timeout": 10})
+        job_id = output.splitlines()[0][len("[Job: ") : -1]
+        await tools["wait_for_job"].ainvoke({"job_id": job_id, "timeout": 10})
+        assert host.pushes
+        text, kwargs = host.pushes[0]
+        assert job_id in text
+        assert kwargs["bucket"] == "major" and kwargs["auto"] is True
+        assert any(name == "job.terminal" and data["job_id"] == job_id for name, data in host.emits)
+    finally:
+        await realm.stop(_ctx)
+
+
+async def test_job_environment_reminder_does_not_use_auto(tmp_path: Path) -> None:
+    class Host:
+        def __init__(self) -> None:
+            self.pushes: list[dict[str, Any]] = []
+
+        def push(self, text: str, **kwargs: Any) -> str:
+            self.pushes.append(kwargs)
+            return "id"
+
+        def emit(self, name: str, data: Any) -> None:
+            pass
+
+        def interrupt(self, reason: str = "realm") -> bool:
+            return False
+
+        def turn_info(self) -> None:
+            return None
+
+    host = Host()
+    realm, _ctx = await started(tmp_path, host=host)
+    try:
+        tools = {tool.name: tool for tool in realm.tools()}
+        output = await tools["job"].ainvoke(
+            {"command": "echo hi", "timeout": 10, "reminder": "environment"}
+        )
+        job_id = output.splitlines()[0][len("[Job: ") : -1]
+        await tools["wait_for_job"].ainvoke({"job_id": job_id, "timeout": 10})
+        assert host.pushes[0]["bucket"] == "environment"
+        assert "auto" not in host.pushes[0]
+    finally:
+        await realm.stop(_ctx)
 
 
 async def test_harness_is_passed_to_runtime(tmp_path: Path) -> None:

@@ -1,4 +1,4 @@
-"""liorium.core_tool_realm —— 六个核心工具的能力包。
+"""liorium.core_tool_realm —— 核心工具的能力包。
 
 工具实现仍在 ``liorium-core-tool``（``ToolRuntime`` + ``build_core_tools``）；本包只负责
 把它装配成 realm：由用户在 ``AgentSpec.realms`` 里声明 ``RealmSpec(id="core")``、

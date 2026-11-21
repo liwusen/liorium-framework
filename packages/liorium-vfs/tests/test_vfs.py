@@ -146,8 +146,8 @@ async def test_mkdir_is_idempotent_and_remove_deletes() -> None:
     await vfs.mkdir("/x/y")
     await vfs.write("/x/y/a.txt", Text("x"))
 
-    assert await vfs.remove("/x/y/a.txt") is True
-    assert await vfs.remove("/x/y/a.txt") is False
+    assert await vfs.remove("/x/y/a.txt") == (True, "")
+    assert await vfs.remove("/x/y/a.txt") == (False, "不存在")
     assert vfs.exists("/x/y/a.txt") is False
 
 
@@ -695,11 +695,12 @@ async def test_write_into_lazy_dir_uses_create_handler() -> None:
     assert vfs._resolve("/memories/a/new.md") is None
 
 
-async def test_remove_projected_node_is_refused() -> None:
+async def test_remove_projected_node_without_handler_is_refused() -> None:
     vfs = _mounted_lazy_tree()
-    with pytest.raises(VfsError, match="投影节点"):
-        await vfs.remove("/memories/a/b.md")
-    assert await vfs.remove("/memories/a/ghost.md") is False
+    ok, message = await vfs.remove("/memories/a/b.md")
+    assert ok is False
+    assert "不可删除" in message
+    assert await vfs.remove("/memories/a/ghost.md") == (False, "不存在")
 
 
 async def test_async_child_provider_is_rejected() -> None:
@@ -716,3 +717,143 @@ def test_dump_tree_includes_lazy_children() -> None:
     vfs = _mounted_lazy_tree()
     dumped = vfs.dump_tree("/memories")
     assert "a/" in dumped and "b.md" in dumped
+
+
+# ---------------------------------------------------------------------------
+# remove 协议
+# ---------------------------------------------------------------------------
+
+
+async def test_remove_requires_removable() -> None:
+    vfs = new_vfs()
+    vfs.root.add_child(VfsNode(name="x", content=Text("x")))
+    ok, message = await vfs.remove("/x")
+    assert ok is False
+    assert "不可删除" in message
+    assert await vfs.read_text("/x") == "x"
+
+
+async def test_remove_handler_does_not_override_removable_false() -> None:
+    vfs = new_vfs()
+    called: list[bool] = []
+    vfs.root.add_child(
+        VfsNode(
+            name="x",
+            content=Text("x"),
+            removable=False,
+            remove_handler=lambda _node, _recursive: called.append(True) or (True, "ok"),
+        )
+    )
+    ok, message = await vfs.remove("/x")
+    assert ok is False and "不可删除" in message
+    assert called == []
+    assert await vfs.read_text("/x") == "x"
+
+
+async def test_remove_handler_false_leaves_everything() -> None:
+    vfs = new_vfs()
+    calls: list[bool] = []
+
+    async def handler(_node, recursive):
+        calls.append(recursive)
+        return False, "拒绝"
+
+    vfs.root.add_child(
+        VfsNode(
+            name="x",
+            content=Text("x"),
+            removable=True,
+            remove_handler=handler,
+        )
+    )
+    assert await vfs.remove("/x", recursive=True) == (False, "拒绝")
+    assert calls == [True]
+    assert await vfs.read_text("/x") == "x"
+
+
+async def test_remove_handler_true_removes_concrete_node() -> None:
+    vfs = new_vfs()
+
+    def handler(_node, recursive):
+        assert recursive is False
+        return True, "ok"
+
+    vfs.root.add_child(
+        VfsNode(name="x", content=Text("x"), removable=True, remove_handler=handler)
+    )
+    assert await vfs.remove("/x") == (True, "ok")
+    assert vfs.exists("/x") is False
+
+
+async def test_remove_handler_true_can_drop_lazy_projection() -> None:
+    files = {"/b.md": "x"}
+
+    def child(_node, name):
+        path = f"/{name}"
+        if path in files:
+            return VfsNode(
+                name=name,
+                content=Text(files[path]),
+                removable=True,
+                remove_handler=lambda _n, _r: _drop(path),
+            )
+        return None
+
+    async def _drop(path):
+        files.pop(path, None)
+        return True, "已删除投影"
+
+    vfs = new_vfs()
+    vfs.mount_node("/memories", _lazy_dir("/", child=child), readonly=False)
+    assert await vfs.remove("/memories/b.md") == (True, "已删除投影")
+    assert await vfs.remove("/memories/b.md") == (False, "不存在")
+
+
+async def test_remove_recursive_checks_children() -> None:
+    vfs = new_vfs()
+    await vfs.mkdir("/dir")
+    await vfs.write("/dir/a.txt", Text("a"))
+    vfs.root.children["dir"].add_child(
+        VfsNode(name="locked", content=Text("x"), removable=False)
+    )
+    with pytest.raises(VfsError, match="不可删除节点"):
+        await vfs.remove("/dir", recursive=True)
+    assert vfs.exists("/dir/a.txt")
+    assert vfs.exists("/dir/locked")
+
+
+async def test_remove_nonempty_dir_requires_recursive() -> None:
+    vfs = new_vfs()
+    await vfs.write("/dir/a.txt", Text("a"))
+    ok, message = await vfs.remove("/dir")
+    assert ok is False and "recursive" in message
+    assert await vfs.remove("/dir", recursive=True) == (True, "")
+    assert vfs.exists("/dir") is False
+
+
+async def test_remove_root_mount_and_readonly() -> None:
+    vfs = new_vfs()
+    with pytest.raises(VfsError, match="根"):
+        await vfs.remove("/")
+    vfs.mount_node("/x", VfsNode(name="x", is_directory=True), readonly=False)
+    with pytest.raises(VfsError, match="挂载根"):
+        await vfs.remove("/x")
+    vfs.root.add_child(VfsNode(name="ro", content=Text("x"), removable=True, readonly=True))
+    with pytest.raises(VfsError, match="只读"):
+        await vfs.remove("/ro")
+
+
+async def test_write_and_mkdir_nodes_are_removable_by_default() -> None:
+    vfs = new_vfs()
+    await vfs.write("/a/b.txt", Text("x"))
+    assert (await vfs.remove("/a/b.txt"))[0] is True
+    assert (await vfs.remove("/a"))[0] is True
+
+
+async def test_write_marks_plain_node_removable() -> None:
+    vfs = new_vfs()
+    node = VfsNode(name="x", content=Text("old"))
+    vfs.root.add_child(node)
+    await vfs.write("/x", Text("new"))
+    assert node.removable is True
+    assert await vfs.remove("/x") == (True, "")

@@ -30,6 +30,7 @@ await vfs.write_bytes("agent://notes/b.bin", b"\x00")
 await vfs.edit_text("agent://notes/a.md", "old", "new")
 await vfs.mkdir("agent://notes/sub")
 await vfs.remove("agent://notes/b.md")
+await vfs.remove("agent://notes/old", recursive=True)  # -> {"removed": bool, "message": str}
 
 await artifacts.get("abc")
 await artifacts.summary("abc")
@@ -43,7 +44,7 @@ await harness.usage()
 await harness.status()
 ```
 
-`tool.*` 返回原始工具结果（不经过 OutputStore 摘要）；`execute` 递归调用被拒绝。
+`tool.*` 返回原始工具结果（不经过 OutputStore 摘要）；`execute` / `job` 递归调用被拒绝。
 
 ## Shell
 
@@ -54,6 +55,7 @@ liorium-bridge tool call read '{"path":"agent://notes/a.md"}'
 liorium-bridge vfs read-text agent://notes/a.md
 liorium-bridge vfs write-text agent://notes/b.md hello
 liorium-bridge vfs find '*.md' agent://notes
+liorium-bridge vfs remove agent://notes/old --recursive
 liorium-bridge artifacts summary abc
 liorium-bridge harness info
 liorium-bridge rpc vfs.stat '{"path":"agent://"}'

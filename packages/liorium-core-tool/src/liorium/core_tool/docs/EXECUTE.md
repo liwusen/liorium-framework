@@ -55,6 +55,6 @@ execute(
 
 ## 注意
 
-- 不要用 `execute` 启长期驻留的服务；stdin 恒为 NUL/EOF。
+- `execute` 只做前台执行；stdin 恒为 NUL/EOF。后台任务用 `job`，见 `agent://docs/core/JOBS.md`。
 - Shell 中启动的后台进程如果继续写 stdout，可能串到下一条命令的结果里。
 - Windows 默认 PowerShell；`shell="cmd"` 显式开 cmd 会话，多行命令仍会被拒绝。

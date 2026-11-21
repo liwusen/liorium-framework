@@ -378,3 +378,11 @@ async def test_counts_and_summary_line(tmp_path: Path) -> None:
     line = realm.summary_line()
     assert "未完成 2 条" in line and "processing 1" in line
     assert len(render_document(realm.todos(include_finished=True)).splitlines()) == 4
+
+
+async def test_todo_document_is_not_removable(tmp_path: Path) -> None:
+    realm, _ctx = await started(tmp_path)
+    ok, message = await todo_vfs(realm).remove(f"/{DOC_NAME}")
+    assert ok is False
+    assert "不可删除" in message
+    assert await todo_vfs(realm).read_text(f"/{DOC_NAME}") is not None

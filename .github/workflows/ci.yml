@@ -36,7 +36,7 @@ jobs:
         run: uv run pytest -q -p no:cacheprovider
 
   windows-smoke:
-    name: Windows smoke (execute / bridge / harness)
+    name: Windows smoke (execute / jobs / remove / realms)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -50,12 +50,16 @@ jobs:
       - name: Sync workspace
         run: uv sync --all-packages
 
-      - name: Run core-tool + harness tests
+      - name: Run core-tool + vfs + realm tests
         run: >
           uv run pytest -q -p no:cacheprovider
           packages/liorium-core-tool/tests
           packages/liorium-core-tool-realm/tests
+          packages/liorium-vfs/tests
+          packages/liorium-memory/tests
           packages/liorium-agent/tests/test_harness_port.py
+          packages/liorium-agent/tests/test_subagent_realm.py
+          packages/liorium-agent/tests/test_subagent_state.py
 
   build:
     name: build the distribution

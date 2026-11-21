@@ -66,8 +66,8 @@ RunnerPool: 每个 language 至多一个常驻 Runner
 - `OneShotRunner`：Shell 一次性，保留旧的 `cmd` / PowerShell 路由。
 - `ShellSessionRunner`：常驻 shell。
 - `PythonSessionRunner`：常驻 Python 内核。
-- `RunnerPool.run()` 是 `submit + wait` 的糖；后台任务以后直接用 `submit()` 返回的
-  `Execution`，不需要改工具层。
+- `RunnerPool.run()` 是 `submit + wait` 的糖；后台任务由 `job` / `JobManager`
+  独立管理（`docs/plans/2026-11-21-jobs-remove-protocol.md`），不复用常驻会话，不需要改工具层。
 - 删除旧端口 `liorium.core.ports.ProcessRunner` / `ToolRuntime.run_process`；
   宿主自定义执行器改注入 `ToolRuntime.runner_factory`。
 

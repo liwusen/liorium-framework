@@ -140,6 +140,7 @@ print((await harness.status())["agent_id"])
         "True",
         "text",
         "2",
+        "True",
         "saved",
         "True",
         "True",
@@ -158,6 +159,18 @@ async def test_bridge_recursion_is_forbidden(bridge_runtime: ToolRuntime) -> Non
     output = await tool.ainvoke(
         {
             "command": "await tool.call('execute', {'command': 'echo x'})",
+            "language": "python",
+            "persistent": False,
+        }
+    )
+    assert "recursion_forbidden" in output
+
+
+async def test_bridge_job_recursion_is_forbidden(bridge_runtime: ToolRuntime) -> None:
+    tool = make_execute_tool(bridge_runtime)
+    output = await tool.ainvoke(
+        {
+            "command": "await tool.call('job', {'command': 'echo x'})",
             "language": "python",
             "persistent": False,
         }
@@ -187,6 +200,11 @@ async def test_bridge_shell_cli(bridge_runtime: ToolRuntime) -> None:
     assert "echo" in listing
     info = await tool.ainvoke({"command": "liorium-bridge harness info"})
     assert "bridge-test" in info
+    await tool.ainvoke({"command": "liorium-bridge vfs write-text agent://notes/tmp/x hi"})
+    removed = await tool.ainvoke(
+        {"command": "liorium-bridge vfs remove agent://notes/tmp --recursive"}
+    )
+    assert '"removed": true' in removed
     assert "命令执行失败" not in output
 
 

@@ -178,8 +178,11 @@ class BridgeService:
         args = params.get("args") or {}
         if not isinstance(args, Mapping):
             raise BridgeError("bad_request", "tool.call 的 args 必须是对象")
-        if name == "execute":
-            raise BridgeError("recursion_forbidden", "不允许从 execute 递归调用 execute")
+        if name in ("execute", "job"):
+            raise BridgeError(
+                "recursion_forbidden",
+                f"不允许从被执行的代码递归调用 {name}",
+            )
         return await self._require_harness().invoke_tool(name, args)
 
     # ------------------------------------------------------------------
@@ -307,8 +310,15 @@ class BridgeService:
 
     async def vfs_remove(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
-        removed = await self._runtime.vfs.remove(resolved.path)
-        return {"path": resolved.path, "display": resolved.display, "removed": bool(removed)}
+        ok, message = await self._runtime.vfs.remove(
+            resolved.path, recursive=_optional_bool(params, "recursive")
+        )
+        return {
+            "path": resolved.path,
+            "display": resolved.display,
+            "removed": ok,
+            "message": message,
+        }
 
     # ------------------------------------------------------------------
     # artifacts

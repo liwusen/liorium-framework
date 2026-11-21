@@ -8,6 +8,7 @@ import secrets
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 from .process import decode_output, terminate_process
 from .python_resolve import resolve_python
@@ -21,8 +22,16 @@ class _KernelEOF(Exception):
 class PythonSessionRunner:
     """一个常驻 Python 内核；同一时刻只跑一个 cell。"""
 
-    def __init__(self, spec: RunnerSpec) -> None:
+    def __init__(
+        self,
+        spec: RunnerSpec,
+        *,
+        keep_stdin: bool = False,
+        on_output: Callable[[str, bytes], None] | None = None,
+    ) -> None:
         self._spec = spec
+        self._keep_stdin = keep_stdin
+        self._on_output = on_output
         root = spec.workspace_root or Path.cwd()
         self._python = spec.python or resolve_python(
             root, cwd=spec.cwd, explicit=os.environ.get("LIORIUM_PYTHON")
@@ -35,6 +44,8 @@ class PythonSessionRunner:
         self._pumps: list[asyncio.Task[None]] = []
         self._frames: asyncio.Queue[dict] = asyncio.Queue()
         self._connected = asyncio.Event()
+        self._ready = asyncio.Event()
+        self._start_error: Exception | None = None
         self._token = ""
         self._stdout = bytearray()
         self._stderr = bytearray()
@@ -49,6 +60,10 @@ class PythonSessionRunner:
         return self._python
 
     @property
+    def pid(self) -> int | None:
+        return None if self._proc is None else self._proc.pid
+
+    @property
     def alive(self) -> bool:
         return (
             not self._closed
@@ -58,11 +73,54 @@ class PythonSessionRunner:
             and not self._writer.is_closing()
         )
 
+    async def wait_ready(self, timeout: float = 20.0) -> None:
+        """等内核握手完成；启动失败会抛原始错误。"""
+        await asyncio.wait_for(self._ready.wait(), timeout=timeout)
+        if self._start_error is not None:
+            raise self._start_error
+
+    async def write_stdin(self, data: bytes) -> None:
+        proc = self._proc
+        if proc is None or proc.stdin is None or proc.stdin.is_closing():
+            raise BrokenPipeError("Python 内核 stdin 不可写")
+        proc.stdin.write(data)
+        await asyncio.wait_for(proc.stdin.drain(), timeout=5.0)
+
+    async def close_stdin(self) -> None:
+        proc = self._proc
+        if proc is None or proc.stdin is None:
+            return
+        try:
+            proc.stdin.close()
+        except (OSError, RuntimeError):
+            pass
+
+    async def terminate(self) -> None:
+        """先中断 cell；2 秒不退再杀内核。"""
+        if self._proc is None or self._proc.returncode is not None:
+            return
+        try:
+            writer = self._writer
+            if writer is not None:
+                import json
+
+                payload = {"type": "interrupt", "id": ""}
+                writer.write(
+                    (json.dumps(payload) + "\n").encode("utf-8")
+                )
+                await asyncio.wait_for(writer.drain(), timeout=2.0)
+        except (OSError, BrokenPipeError, TimeoutError, asyncio.TimeoutError):
+            pass
+        await asyncio.sleep(2.0)
+        if self._proc is not None and self._proc.returncode is None:
+            await self._kill()
+            self._pending_state = "restarted"
+
     def submit(self, request: ExecRequest) -> Execution:
         task = asyncio.create_task(self._run(request))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return TaskExecution(task)
+        return TaskExecution(task, cancel_cb=self.terminate)
 
     async def reset(self) -> None:
         if self._started_once:
@@ -207,6 +265,8 @@ class PythonSessionRunner:
         await self._kill()
         self._frames = asyncio.Queue()
         self._connected = asyncio.Event()
+        self._ready.clear()
+        self._start_error = None
         token = secrets.token_urlsafe(24)
         self._token = token
         self._server = await asyncio.start_server(self._on_client, "127.0.0.1", 0)
@@ -220,8 +280,10 @@ class PythonSessionRunner:
         env.update(self._spec.env)
         env["LIORIUM_KERNEL_PORT"] = str(port)
         env["LIORIUM_KERNEL_TOKEN"] = token
+        if self._keep_stdin:
+            env["LIORIUM_PYTHON_KEEP_STDIN"] = "1"
         kwargs: dict[str, object] = {
-            "stdin": asyncio.subprocess.DEVNULL,
+            "stdin": asyncio.subprocess.PIPE if self._keep_stdin else asyncio.subprocess.DEVNULL,
             "stdout": asyncio.subprocess.PIPE,
             "stderr": asyncio.subprocess.PIPE,
             "cwd": str(self._spec.cwd or self._spec.workspace_root or "."),
@@ -237,21 +299,25 @@ class PythonSessionRunner:
         self._started_once = True
         assert self._proc.stdout is not None and self._proc.stderr is not None
         self._pumps = [
-            asyncio.create_task(self._pump(self._proc.stdout, self._stdout)),
-            asyncio.create_task(self._pump(self._proc.stderr, self._stderr)),
+            asyncio.create_task(self._pump(self._proc.stdout, self._stdout, "stdout")),
+            asyncio.create_task(self._pump(self._proc.stderr, self._stderr, "stderr")),
         ]
         try:
             await asyncio.wait_for(self._connected.wait(), timeout=20)
             frame = await asyncio.wait_for(self._frames.get(), timeout=20)
             if frame.get("type") != "ready":
                 raise RuntimeError(f"Python 内核握手失败: {frame!r}")
+            self._ready.set()
         except Exception as exc:
             detail = bytes(self._stderr).decode("utf-8", errors="replace").strip()
             await self._kill()
-            raise RuntimeError(
+            error = RuntimeError(
                 f"Python 内核启动失败: {type(exc).__name__}: {exc}"
                 + (f"\n{detail}" if detail else "")
-            ) from exc
+            )
+            self._start_error = error
+            self._ready.set()
+            raise error from exc
 
     async def _on_client(
         self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
@@ -302,13 +368,17 @@ class PythonSessionRunner:
         self._writer.write(data)
         await self._writer.drain()
 
-    async def _pump(self, stream: asyncio.StreamReader, buf: bytearray) -> None:
+    async def _pump(
+        self, stream: asyncio.StreamReader, buf: bytearray, name: str
+    ) -> None:
         try:
             while True:
                 chunk = await stream.read(65536)
                 if not chunk:
                     break
                 buf.extend(chunk)
+                if self._on_output is not None:
+                    self._on_output(name, chunk)
         except (OSError, asyncio.CancelledError):
             pass
 
@@ -324,6 +394,11 @@ class PythonSessionRunner:
         pumps = self._pumps
         self._pumps = []
         if proc is not None:
+            if proc.stdin is not None:
+                try:
+                    proc.stdin.close()
+                except (OSError, RuntimeError):
+                    pass
             await terminate_process(proc)
         if writer is not None:
             try:

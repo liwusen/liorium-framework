@@ -79,7 +79,7 @@ class ShellSessionRunner:
         task = asyncio.create_task(self._run(request))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return TaskExecution(task)
+        return TaskExecution(task, cancel_cb=self._kill)
 
     async def reset(self) -> None:
         if self._started_once:

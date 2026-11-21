@@ -3,7 +3,7 @@
 Liorium 的官方命令行 Agent：真实模型 + realm 能力包（核心工具 / 长期记忆 / 技能 / 待办 /
 子代理），流式渲染、`/model` 热切换、Ctrl+C 中断。
 
-六个核心工具由 `core` realm（`liorium-core-tool-realm`）提供：默认装配；只要子集就在 profile 的
+核心工具由 `core` realm（`liorium-core-tool-realm`）提供：默认装配；只要子集就在 profile 的
 `toolsets.default` 里列出来，删掉 core 条目则一个都不装。工具全部来自 realm，Agent 本身不带工具。
 
 ## 安装与启动
@@ -205,7 +205,7 @@ profile 并重建记忆 realm；`/reload` 重读 profile + 重扫技能目录 / 
 
 子代理默认启用，由模型通过 `subagents://` 写接口创建和驱动（写 `TASK.md` 建任务、写
 `input.md` 启动；数量不设上限，能并行跑），等待 / 叫停 / 删除用 `wait_for_subagents` /
-`stopSubagent` / `removeSubagent`。CLI 在后台订阅 `SubagentRealm` 的事件流：
+`stopSubagent`；删除用 `remove subagents://<name>`。CLI 在后台订阅 `SubagentRealm` 的事件流：
 
 - 父回合进行中，只实时打印关键事件（创建 / 启动 / 工具调用 / 完成 / 失败），
   正文增量不混排 —— 多个子代理并行时逐字混排没法读；

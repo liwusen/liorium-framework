@@ -18,6 +18,7 @@ class OneShotRunner:
     def __init__(self, spec: RunnerSpec) -> None:
         self._spec = spec
         self._tasks: set[asyncio.Task[ExecResult]] = set()
+        self._procs: set[asyncio.subprocess.Process] = set()
         self._closed = False
 
     @property
@@ -32,7 +33,7 @@ class OneShotRunner:
         task = asyncio.create_task(self._run(request))
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
-        return TaskExecution(task)
+        return TaskExecution(task, cancel_cb=self._terminate_active)
 
     async def reset(self) -> None:
         return None
@@ -71,6 +72,7 @@ class OneShotRunner:
             proc = await asyncio.create_subprocess_exec(
                 *plan.argv, plan.text, **kwargs  # type: ignore[arg-type]
             )
+        self._procs.add(proc)
         try:
             stdout, stderr = await asyncio.wait_for(
                 proc.communicate(), timeout=request.timeout
@@ -83,6 +85,11 @@ class OneShotRunner:
                 session_state="reused",
                 timed_out=True,
             )
+        except asyncio.CancelledError:
+            await terminate_process(proc)
+            raise
+        finally:
+            self._procs.discard(proc)
         return ExecResult(
             returncode=proc.returncode or 0,
             stdout=decode_output(stdout or b""),
@@ -90,6 +97,10 @@ class OneShotRunner:
             duration=time.monotonic() - started,
             session_state="reused",
         )
+
+    async def _terminate_active(self) -> None:
+        for proc in list(self._procs):
+            await terminate_process(proc)
 
 
 __all__ = ["OneShotRunner"]

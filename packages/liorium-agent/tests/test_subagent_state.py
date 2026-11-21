@@ -225,10 +225,8 @@ async def test_remove_deletes_child_directory(agent_workspace: Path) -> None:
         await run_child(agent)
         directory = agent_workspace / "subagents" / "r1"
         assert (directory / "checkpoint.db").exists()
-        removed = json.loads(
-            await tools_of(agent)["removeSubagent"].ainvoke({"name": "r1"})
-        )
-        assert removed["ok"] is True, removed
+        removed = await agent.vfs.remove("/subagents/r1")
+        assert removed[0] is True, removed
         assert not directory.exists()
         assert agent._subagent_realm.children == {}
         assert read_registry(agent_workspace)["children"] == []

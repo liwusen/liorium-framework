@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Literal, Mapping, Protocol, runtime_checkable
+from typing import Awaitable, Callable, Literal, Mapping, Protocol, runtime_checkable
 
 Language = Literal["shell", "python"]
 SessionState = Literal["new", "reused", "reset", "restarted", "lost"]
@@ -60,6 +60,8 @@ class ExecResult:
     duration: float = 0.0
     session_state: SessionState = "reused"
     timed_out: bool = False
+    cancelled: bool = False
+    """是否被宿主取消（取消也返回正常结果，状态字段是权威）。"""
     label: str = ""
     """实际解释器 / shell 的展示名（池在返回前补上）。"""
 
@@ -126,6 +128,8 @@ class TaskExecution:
     """把一个 asyncio.Task 包装成 Execution。"""
 
     task: asyncio.Task[ExecResult]
+    cancel_cb: Callable[[], Awaitable[None]] | None = None
+    """取消时先杀进程/会话；只 cancel task 不够（子进程会变孤儿）。"""
 
     async def wait(self, timeout: float | None = None) -> ExecResult:
         if timeout is None:
@@ -134,6 +138,13 @@ class TaskExecution:
 
     async def cancel(self, reason: str = "") -> None:
         del reason
+        if self.task.done():
+            return
+        if self.cancel_cb is not None:
+            try:
+                await self.cancel_cb()
+            except Exception:  # noqa: BLE001 - 取消失败仍要退掉 task
+                pass
         if not self.task.done():
             self.task.cancel()
         try:

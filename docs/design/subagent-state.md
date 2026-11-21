@@ -127,7 +127,7 @@ idle ──invoke──▶ running ──done───▶ done
 - 上次 `running` ⇒ 重启后 `interrupted`，且名册被回写；
 - 重启后写 `input.md` 接着上次对话（子 Agent 历史里能看到重启前那条 user 消息）；
 - 目录在、名册无 ⇒ 写 `TASK.md` 的 ACK 提示「接着上次的对话」；
-- `removeSubagent` 真删目录（含 `checkpoint.db`）；
+- `remove subagents://<name>` 真删目录（含 `checkpoint.db`）；
 - 恢复的子代理计入 `max_children`；
 - `/realm disable subagents` → `enable`：名册从磁盘读回、投影单份、结果仍可读；
 - 名册坏掉 ⇒ realm `failed` 且错误带路径，Agent 其余部分照常。

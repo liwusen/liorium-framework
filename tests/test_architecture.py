@@ -141,6 +141,10 @@ ASYNCIO_CREATE_TASK_WHITELIST = frozenset(
         "packages/liorium-core-tool/src/liorium/core_tool/runner/one_shot.py",
         "packages/liorium-core-tool/src/liorium/core_tool/runner/shell_session.py",
         "packages/liorium-core-tool/src/liorium/core_tool/runner/python_session.py",
+        # JobManager / JobProcess 自己托管后台进程与泵；生命周期由 JobManager.aclose()
+        # 负责（docs/plans/2026-11-21-jobs-remove-protocol.md）。
+        "packages/liorium-core-tool/src/liorium/core_tool/jobs/manager.py",
+        "packages/liorium-core-tool/src/liorium/core_tool/jobs/process.py",
     }
 )
 

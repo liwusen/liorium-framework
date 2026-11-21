@@ -34,7 +34,7 @@ CONFIG = {
     ],
 }
 
-CORE_TOOLS = {"read", "write", "edit", "search", "find", "execute"}
+CORE_TOOLS = {"read", "write", "edit", "search", "find", "execute", "remove", "job", "wait_for_job"}
 EXAMPLE_SKILLS = Path(__file__).resolve().parents[3] / "examples" / "skills"
 
 
@@ -163,7 +163,7 @@ async def test_core_tools_only_when_capabilities_disabled(tmp_path: Path) -> Non
         assert session.agent.spec.effective_workspace_root == (tmp_path / "ws")
         # 默认 prompt 落在 inbox 里
         assert (tmp_path / "inbox" / "AGENT.md").is_file()
-        assert set(session.agent.vfs.mounts) == {"/artifacts", "/docs/core"}
+        assert set(session.agent.vfs.mounts) == {"/artifacts", "/docs/core", "/jobs"}
     finally:
         await session.close()
 
@@ -214,10 +214,10 @@ async def test_capability_realms_wired_by_default(tmp_path: Path) -> None:
         assert session.agent.spec.realm_ids == ("core", "memory", "skills", "todo", "subagents")
         names = {tool.name for tool in session.agent.tools}
         assert CORE_TOOLS <= names
-        assert {"memory_search", "list_skills", "wait_for_subagent", "removeSubagent"} <= names
+        assert {"memory_search", "list_skills", "wait_for_subagent", "remove"} <= names
         assert "todo" not in names and "todo_list" not in names
         assert "newSubagent" not in names and "invokeSubagent" not in names
-        assert {"/memories", "/skills", "/subagents", "/todo"} <= set(session.agent.vfs.mounts)
+        assert {"/memories", "/skills", "/subagents", "/todo", "/jobs"} <= set(session.agent.vfs.mounts)
         status = session.agent.status()
         assert {r.id for r in status.realms} == {"core", "memory", "skills", "todo", "subagents"}
         assert all(r.state == "running" for r in status.realms)

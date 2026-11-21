@@ -30,6 +30,12 @@ WriteHandler = Callable[["VfsNode", VfsContent], Any]
 EditHandler = Callable[["VfsNode", str, dict[str, Any]], Any]
 """自定义编辑：签名 ``(node, old, kwargs) -> None``，支持 sync/async。"""
 
+RemoveHandler = Callable[
+    ["VfsNode", bool],
+    "tuple[bool, str] | Awaitable[tuple[bool, str]]",
+]
+"""自定义删除：签名 ``(node, recursive) -> (ok, message)``，支持 sync/async。"""
+
 CreateHandler = Callable[["VfsNode", str, VfsContent], Any]
 """目录节点上的"新建文件"处理器（v1.1，能力包的投影目录用）。
 
@@ -92,6 +98,12 @@ class VfsNode:
     writable: bool = True
     """节点自身是否可写（``write`` / ``edit`` 用）。"""
 
+    removable: bool = False
+    """节点是否可删除。默认关闭；普通 writable 节点由 fs.write/mkdir 显式打开。"""
+
+    remove_handler: RemoveHandler | None = None
+    """自定义删除；存在时由它决定副作用与成功与否。"""
+
     readonly: bool = False
     """节点及其子树是否只读。挂载点用它表达"整个挂载只读"（§D4）。"""
     description: str = ""
@@ -110,6 +122,10 @@ class VfsNode:
     @property
     def has_edit_handler(self) -> bool:
         return self.edit_handler is not None
+
+    @property
+    def has_remove_handler(self) -> bool:
+        return self.remove_handler is not None
 
     @property
     def has_create_handler(self) -> bool:
@@ -189,6 +205,7 @@ __all__ = [
     "CreateHandler",
     "EditHandler",
     "NodeProvider",
+    "RemoveHandler",
     "VfsMount",
     "VfsNode",
     "WriteHandler",

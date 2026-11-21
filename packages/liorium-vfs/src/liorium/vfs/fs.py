@@ -198,6 +198,7 @@ class VirtualFileSystem:
             is_directory=True,
             mount=other,
             readonly=readonly,
+            removable=False,
             description=f"mounted:{other.owner_id or 'vfs'}",
         )
         parent.add_child(node)
@@ -224,6 +225,7 @@ class VirtualFileSystem:
             raise MountConflictError(f"挂载前缀与已有节点冲突: {prefix}")
         node.name = name
         node.readonly = readonly or node.readonly
+        node.removable = False
         if description:
             node.description = description
         parent.add_child(node)
@@ -282,7 +284,7 @@ class VirtualFileSystem:
         for part in self._parts(path):
             nxt = node.children.get(part)
             if nxt is None:
-                nxt = VfsNode(name=part, is_directory=True)
+                nxt = VfsNode(name=part, is_directory=True, removable=True)
                 node.add_child(nxt)
             elif not nxt.is_directory:
                 raise MountConflictError(f"路径中间是文件，不能当目录用: {path}")
@@ -439,6 +441,7 @@ class VirtualFileSystem:
             if found.node.has_edit_handler or found.node.provider is not None:
                 raise VfsError(f"{path} 是投影节点，不能直接覆盖（请通过 realm 的能力/工具修改真相源）")
             found.node.content = content
+            found.node.removable = True
             return None
 
         parts = self._parts(path)
@@ -457,7 +460,9 @@ class VirtualFileSystem:
             return result if isinstance(result, str) and result else None
 
         parent = self._ensure_dir("/".join(parts[:-1]))
-        node = VfsNode(name=parts[-1], is_directory=False, content=content)
+        node = VfsNode(
+            name=parts[-1], is_directory=False, content=content, removable=True
+        )
         parent.add_child(node)
         return None
 
@@ -527,30 +532,79 @@ class VirtualFileSystem:
                 return result
             return self._ensure_dir(path)
 
-    async def remove(self, path: str) -> bool:
+    async def remove(self, path: str, recursive: bool = False) -> tuple[bool, str]:
+        """删除节点；返回 ``(ok, message)``。
+
+        ``remove_handler`` 是副作用权威：它返回成功后才从树里移除 concrete 节点；
+        lazy 投影不 pop，由 handler 让真相源消失。根、挂载根、只读节点、``removable=False``
+        一律拒绝。
+        """
         async with self._lock.write_lock():
-            result = await self._delegate_to_mount(path, "remove", ())
-            if result is not _DELEGATED:
-                return bool(result)
             parts = self._parts(path)
             if not parts:
                 raise VfsError("不能删除根")
+            normalized = normalize_vfs_path(path)
+            found = self._resolve(path)
+            if normalized in self._mounts or (
+                found is not None and found.node.mount is not None
+            ):
+                raise VfsReadOnlyError(f"{path} 是挂载根，不能删除")
+            result = await self._delegate_to_mount(path, "remove", (recursive,))
+            if result is not _DELEGATED:
+                if (
+                    not isinstance(result, tuple)
+                    or len(result) != 2
+                    or not isinstance(result[0], bool)
+                    or not isinstance(result[1], str)
+                ):
+                    raise VfsError("remove_handler 返回值非法（需要 (bool, str)）")
+                return result
+            if found is None:
+                return False, "不存在"
+            node = found.node
+            if found.readonly or node.readonly:
+                raise VfsReadOnlyError(f"{path} 是只读节点")
+            if node.mount is not None:
+                raise VfsReadOnlyError(f"{path} 是挂载根，不能删除")
+            if not node.removable:
+                return False, f"{path} 不可删除"
+            if node.has_remove_handler:
+                raw = node.remove_handler(node, recursive)  # type: ignore[misc]
+                outcome = await maybe_await(raw)
+                if (
+                    not isinstance(outcome, tuple)
+                    or len(outcome) != 2
+                    or not isinstance(outcome[0], bool)
+                    or not isinstance(outcome[1], str)
+                ):
+                    raise VfsError("remove_handler 返回值非法（需要 (bool, str)）")
+                ok, message = outcome
+                if not ok:
+                    return False, message
+                parent = self._resolve("/".join(parts[:-1]))
+                container = parent.node if parent else self.root
+                if container.children.get(parts[-1]) is node:
+                    container.children.pop(parts[-1], None)
+                return True, message
+            if node.is_directory:
+                children = self._children_of(node)
+                if children and not recursive:
+                    return False, f"{path} 不是空目录；需要 recursive=True"
+                if recursive:
+                    self._assert_removable_tree(node, path)
             parent = self._resolve("/".join(parts[:-1]))
             container = parent.node if parent else self.root
-            node = container.children.get(parts[-1])
-            if node is None:
-                if self._child(container, parts[-1]) is not None:
-                    raise VfsError(
-                        f"{path} 是投影节点，不能直接删除（请通过 realm 的能力/工具修改真相源）"
-                    )
-                return False
-            if node.readonly:
-                raise VfsReadOnlyError(f"{path} 是只读节点")
-            if node.mount is not None and self in node.mount._parents:
-                node.mount._parents.remove(self)
-                self._mounts.pop(normalize_vfs_path(path), None)
+            if container.children.get(parts[-1]) is not node:
+                return False, f"{path} 是投影节点；需要 remove_handler"
             container.children.pop(parts[-1], None)
-            return True
+            return True, ""
+
+    def _assert_removable_tree(self, node: VfsNode, path: str) -> None:
+        """递归删除前检查整棵子树；任何节点不可删就整体拒绝。"""
+        if node.mount is not None or node.readonly or not node.removable:
+            raise VfsError(f"{path} 的子树包含不可删除节点: {node.name}")
+        for child in self._children_of(node):
+            self._assert_removable_tree(child, f"{path.rstrip('/')}/{child.name}")
 
     # ------------------------------------------------------------------
     # 诊断

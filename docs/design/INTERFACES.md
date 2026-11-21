@@ -138,7 +138,7 @@ realm 主动推的非终态帧（2026-11-14 追加，不开回合、不落 check
 |---|---|---|
 | 基座中间件：OutputStore / wrap_tools / mm_bridge / tool_repair / server_tools | `runtime/output_store.py`、`runtime/tools.py`、`runtime/middleware/{mm_bridge,tool_repair,server_tools}.py` | S-MW |
 | 压缩 | `runtime/middleware/compact.py` + `runtime/usage.py` | S-COMPACT |
-| 六个核心工具 | `packages/liorium-core-tool/src/liorium/core_tool/**` | S-READ / S-TOOLS |
+| 核心工具 | `packages/liorium-core-tool/src/liorium/core_tool/**` | S-READ / S-TOOLS |
 | 核心工具的 realm 壳（`RealmSpec(id="core")` 才装） | `packages/liorium-core-tool-realm/src/liorium/core_tool_realm/**` | S-TOOLS |
 | realm 实例作用域（`instance_scope` / 树级借用 / 挂载不变式） | `packages/liorium-realm-base/src/liorium/realm_base/base.py`、`packages/liorium-agent/src/liorium/agent/realm/manager.py` | [design/realm-scope.md](realm-scope.md) |
 | 回合循环 / 事件翻译 | `runtime/loop.py`、`runtime/stream.py` | S-LOOP |

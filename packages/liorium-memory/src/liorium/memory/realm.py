@@ -10,7 +10,7 @@ store，VFS 只出投影节点）、§3.7（memory store 冻结，读写旧库�
   （记忆库再大，VFS 常驻对象也只有一层）；写已有文件走 ``write_handler``，写新文件
   走目录节点上的 ``create_handler``；
 - **工具**：``memory_search``（混合检索）、``memory_list``（分页列目录）、
-  ``memory_delete``（目录需 ``recursive``）、``memory_tag``、``memory_score``；
+  ``remove memories://...``（目录需 ``recursive``）、``memory_tag``、``memory_score``；
   读/写/编辑用核心 ``read``/``write``/``edit``；
 - **检索**：关键词（FTS5 BM25）默认开；语义检索由 ``Config.embed`` 驱动：realm 自己建
   embedder + 向量库（``[vector]`` extra 缺失 / 凭据不全 ⇒ 降级为关键词检索并告警）。
@@ -411,7 +411,7 @@ class MemoryRealm:
             "改已有内容用 `edit`；`memory_search` 检索全部记忆"
             f"（{semantic}）。\n"
             "- 维护：`memory_tag` 打标签、`memory_score` 调检索权重（-0.15~+0.15）、"
-            "`memory_delete` 删除（删目录必须显式 `recursive=True`）。\n"
+            "`remove memories://<path>` 删除（删目录必须显式 `recursive=True`）。\n"
             "- 记忆里会抽实体与关系（人/地点/事件/概念）：`memory_graph` 可以按实体"
             "看邻居与详情（action=search 先找 id，再 neighbors/detail）。\n"
             "- 记忆是长期事实（偏好、人物、结论、待办），不是本轮临时上下文；"
@@ -713,6 +713,18 @@ class MemoryRealm:
         fs.root.meta["path"] = "/"
         return fs
 
+    async def _remove_node(self, node: VfsNode, recursive: bool) -> tuple[bool, str]:
+        path = str(node.meta.get("path") or "/")
+        if path == "/":
+            return False, "记忆根不可删除"
+        if node.is_directory and not recursive:
+            return False, "目录删除需要 recursive=True"
+        try:
+            result = self.delete(path, recursive=recursive)
+        except Exception as exc:  # noqa: BLE001 - handler 把错误变成回执
+            return False, str(exc)
+        return True, f"已删除记忆 {result.get('path') or path}"
+
     def _node_for(self, node: MemoryNode) -> VfsNode:
         """把 store 的节点投影成 VFS 节点（目录带 provider/create_handler）。"""
         if node.kind == "dir":
@@ -723,6 +735,8 @@ class MemoryRealm:
                 create_handler=self._create_child,
                 child_provider=self._child,
                 children_provider=self._children,
+                removable=True,
+                remove_handler=self._remove_node,
                 meta={"path": node.path, "tags": list(node.tags)},
             )
         return VfsNode(
@@ -732,6 +746,8 @@ class MemoryRealm:
             provider=_entry_provider(self._store, node.path),
             write_handler=self._write_existing,
             edit_handler=self._edit_existing,
+            removable=True,
+            remove_handler=self._remove_node,
             meta={
                 "path": node.path,
                 "description": node.description,

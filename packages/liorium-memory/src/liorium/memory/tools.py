@@ -4,7 +4,7 @@
 
 - ``memory_search``：跨目录关键词检索（VFS 的 ``search`` 只扫已展开的投影）；
 - ``memory_list``：分页列一层（目录很大时 VFS 列表会截断在 ``list_limit``）；
-- ``memory_delete``：删除文件/目录（核心工具集里没有 delete）；
+- 删除走核心 ``remove`` 工具（``remove memories://...``）；
 - ``memory_tag`` / ``memory_score``：元数据维护（标签影响检索加权，权重直接影响排序）。
 
 重命名 / 移动 / 复制 / 多条件检索是 store API（与既有实现一致，不作为模型工具）。
@@ -131,20 +131,6 @@ def build_memory_tools(realm: "MemoryRealm") -> list[Any]:
             }
         )
 
-    @tool("memory_delete")
-    async def memory_delete(path: str, recursive: bool = False) -> str:
-        """删除记忆库中的文件或目录。
-
-        Args:
-            path: 记忆路径（``/notes/a.md`` 或 ``notes/a.md``）。
-            recursive: 删除**目录**时必须显式置 True（防止误删整棵树）。
-        """
-        try:
-            result = await asyncio.to_thread(realm.delete, path, recursive=bool(recursive))
-        except Exception as exc:  # noqa: BLE001
-            return _error(exc)
-        return _dump({"status": "ok", **result})
-
     @tool("memory_tag")
     async def memory_tag(path: str, tags: str) -> str:
         """整组替换某条记忆的标签（空字符串表示清空）。
@@ -259,7 +245,6 @@ def build_memory_tools(realm: "MemoryRealm") -> list[Any]:
     tools = [
         memory_search,
         memory_list,
-        memory_delete,
         memory_tag,
         memory_score,
         memory_graph,

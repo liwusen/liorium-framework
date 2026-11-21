@@ -1,7 +1,7 @@
 [project]
 name = "liorium-core-tool"
 version = "0.3.1"
-description = "Liorium 六个核心工具：read / write / edit / search / find / execute"
+description = "Liorium 核心工具：read / write / edit / search / find / execute / remove / job"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }

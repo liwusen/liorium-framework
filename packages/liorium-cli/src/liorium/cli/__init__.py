@@ -1,4 +1,4 @@
-"""``liorium-cli``：真实模型 + 六个核心工具 + 记忆 / 技能 / 子代理的终端 Agent。"""
+"""``liorium-cli``：真实模型 + 核心工具 + 记忆 / 技能 / 子代理的终端 Agent。"""
 
 from __future__ import annotations
 

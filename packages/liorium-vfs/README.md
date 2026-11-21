@@ -12,6 +12,8 @@ Liorium 的**读模型 / 操作界面**：`VirtualFileSystem` / `VfsNode` / `Vfs
 - **内容模型**：`liorium.core.types.VfsContent` 三元联合；`search` / `find` 只走 `Text`；
 - **写协议**：`write_handler` / `edit_handler` / `create_handler` 把写入交给 realm，
   返回值走 ACK 通道（`↳ ack`）；
+- **删协议**：`removable` + `remove_handler(node, recursive)` 把删除语义交给 realm；
+  默认 `False`，根/挂载根/只读节点永远拒绝；
 - **并发**：读写都走写者优先的 `AsyncRWLock`（`liorium.vfs.locks`）。
 
 ## 公开面
@@ -21,7 +23,7 @@ Liorium 的**读模型 / 操作界面**：`VirtualFileSystem` / `VfsNode` / `Vfs
 | 名字 | 关键成员 |
 |---|---|
 | `VirtualFileSystem` | `resolve` / `exists` / `read` / `read_text` / `stat` / `list` / `walk` / `find` / `write` / `write_async` / `edit` / `mkdir` / `remove` / `mount` / `mount_vfs` / `mount_node` / `unmount` / `mounts` / `dump_tree` |
-| `VfsNode` | `name`、`is_directory`、`content`、`children`、`mount`、`provider`、`write_handler`、`edit_handler`、`create_handler`、`child_provider`、`children_provider`、`should_be_included_in_search`、`writable`、`readonly`、`description`、`meta` |
+| `VfsNode` | `name`、`is_directory`、`content`、`children`、`mount`、`provider`、`write_handler`、`edit_handler`、`remove_handler`、`create_handler`、`child_provider`、`children_provider`、`should_be_included_in_search`、`writable`、`removable`、`readonly`、`description`、`meta` |
 | `VfsMount` | `prefix`、`vfs` / `node`（二选一）、`readonly`、`description` |
 
 完整签名见 [API](../../docs/API.md)。

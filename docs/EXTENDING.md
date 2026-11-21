@@ -758,7 +758,7 @@ class WordCountRealm(BaseRealm):
 
 - **工具名必须全局唯一**（所有 realm 之间）：冲突 ⇒ `ToolNameConflictError`，
   不会静默跳过；
-- `AgentSpec.toolsets["default"]` 只筛**六个核心工具**（由 `core` realm 读取，
+- `AgentSpec.toolsets["default"]` 只筛**核心工具**（由 `core` realm 读取，
   `build_core_tools(names=...)`），不会隐藏 realm 工具；未知核心工具名在装配时 `ValueError`；
 - **`instance_scope` 要先想清楚**：默认 `"agent"` = 每个 Agent（含子代理）一份，状态落在
   各自 `inbox/realm_state/` 下，挂载只进自己的 VFS；持有全树唯一资源（全局库 / 外部连接）

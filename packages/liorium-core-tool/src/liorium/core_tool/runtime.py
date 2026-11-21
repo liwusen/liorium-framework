@@ -20,9 +20,10 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Callable, Mapping
 
 from liorium.core.errors import (
     ConfigError,
@@ -66,17 +67,26 @@ class ResolvedPath:
         return self.display
 
 
-def _fs_path(raw: str, workspace_root: Path) -> Path:
-    """把 ``file`` scheme 的 path 变成真实绝对路径。"""
+def _fs_path(
+    raw: str, workspace_root: Path, *, follow_symlinks: bool = True
+) -> Path:
+    """把 ``file`` scheme 的 path 变成真实绝对路径。
+
+    ``follow_symlinks=False`` 用于 remove：删除符号链接本身，不能解析到目标后删目标。
+    """
     text = raw
     if os.name == "nt" and _WINDOWS_DRIVE_RE.match(text):
         text = text[1:]
     candidate = Path(text) if text else Path(".")
     if not candidate.is_absolute():
         candidate = workspace_root / candidate
+    if follow_symlinks:
+        candidate = candidate.resolve()
+    else:
+        candidate = Path(os.path.abspath(candidate))
     # 统一去掉 Windows 的 `\\?\` 前缀：写回显 / artifacts 引用 / edit 的字符串比较
     # 必须用同一个拼写（2026-11-08 宿主反馈的路径不稳定问题）。
-    return Path(normalize_fs_path(candidate.resolve()))
+    return Path(normalize_fs_path(candidate))
 
 
 def _vfs_path(parsed: ParsedUri) -> str:
@@ -153,6 +163,8 @@ class ToolRuntime:
     """桥 / 外部代码可用的 harness 能力面；独立使用时可为 ``None``。"""
     runner_factory: RunnerFactory | None = None
     """``None`` → :class:`RunnerPool` 的默认工厂；宿主可换成沙箱实现。"""
+    job_notifier: Callable[[object], None] | None = None
+    """job 首次进入终态时的回调（CoreToolRealm 用它 push / emit）。"""
 
     def __post_init__(self) -> None:
         if not isinstance(self.vfs, VirtualFileSystem):
@@ -179,15 +191,20 @@ class ToolRuntime:
             raise ConfigError(f"default_timeout 必须为正数: {self.default_timeout}")
         self._runner_pool: RunnerPool | None = None
         self._bridge: object | None = None
+        self._jobs: object | None = None
         self._pool_lock = asyncio.Lock()
         self._bridge_lock = asyncio.Lock()
+        self._jobs_lock = asyncio.Lock()
 
     # ------------------------------------------------------------------
     # 路径解析
     # ------------------------------------------------------------------
 
-    def resolve_path(self, uri: str) -> ResolvedPath:
-        """解析任意输入：裸路径 / ``file://`` → 真实文件；``<scheme>://`` → VFS。"""
+    def resolve_path(self, uri: str, *, follow_symlinks: bool = True) -> ResolvedPath:
+        """解析任意输入：裸路径 / ``file://`` → 真实文件；``<scheme>://`` → VFS。
+
+        ``follow_symlinks=False`` 让真实路径保留符号链接本身（remove 用）。
+        """
         parsed = parse(str(uri or ""))
         if parsed.is_vfs:
             return ResolvedPath(
@@ -196,11 +213,14 @@ class ToolRuntime:
                 path=_vfs_path(parsed),
                 display=_vfs_display(parsed),
             )
+        path = _fs_path(
+            parsed.path, self.workspace_root, follow_symlinks=follow_symlinks
+        )
         return ResolvedPath(
             uri=parsed,
             is_vfs=False,
-            path=str(_fs_path(parsed.path, self.workspace_root)),
-            display=str(_fs_path(parsed.path, self.workspace_root)),
+            path=str(path),
+            display=str(path),
         )
 
     # ------------------------------------------------------------------
@@ -311,6 +331,62 @@ class ToolRuntime:
             if found.readonly or not found.node.writable:
                 raise VfsReadOnlyError(f"{prefix} 是只读节点")
 
+    async def remove_path(
+        self,
+        target: ResolvedPath,
+        *,
+        recursive: bool = False,
+        force: bool = False,
+    ) -> tuple[bool, str]:
+        """删除真实文件/VFS 节点；返回 ``(ok, message)``。
+
+        VFS 的 ``force`` 无意义，直接拒绝；真实文件默认只允许 workspace 内，
+        越界必须显式 ``force=True``。根/workspace 根/workspace 祖先永远拒绝。
+        """
+        if target.is_vfs:
+            if force:
+                raise VfsError("force=True 只适用于真实文件系统")
+            if target.scheme != ROOT_SCHEME and f"/{target.scheme}" not in self.vfs.mounts:
+                raise VfsError(f"未知 VFS scheme: {target.scheme}")
+            return await self.vfs.remove(target.path, recursive=recursive)
+
+        path = Path(target.path)
+        anchor = Path(path.anchor) if path.anchor else Path()
+        if path == anchor or path == self.workspace_root:
+            raise VfsError(f"拒绝删除根/工作区根: {target.display}")
+        if self.workspace_root.is_relative_to(path):
+            raise VfsError(f"拒绝删除工作区祖先目录: {target.display}")
+        try:
+            path.relative_to(self.workspace_root)
+        except ValueError:
+            if not force:
+                raise VfsError(
+                    f"拒绝删除工作区外路径: {target.display}（需要 force=True）"
+                )
+        return await asyncio.to_thread(
+            self._remove_real, path, recursive=recursive
+        )
+
+    @staticmethod
+    def _remove_real(path: Path, *, recursive: bool) -> tuple[bool, str]:
+        if path.is_symlink() or path.is_file():
+            path.unlink()
+            return True, ""
+        if not path.exists():
+            return False, "不存在"
+        if not path.is_dir():
+            path.unlink()
+            return True, ""
+        if not recursive:
+            try:
+                next(path.iterdir())
+            except StopIteration:
+                pass
+            else:
+                return False, "目录不是空目录；需要 recursive=True"
+        shutil.rmtree(path)
+        return True, ""
+
     async def vfs_edit_text(self, path: str, old: str, new: str) -> str | None:
         """按字符串替换编辑 VFS 节点，返回 handler 的 ACK（仅非空 ``str``）。
 
@@ -348,6 +424,22 @@ class ToolRuntime:
                     )
         assert self._runner_pool is not None
         return self._runner_pool
+
+    def jobs_now(self):
+        """同步取 JobManager（mounts() 等同步钩子用）。"""
+        if self._jobs is None:
+            from .jobs import JobManager
+
+            self._jobs = JobManager(self, notifier=self.job_notifier)
+        return self._jobs
+
+    async def jobs(self):
+        """懒建 JobManager；生命周期跟随本运行时。"""
+        if self._jobs is None:
+            async with self._jobs_lock:
+                if self._jobs is None:
+                    self._jobs = self.jobs_now()
+        return self._jobs
 
     async def bridge_env(self) -> Mapping[str, str]:
         """当前桥的注入环境（``LIORIUM_BRIDGE_*`` + ``PYTHONPATH`` / ``PATH``）。"""
@@ -395,12 +487,17 @@ class ToolRuntime:
         """销毁会话、关闭桥、删除临时启动器；幂等。"""
         pool, self._runner_pool = self._runner_pool, None
         bridge, self._bridge = self._bridge, None
+        jobs, self._jobs = self._jobs, None
         try:
-            if pool is not None:
-                await pool.aclose()
+            if jobs is not None:
+                await jobs.aclose()  # type: ignore[attr-defined]
         finally:
-            if bridge is not None:
-                await bridge.aclose()  # type: ignore[attr-defined]
+            try:
+                if pool is not None:
+                    await pool.aclose()
+            finally:
+                if bridge is not None:
+                    await bridge.aclose()  # type: ignore[attr-defined]
 
 
 __all__ = [

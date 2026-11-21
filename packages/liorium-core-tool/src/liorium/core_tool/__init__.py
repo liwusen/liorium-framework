@@ -1,6 +1,6 @@
-"""liorium.core_tool —— 六个核心工具。
+"""liorium.core_tool —— 核心工具。
 
-计划 §F1：``read / write / edit / search / find / execute``；工具集由 spec 决定，
+计划 §F1：``read / write / edit / search / find / execute / remove / job``；工具集由 spec 决定，
 registry 零全局过滤。工具只与 VFS 和 ``liorium.core`` 声明的端口打交道，
 不 import ``liorium.agent``，不做权限判断。
 """

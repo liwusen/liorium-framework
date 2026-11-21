@@ -119,7 +119,7 @@ re-export 旧名字（`from liorium.agent import BaseRealm` 仍可用，且是�
 四个状态（`pending` / `processing` / `blocked` / `finished`），并用第五拍每 50 回合提醒一次
 未完成事项。
 
-`liorium-core-tool-realm`（2026-11-08）是六个核心工具的 realm 壳，**`liorium-agent` 不再依赖
+`liorium-core-tool-realm`（2026-11-08）是核心工具的 realm 壳，**`liorium-agent` 不再依赖
 `liorium-core-tool`**：工具实现留在 `liorium-core-tool`，装配成 `RealmSpec(id="core")` 才生效。
 于是「Agent 自带什么工具」这个问题消失了 —— `Agent._prepare_runtime()` 里只有
 `tools = realms.tools()`，零工具也是合法装配。
@@ -188,7 +188,7 @@ sequenceDiagram
 | `realm/host.py` | `RealmHostPort`：把 `ctx.emit` / `ctx.push` / `ctx.interrupt` / `ctx.turn` 接到 `EventHub` / `Agent.push` / `TurnWorker`（第六拍） |
 | `realm/hooks.py` | `RealmHooksMiddleware`：每个覆写了模型/工具钩子的 realm 一个适配中间件，进入发 `*_start`、返回/异常发 `*_end`；钩子异常只记日志（第六拍） |
 | `realm/manager.py` | 装配、`requires` 拓扑排序、start/stop、工具名冲突、失败降级、挂载回滚、dirty 刷新、conversation scope、第五拍（`context_for_turn` + 相位落盘）、第七拍（`send` + `send_lock` + `CURRENT_REALM_MESSAGE`） |
-| `realm/subagent.py` | `SubagentRealm`：`subagents://` 写接口（`TASK.md` 建/改任务、`input.md` 启动、`toolsets.md` 改工具集）+ `wait_for_subagent` / `wait_for_subagents` / `stopSubagent` / `removeSubagent`，名册与正文落盘（[`design/subagent-state.md`](design/subagent-state.md)） |
+| `realm/subagent.py` | `SubagentRealm`：`subagents://` 写接口（`TASK.md` 建/改任务、`input.md` 启动、`toolsets.md` 改工具集）+ `wait_for_subagent` / `wait_for_subagents` / `stopSubagent`；删除走 `remove subagents://<name>`，名册与正文落盘（[`design/subagent-state.md`](design/subagent-state.md)） |
 | `runtime/loop.py` | `execute_turn`：拼 input、跑图、翻译事件、`max_turns` 保护、`IMMEDIATE` 抢占的安全点裁决 |
 | `runtime/stream.py` | LangGraph 事件 → Liorium 事件（四种 API 格式；`call_id` = run_id） |
 | `runtime/state.py` | `LioriumState`（`messages` + `context` channel） |

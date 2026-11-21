@@ -184,10 +184,10 @@ flags: FLAG = FLAG.NONE)`；`TurnScheduler.acquire(priority, flags, on_preempt)`
 ## 2026-11-08 变更（五）：核心工具收进 `core` realm + realm 实例作用域
 
 **新增包** `liorium-core-tool-realm`（模块 `liorium.core_tool_realm`，第 12 个包）：
-`CoreToolRealm` 把 `liorium-core-tool` 的六个工具装成 `RealmSpec(id="core")`。
+`CoreToolRealm` 把 `liorium-core-tool` 的核心工具装成 `RealmSpec(id="core")`。
 两个包都保留：工具实现不动，只加 realm 壳。
 
-**破坏性变更**：`LioriumAgent` 不再自动装配六个核心工具（删 `_build_core_tools`，
+**破坏性变更**：`LioriumAgent` 不再自动装配核心工具（删 `_build_core_tools`，
 `liorium-agent` 去掉对 `liorium-core-tool` 的依赖）；`tools` 只来自 `realms.tools()`，
 零工具合法（只记 INFO）。`AgentSpec.toolsets["default"]` 保留，改由 `CoreToolRealm` 读取
 （`RealmContext` 新增 `agent_spec` / `workspace_root` / `artifacts`）。

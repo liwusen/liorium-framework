@@ -69,6 +69,7 @@ class TodoRealm(BaseRealm):
             provider=lambda _node: Text(render_document(self._items)),
             write_handler=self._write_document,
             edit_handler=self._edit_document,
+            removable=False,
             should_be_included_in_search=False,
         )
         self._vfs.root.add_child(self._doc)

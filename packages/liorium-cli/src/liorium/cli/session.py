@@ -90,7 +90,7 @@ REALM_STARTUP_FLAGS = {
 }
 
 REALM_DISABLE_HINTS = {
-    "core": "六个核心工具已从模型侧撤下；/realm enable core 恢复",
+    "core": "核心工具已从模型侧撤下；/realm enable core 恢复",
     "memory": "记忆库与 memories:// 挂载不动；/realm enable memory 恢复",
     "skills": "技能目录不动；/realm enable skills 恢复",
     "todo": "待办清单仍在 realm_state/todo.json；/realm enable todo 恢复后继续提醒",

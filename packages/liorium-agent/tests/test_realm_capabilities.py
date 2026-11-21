@@ -316,6 +316,24 @@ def test_push_rejects_unknown_bucket() -> None:
         port.push("喂", bucket="urgent")
 
 
+def test_push_auto_maps_to_flag_and_requires_major() -> None:
+    from liorium.agent.runtime.inbox import Flag
+
+    calls: list[dict] = []
+
+    class FakeAgent:
+        def push(self, text, **kwargs):
+            calls.append({"text": text, **kwargs})
+            return "id"
+
+    port = RealmHostPort(FakeAgent(), "probe")
+    port.push("完成", bucket="major", auto=True)
+    assert calls[0]["bucket"].value == "major"
+    assert calls[0]["flags"] == Flag.AUTO
+    with pytest.raises(RealmError, match="只允许 bucket='major'"):
+        port.push("环境", bucket="environment", auto=True)
+
+
 # ---------------------------------------------------------------------------
 # ctx.interrupt / ctx.turn
 # ---------------------------------------------------------------------------

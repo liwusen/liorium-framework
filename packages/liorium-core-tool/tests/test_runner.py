@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import sys
 from pathlib import Path
 
@@ -34,6 +35,22 @@ async def test_one_shot_runner(workspace: Path) -> None:
     assert result.returncode == 0
     assert result.stdout.strip() == "hi"
     assert result.session_state == "reused"
+
+
+async def test_one_shot_cancel_kills_process(workspace: Path) -> None:
+    runner = OneShotRunner(
+        RunnerSpec(language="shell", workspace_root=workspace, persistent=False)
+    )
+    execution = runner.submit(
+        ExecRequest(
+            code=f'"{sys.executable}" -c "import time; time.sleep(30)"',
+            timeout=None,
+        )
+    )
+    await asyncio.sleep(0.3)
+    await execution.cancel()
+    assert runner._procs == set()
+    await runner.aclose()
 
 
 async def test_pool_reuses_session(pool: RunnerPool, workspace: Path) -> None:

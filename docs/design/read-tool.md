@@ -4,7 +4,7 @@
 > **判据**：`[冻结]` = 模型见过、prompt 引用过、测试逐字断言过的格式，必须逐字节复刻；`[bug]` = 现状缺陷，Liorium 需显式决策（复刻 or 修正 → 必须同步测试与 prompt）。
 
 ## 1. 工具边界：一个 `read` 吃下八个后端
-`read.py` 自述 `Unified Read tool — reads files, directories, artifact://, and memory:// URIs.`。模型侧口径是「六种核心工具」（`read`/`execute`/`write`/`edit`/`search`/`find`，见 `agents_template/TASK.md:5`：「替代了旧的 readTextFileTool / sysExecTool / writeTextFileTool / kbReadTool / kbWriteTool / memorySearchTool」），读取侧由 `read` 独揽。
+`read.py` 自述 `Unified Read tool — reads files, directories, artifact://, and memory:// URIs.`。模型侧口径是「核心工具」（`read`/`execute`/`write`/`edit`/`search`/`find`/`remove`/`job`，见 `agents_template/TASK.md:5`：「替代了旧的 readTextFileTool / sysExecTool / writeTextFileTool / kbReadTool / kbWriteTool / memorySearchTool」），读取侧由 `read` 独揽。
 
 分发是**严格 if/elif 顺序**，命中即 return（`read.py:120-147`）：
 

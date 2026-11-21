@@ -114,7 +114,7 @@ class AgentSpec:
     realms: tuple[RealmSpec, ...] = ()
     toolsets: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
     """工具子集，**由 realm 解释**：`"default"` 键目前归 `core` realm（`CoreToolRealm`）读，
-    用来筛六个核心工具名。Agent 自己不再读它（2026-11-08：Agent 不添加任何工具）。"""
+    用来筛核心工具名。Agent 自己不再读它（2026-11-08：Agent 不添加任何工具）。"""
     limits: Limits = field(default_factory=Limits)
     boot: BootSpec | None = None
     workspace_root: Path | None = None

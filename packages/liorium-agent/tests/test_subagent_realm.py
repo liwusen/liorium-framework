@@ -190,11 +190,11 @@ async def test_stop_and_remove(agent_workspace: Path) -> None:
         await invoke_child(agent, "worker")
         stopped = json.loads(await tools["stopSubagent"].ainvoke({"name": "worker"}))
         assert stopped["ok"] is True
-        removed = json.loads(await tools["removeSubagent"].ainvoke({"name": "worker"}))
-        assert removed["ok"] is True
+        removed = await agent.vfs.remove("/subagents/worker")
+        assert removed[0] is True
         assert agent._subagent_realm.children == {}
-        again = json.loads(await tools["removeSubagent"].ainvoke({"name": "worker"}))
-        assert again["ok"] is False
+        again = await agent.vfs.remove("/subagents/worker")
+        assert again == (False, "不存在")
     finally:
         await agent.close()
 

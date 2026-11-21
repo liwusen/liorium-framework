@@ -345,6 +345,9 @@ def test_build_core_tools_default_order(runtime: ToolRuntime) -> None:
         "search",
         "find",
         "execute",
+        "remove",
+        "job",
+        "wait_for_job",
     ]
     assert names == expected
 

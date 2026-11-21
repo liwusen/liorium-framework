@@ -1,7 +1,7 @@
 # liorium-core-tool-realm
 
-Liorium 的**核心工具能力包**：把 `liorium-core-tool` 里的六个工具
-（`read` / `write` / `edit` / `search` / `find` / `execute`）装成一个 realm。
+Liorium 的**核心工具能力包**：把 `liorium-core-tool` 里的核心工具
+（`read` / `write` / `edit` / `search` / `find` / `execute` / `remove` / `job`）装成一个 realm。
 
 两个包都保留，职责分开：
 
@@ -11,7 +11,7 @@ Liorium 的**核心工具能力包**：把 `liorium-core-tool` 里的六个工�
 | `liorium-core-tool-realm` | realm 外壳：装配进 Agent、工具子集、prompt 段、生命周期 |
 
 **Agent 自己不添加任何工具**：工具全部来自用户装配的 realm。不装这个包，Agent 就是零工具；
-装了它并写 `RealmSpec(id="core")`，模型才看得到六个核心工具。
+装了它并写 `RealmSpec(id="core")`，模型才看得到核心工具。
 
 ## 用法
 
@@ -51,17 +51,18 @@ CLI 里等价于 profile 的 `toolsets.default = ["read", "find"]`；profile 里
 
 1. `RealmSpec.config["tools"]`（字符串或字符串序列；未知名字抛 `ValueError`，realm 标 `failed`）；
 2. `AgentSpec.toolsets["default"]`；
-3. 都没有 ⇒ 六个全给。
+3. 都没有 ⇒ 全部核心工具；`job` 自动附带 `wait_for_job`。
 
 其它 `params`：`max_tool_output_chars`（默认 120）。运行时依赖由框架提供：
 `RealmContext.vfs` / `workspace_root` / `artifacts`；独立使用时可以在构造器里传
-`CoreToolRealm(spec, artifacts=...)`。
+`CoreToolRealm(spec, artifacts=...)`。`job` 在子集里时挂 `/jobs`，终态按
+`reminder` 调 `ctx.push`（`auto_major` → `Flag.AUTO`，`environment` → 不开回合）。
 
 ## 实例作用域
 
-`instance_scope="agent"`：本 realm 无挂载、无外部连接、无状态，每个 Agent（含子代理）各建一份
+`instance_scope="agent"`：本 realm 只有文档挂载和按需 `jobs://`、无外部连接，每个 Agent（含子代理）各建一份
 是安全的。子代理因此可以用 `subagents://<name>/toolsets.md` 拿到不同的子集，
-而父 Agent 仍可持有全部六个工具。
+而父 Agent 仍可持有全部核心工具。
 
 ## 测试
 

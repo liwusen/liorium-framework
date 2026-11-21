@@ -63,7 +63,6 @@ async def test_prompt_fragment_and_tool(tmp_path: Path, store: SqliteMemoryStore
     assert [tool.name for tool in tools] == [
         "memory_search",
         "memory_list",
-        "memory_delete",
         "memory_tag",
         "memory_score",
         "memory_graph",
@@ -175,20 +174,19 @@ async def test_delete_tag_score_tools(tmp_path: Path, store: SqliteMemoryStore) 
     ctx = make_ctx(tmp_path)
     realm = MemoryRealm(store=store)
     await realm.start(ctx)
+    parent = VirtualFileSystem(owner_id="agent")
+    parent.mount(realm.mounts()["/memories"])
     try:
         tools = {tool.name: tool for tool in realm.tools()}
 
-        payload = json.loads(await tools["memory_delete"].ainvoke({"path": "/notes/a.md"}))
-        assert payload["status"] == "ok" and payload["deleted"] is True
-        assert store.node("/notes/a.md") is None
+        ok, message = await parent.remove("/memories/notes/a.md")
+        assert ok is True and store.node("/notes/a.md") is None
 
         # 目录必须显式 recursive
-        error = json.loads(await tools["memory_delete"].ainvoke({"path": "/notes"}))
-        assert error["status"] == "error" and "recursive" in error["error"]
-        ok = json.loads(
-            await tools["memory_delete"].ainvoke({"path": "/notes", "recursive": True})
-        )
-        assert ok["status"] == "ok" and store.node("/notes") is None
+        ok, error = await parent.remove("/memories/notes")
+        assert ok is False and "recursive" in error
+        ok, message = await parent.remove("/memories/notes", recursive=True)
+        assert ok is True and store.node("/notes") is None
 
         store.write("/t.md", "标签")
         tagged = json.loads(

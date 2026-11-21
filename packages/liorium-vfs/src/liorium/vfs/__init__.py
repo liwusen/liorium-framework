@@ -8,6 +8,6 @@ from __future__ import annotations
 __version__ = "0.3.0"
 
 from .fs import VirtualFileSystem
-from .node import VfsMount, VfsNode
+from .node import RemoveHandler, VfsMount, VfsNode
 
-__all__ = ["VirtualFileSystem", "VfsMount", "VfsNode", "__version__"]
+__all__ = ["RemoveHandler", "VirtualFileSystem", "VfsMount", "VfsNode", "__version__"]

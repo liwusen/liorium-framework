@@ -19,7 +19,7 @@ Liorium 记忆能力包。挂载点 `/memories` ⇔ `memories://`。
 | `extract.py` | `MemoryExtractor` / `LlmExtractor`：抽实体与关系（单飞 + 空白 contextvars） |
 | `migrate.py` | 旧 JSON 库（`graph.json` + `meta/`）→ SQLite，单事务全有或全无 |
 | `realm.py` | `MemoryRealm`：懒加载投影 + 混合检索 + 维护工具 + 记录/日记 API |
-| `tools.py` | 7 个模型工具：`memory_search` / `memory_list` / `memory_delete` / `memory_tag` / `memory_score` / `memory_graph` / `memory_attach` |
+| `tools.py` | 6 个模型工具：`memory_search` / `memory_list` / `memory_tag` / `memory_score` / `memory_graph` / `memory_attach`；删除走核心 `remove` |
 
 能力四件套：**工具 + VFS 挂载 + 状态（`state_scope="agent"`）+ `prompt_fragment()`**。
 状态文件在 `<inbox>/realm_state/memory.json`；库默认在 `<inbox>/memory/memory.sqlite`

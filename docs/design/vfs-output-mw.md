@@ -70,6 +70,12 @@ VFS 运行时**完全不认识 scheme**，`agent://` 由工具层剥离：`write
 
 ### 1.5 读 / 写 / 编辑 / 删除
 
+> 2026-11-21 起删除走 `fs.remove(path, recursive=False) -> (bool, msg)`：
+> `VfsNode.removable` 默认 `False`，有删除语义的投影节点显式打开并实现
+> `remove_handler(node, recursive)`；根、挂载根、只读节点永远拒绝。普通
+> `fs.write` / `fs.mkdir` 创建的节点自动可删。详见
+> `docs/plans/2026-11-21-jobs-remove-protocol.md`。
+
 - `exists/is_dir/is_file`：读锁下按段下钻，缺失 `False`。
 - `list_dir(path)`：非目录或不存在 → `None`；否则 `sorted(children)`（仅一层，不带 `/`）。
 - `walk(path='/')`：前序，父在前、子按名排序，**含起点自身**；路径不存在 `[]`；拼接 `current.rstrip('/')+'/'+child`，根特判 `'/'+child`。`glob(pattern)` = `normalize_path(pattern)` 后 `fnmatch` 过滤 `walk('/')` 全集（`fnmatch` 的 `*` 可跨 `/`）。

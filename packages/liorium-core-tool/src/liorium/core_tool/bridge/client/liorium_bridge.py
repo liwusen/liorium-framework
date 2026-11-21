@@ -158,8 +158,8 @@ class VfsProxy:
     def mkdir(self, path: str) -> Any:
         return _rpc("vfs.mkdir", {"path": path})
 
-    def remove(self, path: str) -> Any:
-        return _rpc("vfs.remove", {"path": path})
+    def remove(self, path: str, recursive: bool = False) -> Any:
+        return _rpc("vfs.remove", {"path": path, "recursive": recursive})
 
 
 class ArtifactsProxy:
@@ -253,9 +253,12 @@ def _build_parser() -> argparse.ArgumentParser:
 
     vfs_p = sub.add_parser("vfs", help="VFS（只接受 scheme://）")
     vfs_sub = vfs_p.add_subparsers(dest="vfs_command", required=True)
-    for name in ("stat", "exists", "list", "mkdir", "remove"):
+    for name in ("stat", "exists", "list", "mkdir"):
         item = vfs_sub.add_parser(name)
         item.add_argument("path", nargs="?", default="agent://")
+    remove_p = vfs_sub.add_parser("remove")
+    remove_p.add_argument("path", nargs="?", default="agent://")
+    remove_p.add_argument("--recursive", action="store_true")
     find = vfs_sub.add_parser("find")
     find.add_argument("pattern")
     find.add_argument("path", nargs="?", default="agent://")
@@ -355,7 +358,7 @@ def main(argv: list[str] | None = None) -> int:
             elif command == "mkdir":
                 _print(vfs.mkdir(args.path), as_json=args.json)
             elif command == "remove":
-                _print(vfs.remove(args.path), as_json=args.json)
+                _print(vfs.remove(args.path, recursive=args.recursive), as_json=args.json)
         elif args.command == "artifacts":
             command = args.artifacts_command
             if command == "get":

@@ -158,7 +158,7 @@ graph LR
 ```
 
 - 依赖 `liorium-core` / `liorium-vfs` / `liorium-realm-base` + `langchain` / `langgraph`；
-  **不依赖 `liorium-core-tool`**（2026-11-08）：六个核心工具由 `liorium-core-tool-realm` 的
+  **不依赖 `liorium-core-tool`**（2026-11-08）：核心工具由 `liorium-core-tool-realm` 的
   `CoreToolRealm` 装配，`Agent._prepare_runtime()` 只做 `tools = realms.tools()`；
 - `BaseRealm` / `RealmContext` / `JsonStateStore` / `@realm_tool` 的实体在
   `liorium-realm-base`（2026-11-07 搬出，只依赖 core + vfs，模块级不碰 langchain）；

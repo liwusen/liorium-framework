@@ -1,4 +1,4 @@
-"""``CoreToolRealm`` —— 六个核心工具（read / write / edit / search / find / execute）的 realm。
+"""``CoreToolRealm`` —— 核心工具（read / write / edit / search / find / execute / remove / job）的 realm。
 
 分工（两个包都保留）：
 
@@ -40,7 +40,7 @@ DEFAULT_MAX_OUTPUT_CHARS = 120
 
 
 class CoreToolRealm(BaseRealm):
-    """六个核心工具的能力包（只读文档挂载、无持久状态、无周期上下文）。"""
+    """核心工具的能力包（只读文档挂载、无持久状态、无周期上下文）。"""
 
     id = CORE_REALM_ID
     instance_scope = "agent"
@@ -103,11 +103,16 @@ class CoreToolRealm(BaseRealm):
         if "search" in names or "find" in names:
             lines.append("- `search` 按内容找、`find` 按名字找；都在目录树上递归。")
         if "execute" in names:
-            lines.append("- `execute` 会真的在本机 shell / Python 执行；破坏性操作前先说清楚要做什么。")
+            lines.append("- `execute` 只做前台执行；破坏性操作前先说清楚要做什么。")
             lines.append(
                 "- execute 的完整说明见 `agent://docs/core/EXECUTE.md`；"
                 "桥 API 见 `agent://docs/core/BRIDGE.md`。"
             )
+        if "job" in names:
+            lines.append("- `job` 创建独立后台任务；用 `wait_for_job` 或 `jobs://` 取结果。")
+            lines.append("- job 的完整说明见 `agent://docs/core/JOBS.md`。")
+        if "remove" in names:
+            lines.append("- `remove` 删除真实文件/VFS 节点；非空目录需 `recursive=True`。")
         lines.append("- 长输出会被截断成 `artifact://<id>` 引用；需要全文时用行选择器读那个引用。")
         return "\n".join(lines)
 
@@ -138,6 +143,7 @@ class CoreToolRealm(BaseRealm):
             artifacts=self._artifacts(),
             max_output_chars=self._max_output_chars(),
             harness=getattr(ctx, "harness", None),
+            job_notifier=self._notify_job,
         )
         self._runtime = runtime
         try:
@@ -148,6 +154,36 @@ class CoreToolRealm(BaseRealm):
             self._runtime = None
             await runtime.aclose()
             raise
+
+    def _notify_job(self, record: Any) -> None:
+        """job 终态：按 reminder push 模型提醒，并发一帧宿主事件。"""
+        ctx = self.ctx
+        if ctx is None:
+            return
+        from liorium.core_tool.jobs.manager import summary_text
+
+        text = summary_text(record)
+        origin = f"job:{record.id}"
+        try:
+            if record.spec.reminder == "environment":
+                ctx.push(text, bucket="environment", origin=origin)
+            else:
+                ctx.push(text, bucket="major", auto=True, origin=origin)
+        except Exception as exc:  # noqa: BLE001 - 通知失败不能拖垮 job 终态
+            self.log.warning("job 通知 push 失败: %s", exc)
+        try:
+            ctx.emit(
+                "job.terminal",
+                {
+                    "job_id": record.id,
+                    "state": record.state,
+                    "exit_code": record.returncode,
+                    "duration": record.duration,
+                    "artifact": f"artifact://{record.artifact_id}" if record.artifact_id else "",
+                },
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.log.warning("job.terminal 事件失败: %s", exc)
 
     def _workspace_root(self) -> Path:
         ctx = self.ctx
@@ -180,10 +216,11 @@ class CoreToolRealm(BaseRealm):
         return raw
 
     def mounts(self) -> dict[str, Any]:
-        """把 execute / bridge 的完整文档挂到 ``agent://docs/core``（只读）。"""
+        """把工具文档挂到 ``agent://docs/core``；job 启用时再挂 ``jobs://``。"""
+        mounts: dict[str, Any] = {}
         if self._docs_vfs is None:
             vfs = VirtualFileSystem(root_name="core-docs", owner_id="core:docs")
-            for name in ("EXECUTE.md", "BRIDGE.md"):
+            for name in ("EXECUTE.md", "BRIDGE.md", "JOBS.md"):
                 try:
                     text = (
                         resources.files("liorium.core_tool")
@@ -194,14 +231,23 @@ class CoreToolRealm(BaseRealm):
                     raise RealmError(f"核心工具文档缺失: docs/{name}: {exc}") from exc
                 vfs.root.children[name] = VfsNode(name=name, content=Text(text))
             self._docs_vfs = vfs
-        return {
-            "/docs/core": VfsMount(
-                prefix="/docs/core",
-                vfs=self._docs_vfs,
-                readonly=True,
-                description="核心工具文档（EXECUTE.md / BRIDGE.md）",
+        mounts["/docs/core"] = VfsMount(
+            prefix="/docs/core",
+            vfs=self._docs_vfs,
+            readonly=True,
+            description="核心工具文档（EXECUTE.md / BRIDGE.md / JOBS.md）",
+        )
+        names = self._names
+        if self._runtime is not None and (names is None or "job" in names):
+            from liorium.core_tool.jobs.vfs import mount_node
+
+            mounts["/jobs"] = VfsMount(
+                prefix="/jobs",
+                node=mount_node(self._runtime.jobs_now()),
+                readonly=False,
+                description="后台任务控制面",
             )
-        }
+        return mounts
 
     def __repr__(self) -> str:  # pragma: no cover - 日志可读性
         return f"<CoreToolRealm id={self.id!r} tools={len(self._tools)}>"

@@ -114,7 +114,7 @@
 
 ## 2. `liorium.vfs`
 
-`from liorium.vfs import VirtualFileSystem, VfsNode, VfsMount`。零第三方依赖，不持久化。
+`from liorium.vfs import VirtualFileSystem, VfsNode, VfsMount, RemoveHandler`。零第三方依赖，不持久化。
 
 ### 2.1 `VirtualFileSystem`
 
@@ -146,7 +146,7 @@ VirtualFileSystem(*, root_name: str = "", owner_id: str = "")
 | `write_async` | `async write_async(path: str, content: VfsContent) -> str \| None` | 同上，但允许节点上的 async handler；返回 ACK |
 | `edit` | `async edit(path: str, old: str, new: str, **kwargs) -> None` | 字符串替换；投影节点走 `edit_handler` |
 | `mkdir` | `async mkdir(path: str) -> VfsNode` | 建目录（含中间层） |
-| `remove` | `async remove(path: str) -> bool` | 删节点；只读节点抛 `VfsReadOnlyError`；**懒加载投影节点**（`child_provider` 能找到、但树里没有实体）抛 `VfsError`（要去改真相源） |
+| `remove` | `async remove(path: str, recursive: bool = False) -> tuple[bool, str]` | 删节点；根/挂载根/只读/`removable=False` 拒绝；有 `remove_handler` 时由它决定副作用；无 handler 的非空目录需 `recursive=True` |
 | `dump_tree` | `dump_tree(path: str = "/", max_depth: int = 3) -> str` | 缩进文本，日志/调试用 |
 
 `ResolvedNode`（子模块导出）：`node: VfsNode`、`path: str`、`readonly: bool`、`owner: VirtualFileSystem`。
@@ -163,11 +163,13 @@ VfsNode(
     provider: NodeProvider | None = None,          # (node) -> VfsContent | None，可 async
     write_handler: WriteHandler | None = None,     # (node, content) -> Any，可 async
     edit_handler: EditHandler | None = None,       # (node, old, kwargs) -> Any，可 async
+    remove_handler: RemoveHandler | None = None,    # (node, recursive) -> (bool, str)，可 async
     create_handler: CreateHandler | None = None,   # (dir_node, relative_path, content) -> Any
     child_provider: ChildProvider | None = None,   # (dir_node, child_name) -> VfsNode | None，必须同步
     children_provider: ChildrenProvider | None = None,  # (dir_node) -> Iterable[VfsNode]，必须同步
     should_be_included_in_search: bool = True,
     writable: bool = True,
+    removable: bool = False,
     readonly: bool = False,
     description: str = "",
     meta: dict[str, Any] = {},
@@ -219,13 +221,13 @@ ToolRuntime(
 )
 ```
 
-六个核心工具共享的运行时。构造校验：`vfs` 必须是 `VirtualFileSystem`、`artifacts` 必须实现
+核心工具共享的运行时。构造校验：`vfs` 必须是 `VirtualFileSystem`、`artifacts` 必须实现
 `ArtifactStore`、`max_output_chars >= 0`、`default_timeout > 0`；给了 `harness` 时还必须实现 `HarnessPort`，否则 `ConfigError`；
 `workspace_root` 会 `expanduser().resolve()`。
 
 | 成员 | 签名 | 语义 |
 |---|---|---|
-| `resolve_path` | `resolve_path(uri: str) -> ResolvedPath` | 裸路径 / `file://` → 真实文件；`<scheme>://` → VFS |
+| `resolve_path` | `resolve_path(uri: str, *, follow_symlinks: bool = True) -> ResolvedPath` | 裸路径 / `file://` → 真实文件；`<scheme>://` → VFS；`remove` 用 `follow_symlinks=False` |
 | `exists` / `is_dir` | `async exists(target: ResolvedPath) -> bool` / `async is_dir(target) -> bool` | 真实文件系统 helper（`to_thread`） |
 | `read_bytes` / `write_bytes` | `async read_bytes(target) -> bytes` / `async write_bytes(target, data: bytes) -> None` | 写会自动建父目录 |
 | `read_text` | `async read_text(target) -> str` | UTF-8，换行统一成 `\n` |
@@ -237,6 +239,8 @@ ToolRuntime(
 | `vfs_edit_text` | `async vfs_edit_text(path: str, old: str, new: str) -> str \| None` | 有 `edit_handler` 时给它 `(old, {"new": new})`，否则「替换第一处」 |
 | `runner_pool` | `async runner_pool() -> RunnerPool` | 懒建执行池；首次调用会启动回环桥 |
 | `run_execute` | `async run_execute(*, language, shell, code, cwd, timeout, persistent, reset=False) -> ExecResult` | 前台执行一条命令 / cell |
+| `jobs` / `jobs_now` | `async jobs() -> JobManager` / `jobs_now() -> JobManager` | 懒建后台任务管理器；`jobs_now` 供同步 `mounts()` 用 |
+| `remove_path` | `async remove_path(target, *, recursive=False, force=False) -> tuple[bool, str]` | 真实文件/VFS 删除边界与副作用 |
 | `start_bridge` | `async start_bridge() -> BridgeServer` | 懒启动回环桥（`LIORIUM_BRIDGE_*` + `PYTHONPATH` / `PATH` 注入） |
 | `aclose` | `async aclose() -> None` | 杀会话、关桥、删临时启动器；幂等 |
 
@@ -248,11 +252,11 @@ property `scheme`。
 
 | 名字 | 签名 | 语义 |
 |---|---|---|
-| `CORE_TOOL_NAMES` | `("read", "write", "edit", "search", "find", "execute")` | 六个核心工具名（顺序固定） |
+| `CORE_TOOL_NAMES` | `("read", "write", "edit", "search", "find", "execute", "remove", "job")` | 核心工具名（顺序固定）；`wait_for_job` 由 `job` 自动附带 |
 | `build_core_tools` | `build_core_tools(runtime: ToolRuntime, *, names: Sequence[str] \| None = None) -> list[BaseTool]` | `names=None` 全给；未知名字抛 `ValueError`（不静默跳过） |
 | `build_read_tool` | `build_read_tool(runtime: ToolRuntime) -> BaseTool` | 单独装配 `read`（工具名恒为 `read`） |
 
-### 3.3 六个工具的入参 / 出参
+### 3.3 核心工具的入参 / 出参
 
 工具都是 `langchain_core.tools.BaseTool`，返回值是**给模型看的文本**（长结果由 Agent 的
 `OutputStore` 包装层换成 artifact 引用）。
@@ -264,7 +268,10 @@ property `scheme`。
 | `edit` | `async edit(path: str, old_str: str, new_str: str) -> str` | 恰好 1 处才写回；0 处/多处返回可操作错误文本且文件不动；成功 `已编辑 {label} (1 处替换)` |
 | `search` | `async search(pattern: str, path: str = "", root: str = "", max_results: int = 50) -> str` | `路径:行号: 命中行`；只搜文本（二进制/图片/投影节点跳过），隐藏文件跳过；上限 1000 |
 | `find` | `async find(pattern: str, root: str = "", max_results: int = 50) -> str` | glob 匹配文件与目录；**目录结果带 `/` 后缀**；上限 1000 |
-| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 默认常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；完整行为见 `docs/design/execute-runner.md` |
+| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 只做前台常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；完整行为见 `docs/design/execute-runner.md` |
+| `remove` | `async remove(path: str, recursive: bool = False, force: bool = False) -> str` | 真实文件/VFS 删除；默认只允许 workspace 内，越界需 `force=True`；VFS 的 `force` 报错；非空目录需 `recursive=True`；handler 的 ACK 追加 `\n↳ ...` |
+| `job` | `async job(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", reminder: str = "auto_major") -> str` | 创建独立后台任务；`reminder=auto_major` → `MAJOR + Flag.AUTO`，`environment` → 永不开回合；完整说明见 `agent://docs/core/JOBS.md` |
+| `wait_for_job` | `async wait_for_job(job_id: str, timeout: float \| None = None) -> str` | 非消费式等待；默认 300s，`0` 只取快照；超时返回 running 快照 |
 
 不变量：工具层不做权限判断、不读产品配置；`execute` 的常驻 Shell / Python、超时与桥
 语义见 `docs/design/execute-runner.md`。`persistent=False` 的 Shell 保留旧路由（Windows
@@ -276,13 +283,13 @@ UTF-16 / GB18030 文本按文本读出（非 UTF-8 时首行加 `[编码: ...]`�
 ### 3.4 `liorium.core-tool-realm`（同族 realm 壳）
 
 `from liorium.core_tool_realm import CORE_REALM_ID, CoreToolRealm`。
-**Agent 自己不添加任何工具**：六个核心工具要写 `RealmSpec(id="core")` 才会被装配。
+**Agent 自己不添加任何工具**：核心工具要写 `RealmSpec(id="core")` 才会被装配。
 
 | 名字 | 签名 / 取值 | 语义 |
 |---|---|---|
 | `CORE_REALM_ID` | `"core"` | realm id（`RealmSpec(id=...)` 与工厂键） |
-| `CoreToolRealm` | `CoreToolRealm(spec, *, artifacts=None)` | `BaseRealm` 子类：`id="core"`、`instance_scope="agent"`、`state_scope="agent"`；只读文档挂载 `/docs/core`（`EXECUTE.md` / `BRIDGE.md`），无周期上下文 |
-| 工具子集 | `config={"tools": ...}` > `AgentSpec.toolsets["default"]` > 六个全给 | 未知名字由 `build_core_tools` 抛 `ValueError` ⇒ realm 标 `failed` |
+| `CoreToolRealm` | `CoreToolRealm(spec, *, artifacts=None)` | `BaseRealm` 子类：`id="core"`、`instance_scope="agent"`、`state_scope="agent"`；只读文档挂载 `/docs/core`（`EXECUTE.md` / `BRIDGE.md` / `JOBS.md`）；`job` 在子集时挂 `/jobs`，无周期上下文 |
+| 工具子集 | `config={"tools": ...}` > `AgentSpec.toolsets["default"]` > 全部核心工具 | 未知名字由 `build_core_tools` 抛 `ValueError` ⇒ realm 标 `failed`；`job` 自动附带 `wait_for_job` |
 | `config` | `tools`、`max_tool_output_chars`（默认 120） | 在 `RealmSpec.config` 里（参与指纹）；`params` 是旧别名 |
 | 运行时依赖 | `RealmContext.vfs` / `workspace_root` / `artifacts` / `harness` | 由 Agent 填；独立使用时用 `CoreToolRealm(spec, artifacts=...)`；`harness` 缺失时桥的 `tool.*` 报 `harness_unavailable` |
 
@@ -684,7 +691,7 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
 | `inject` | `inject(text, *, source=None, meta=None) -> None` | 推一条 Context 到下一个安全点；同步、永不打断；无通道或空文本抛 `RealmError` |
 | `inject_items` | `inject_items(items: Sequence[ContextItem]) -> None` | 推一批现成的（空序列是空操作） |
 | `emit` | `emit(name: str, data: Mapping \| None = None) -> None` | 往事件流推一帧 `realm`（2026-11-14）：同步、不开回合、非终态；**无宿主时是空操作**；空事件名抛 `RealmError` |
-| `push` | `push(text, *, bucket="environment", origin=None, timeout=None) -> str` | 投入站条目（完全复用 `LioriumAgent.push`）；默认 `ENVIRONMENT` 永不开回合，显式 `"major"` 才开；返回 `realm:<realm_id>:<n>`；无宿主抛 `RealmError` |
+| `push` | `push(text, *, bucket="environment", auto=False, origin=None, timeout=None) -> str` | 投入站条目（完全复用 `LioriumAgent.push`）；默认 `ENVIRONMENT` 永不开回合，显式 `"major"` 才开；`auto=True` 只允许 `"major"`（空闲开回合/忙碌注入）；返回 `realm:<realm_id>:<n>`；无宿主抛 `RealmError` |
 | `interrupt` | `interrupt(reason="realm") -> bool` | 叫停当前回合（同步）；从工具里调用会连带取消工具自身；无宿主抛 `RealmError` |
 | `turn` | property `-> TurnInfo \| None` | 当前回合身份；没有回合（或没有宿主）为 `None` |
 
@@ -728,7 +735,7 @@ TurnOutcome(kind: str, error: str | None = None, elapsed_ms: int = 0)   # kind �
 class RealmHost(Protocol):
     def emit(self, name: str, data: Mapping[str, Any]) -> None: ...
     def push(self, text: str, *, bucket: str = "environment",
-             origin: str = "", timeout: float | None = None) -> str: ...
+             auto: bool = False, origin: str = "", timeout: float | None = None) -> str: ...
     def interrupt(self, reason: str = "realm") -> bool: ...
     def turn_info(self) -> TurnInfo | None: ...
 ```
@@ -844,7 +851,7 @@ SubagentRealm(*, parent: LioriumAgent, config: dict[str, Any] | None = None)
 |---|---|---|
 | `params` | `{"default_toolsets": tuple, "max_depth": int, "max_children": int}` | 默认工具集是 `("read","search","find","write","edit")`；`max_depth` 默认取 `limits.max_subagent_depth`；`max_children` 默认 `0` = 不限制 |
 | `mounts` | `mounts() -> dict[str, VfsMount]` | `/subagents`（可写） |
-| `tools` | `tools() -> list[Any]` | `wait_for_subagent`、`wait_for_subagents`、`stopSubagent`、`removeSubagent`（建 / 启动 / 改工具集 / 列表走 `subagents://` 的写接口） |
+| `tools` | `tools() -> list[Any]` | `wait_for_subagent`、`wait_for_subagents`、`stopSubagent`；删除走 `remove subagents://<name>`（建 / 启动 / 改工具集 / 列表走 `subagents://` 的写接口） |
 | `subagents://` 写接口 | `TASK.md` / `input.md` / `toolsets.md` | 写 `TASK.md` = 建子代理或改任务；写 `input.md` = 启动一回合；写 `toolsets.md` = 改工具集；`read subagents://` = 列表 |
 | `children` | `dict[str, ChildRecord]` | 子代理记录；`max_children` 为上限（含重启后恢复的）；进程重启后由名册重建 |
 | `create_child` | `async create_child(name: str, prompt: str, *, toolsets: str = "") -> str` | 名字必须匹配 `^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$`；返回 JSON（`resumed` = 目录里已有旧 checkpoint） |
@@ -988,7 +995,7 @@ MemoryRealm(
 |---|---|---|
 | `start` / `stop` | `async start(ctx)` / `async stop(ctx)` | 开库、建空投影、体检并（必要时）重建关键词索引、起索引器；`stop` 先收尾索引器再关库 |
 | `mounts` | `mounts() -> dict[str, VfsMount]` | `{"/memories": ...}`（可写） |
-| `tools` | `tools() -> list[Any]` | 7 个工具，见 5.6 |
+| `tools` | `tools() -> list[Any]` | 6 个工具，见 5.6；删除走核心 `remove` |
 | `prompt_fragment` | `prompt_fragment() -> str` | 用法说明（含是否有语义检索） |
 | `middleware` / `skills` | `() -> list` | 空 |
 | `dirty` / `mark_dirty` / `clear_dirty` / `refresh` | 见 realm 协议 | 按 `store.revision()` 对账；投影懒加载，不重建树 |
@@ -998,7 +1005,7 @@ MemoryRealm(
 | `search` | `search(query, *, scope="/", top_k=5, tags=None) -> list[dict]` | 同步、纯词法（兼容旧调用） |
 | `asearch` | `async asearch(query, *, scope="/", top_k=5, tags=None, return_mode="compact", mode="auto") -> list[dict]` | 混合检索（工具走这个） |
 | `list_dir` | `list_dir(path="/", *, limit=200, offset=0) -> tuple[list[MemoryNode], int]` | 分页列一层 |
-| `delete` / `set_tags` / `set_score` | 见 `memory_delete` / `memory_tag` / `memory_score` | 写操作，返回 dict |
+| `delete` / `set_tags` / `set_score` | 见 `remove memories://...` / `memory_tag` / `memory_score` | 写操作，返回 dict |
 | `drain_index` | `async drain_index(*, max_batches=200) -> int` | 把待向量化作业跑完（CLI/测试） |
 | `drain_extraction` | `async drain_extraction(timeout=10.0) -> None` | 等后台抽取收尾（测试/CLI） |
 | `add_chat_record` | `add_chat_record(user_text, assistant_text, *, attachments=None) -> dict` | **API**：`/records/…` + 记录实体 + `from`/`next` 链 |
@@ -1009,13 +1016,12 @@ MemoryRealm(
 状态文件 `realm_state/memory.json` 的键：`db`、`content_dir`、`entries`（文件数）、`top_level`、
 `entities`（实体数）、`vectors`（向量条数，未启用为 0）、`index`（`keyword_index_status()`）。
 
-### 5.6 模型工具（7 个，`build_memory_tools(realm)`，顺序稳定）
+### 5.6 模型工具（6 个，`build_memory_tools(realm)`，顺序稳定）
 
 | 工具 | 签名 | 返回 |
 |---|---|---|
 | `memory_search` | `async (query, scope="/", top_k=5, tags="", return_mode="compact")` | JSON。`return_mode`：`compact` / `snippets` / `paths` / `full` |
 | `memory_list` | `async (path="/", limit=50, offset=0)` | JSON（`total`/`offset`/`returned`/`items`）；`limit` 夹到 1–500 |
-| `memory_delete` | `async (path, recursive=False)` | JSON（`status=ok`）；目录必须 `recursive=True` |
 | `memory_tag` | `async (path, tags)` | JSON；`tags` 逗号分隔，空串清空 |
 | `memory_score` | `async (path, score_patch)` | JSON；±0.15，越界被拒 |
 | `memory_graph` | `async (action, target="", depth=1)` | `action`：`neighbors`（实体 id）/ `detail`（实体 id）/ `search`（名字片段）/ `entities_of`（记忆路径） |

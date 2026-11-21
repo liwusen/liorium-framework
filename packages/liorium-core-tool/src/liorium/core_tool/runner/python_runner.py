@@ -206,13 +206,14 @@ def main() -> int:
         print(f"liorium kernel: handshake failed: {exc}", file=sys.stderr)
         return 2
 
-    # 用户代码的 stdin 永远是 EOF/NUL；控制通道不经过 stdin。
-    try:
-        devnull = os.open(os.devnull, os.O_RDONLY)
-        os.dup2(devnull, 0)
-        os.close(devnull)
-    except OSError:
-        pass
+    # 前台内核的 stdin 是 EOF/NUL；job 模式保留管道给用户代码 input()。
+    if os.environ.get("LIORIUM_PYTHON_KEEP_STDIN") != "1":
+        try:
+            devnull = os.open(os.devnull, os.O_RDONLY)
+            os.dup2(devnull, 0)
+            os.close(devnull)
+        except OSError:
+            pass
 
     frames: "queue.Queue[dict]" = queue.Queue()
     threading.Thread(target=_recv_loop, args=(sock, frames), daemon=True).start()

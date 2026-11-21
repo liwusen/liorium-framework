@@ -62,7 +62,7 @@ stateDiagram-v2
     running --> stopping: abortSubagent()
     stopping --> idle: ainvoke finally 先置 idle
     idle --> stopped: _run_background 捕获 CancelledError 覆盖
-    idle --> [*]: removeSubagent()（error 同理）
+    idle --> [*]: remove subagents://<name>（error 同理）
 ```
 
 `stopping` **不是终态**：`ainvokeSubagent.finally` 先改回 `idle`，再由 `_run_background` 覆盖成 `stopped`，观测者可能看到 `stopping → idle → stopped`。
@@ -71,7 +71,7 @@ stateDiagram-v2
 
 `abortSubagent(name)`：无 `abortEvents[name]` → `False`（幂等，未知名字也不抛）；否则 `status="stopping"` + `{"type":"stopping"}` → `abort_event.set()` → `True`。abort 只在 `_ainvokeAgent` 的 `astream_events` **事件间隙**检查（`raise asyncio.CancelledError("User interrupted")`），模型阻塞/工具执行中不立刻响应。
 
-`removeSubagent(name)`：不存在 → `False`；否则 abort → `wait_for(task, 2.0)` → 超时 `task.cancel()` → 再 `wait_for(task, 2.0)` → 仍不退则 `log.error` 放弃等待 → `pop` 两表 → 写盘 → `True`。两段等待都必须有上限（否则永久挂住调用方）。删除**不清理** checkpoint 里 `thread_id=name` 的历史，同名重建会继承旧对话。
+`remove subagents://<name>`：不存在 → `False`；否则 abort → `wait_for(task, 2.0)` → 超时 `task.cancel()` → 再 `wait_for(task, 2.0)` → 仍不退则 `log.error` 放弃等待 → `pop` 两表 → 写盘 → `True`。两段等待都必须有上限（否则永久挂住调用方）。删除**不清理** checkpoint 里 `thread_id=name` 的历史，同名重建会继承旧对话。
 
 ### 1.6 模型解析
 
@@ -109,9 +109,9 @@ stateDiagram-v2
 | `invokeSubagent` | `name: str`、`message: str` | `json.dumps(_light_status)`（§2.2） |
 | `wait_for_subagent` | `agent_name_list: list[str]` | `json.dumps({"items": [轻量状态...]})`；空列表 = 等全部 |
 | `stopSubagent` | `name: str` | `json.dumps({"name": <原始入参>, "stopping": bool})` |
-| `removeSubagent` | `name: str` | `json.dumps({"name": <原始入参>, "removed": bool})` |
+| `remove subagents://<name>` | VFS remove | handler 把 `remove_child` 的 JSON 转成 `(bool, msg)` |
 
-`invokeSubagent` 的 payload 固定为 `{"messages":[{"role":"user","content": str(message or "").strip()}]}`。`stopSubagent`/`removeSubagent` 回包的 `name` 是**未 strip 的原始参数**，传给 manager 的才是 strip 后的。
+`invokeSubagent` 的 payload 固定为 `{"messages":[{"role":"user","content": str(message or "").strip()}]}`。`stopSubagent` / `remove subagents://<name>` 回包的 `name` 是**未 strip 的原始参数**，传给 manager 的才是 strip 后的。
 
 ### 2.1 / 2.2 状态结构（逐字段）
 
@@ -220,7 +220,7 @@ publish(event) -> None                     # 广播
 
 ### 4.1 路径与时机
 
-路径 `Path(checkpointerPath).with_name("subagents.json")`；生产为 `AGENT_ROOT/subagents.json`（`AGENT_ROOT = CONFIG_ROOT/agents/<AGENT_NAME>`）；默认 `":memory:"` 时退化为**进程 CWD 的 `subagents.json`**（P26）。写入由 `_touch_subagent`（每次状态变更、每次 `_append_event`）、`newSubagent`、`ainvokeSubagent` 启动、`finalResultTool`、`removeSubagent`、`reset_persistent_state` 触发 —— **每个流式 delta 全量重写一次**（P2）。读取：`__init__` 一次性 `_read_state_file()` 存进 `_restored_payload`（**构造时快照**），`restore_persisted_state()` 才消费，由 `_rebuild_subagent_manager` 在工具组注册之后调用。
+路径 `Path(checkpointerPath).with_name("subagents.json")`；生产为 `AGENT_ROOT/subagents.json`（`AGENT_ROOT = CONFIG_ROOT/agents/<AGENT_NAME>`）；默认 `":memory:"` 时退化为**进程 CWD 的 `subagents.json`**（P26）。写入由 `_touch_subagent`（每次状态变更、每次 `_append_event`）、`newSubagent`、`ainvokeSubagent` 启动、`finalResultTool`、`remove subagents://<name>`、`reset_persistent_state` 触发 —— **每个流式 delta 全量重写一次**（P2）。读取：`__init__` 一次性 `_read_state_file()` 存进 `_restored_payload`（**构造时快照**），`restore_persisted_state()` 才消费，由 `_rebuild_subagent_manager` 在工具组注册之后调用。
 
 ### 4.2 Schema
 
@@ -243,7 +243,7 @@ publish(event) -> None                     # 广播
 
 ### 4.3 恢复流程
 
-`aclose()` 旧 manager → `SubagentManager(checkpointerPath=AGENT_ROOT/subagents.db)` → `setChatModel(默认子模型, spec)` → `setMiddlewares(...)` → 逐个 `newToolset(...)` → `restore_persisted_state()` → 赋给 `state.subagent_manager`。`restore_persisted_state()`：跳过空 `name`；用**当前**工具组表重建 `toolset`（未知组名静默跳过）并**补回** `_build_final_result_tool(name)`；`status in {"running","pending","stopping"}` → `"stopped"`；`agent=None`；余字段原样。`agent` 在首次 `ainvokeSubagent` 用 `subagent.toolset`+`systemPrompt`+**当前默认模型**重建（`log.info("Rebuilt agent for subagent '%s'", ...)`）。`/clear` → `reset_persistent_state()`：逐个 `removeSubagent` → 清空两表 → 写空表。`DELETE /admin/agents/{name}/checkpoint` 会顺带删除该目录下 `subagents.json`。
+`aclose()` 旧 manager → `SubagentManager(checkpointerPath=AGENT_ROOT/subagents.db)` → `setChatModel(默认子模型, spec)` → `setMiddlewares(...)` → 逐个 `newToolset(...)` → `restore_persisted_state()` → 赋给 `state.subagent_manager`。`restore_persisted_state()`：跳过空 `name`；用**当前**工具组表重建 `toolset`（未知组名静默跳过）并**补回** `_build_final_result_tool(name)`；`status in {"running","pending","stopping"}` → `"stopped"`；`agent=None`；余字段原样。`agent` 在首次 `ainvokeSubagent` 用 `subagent.toolset`+`systemPrompt`+**当前默认模型**重建（`log.info("Rebuilt agent for subagent '%s'", ...)`）。`/clear` → `reset_persistent_state()`：逐个 `remove subagents://<name>` → 清空两表 → 写空表。`DELETE /admin/agents/{name}/checkpoint` 会顺带删除该目录下 `subagents.json`。
 
 ### 4.4 runtime-only vs durable
 
@@ -258,7 +258,7 @@ publish(event) -> None                     # 广播
 | per-subagent `model` spec | **否** | P4 |
 | 并发/优先级/配额 | 否 | 无注册表、无上限 |
 
-**实际结论**：`aclose()` 逐个 `removeSubagent` 且每步写盘，最后一次写盘发生在最后一个 `pop` 之后 → 文件变成 `{"subagents": []}`，而新 manager **之后**才构造读文件。于是 `rebuild_runtime()` 与正常退出都会清空 `subagents.json`，`restore_persisted_state()` 事实上几乎总恢复出空表（P1）。计划 §3.7 把该文件定性为"运行态、可丢弃"与此一致，但"恢复"能力当前并不真正可用。
+**实际结论**：`aclose()` 逐个删除目录且每步写盘，最后一次写盘发生在最后一个 `pop` 之后 → 文件变成 `{"subagents": []}`，而新 manager **之后**才构造读文件。于是 `rebuild_runtime()` 与正常退出都会清空 `subagents.json`，`restore_persisted_state()` 事实上几乎总恢复出空表（P1）。计划 §3.7 把该文件定性为"运行态、可丢弃"与此一致，但"恢复"能力当前并不真正可用。
 
 ## 5. 测试断言清单
 
@@ -320,8 +320,8 @@ publish(event) -> None                     # 广播
 | P17 | 命名混乱：字段全 camelCase、方法半 camel（`newSubagent`/`ainvokeSubagent`/`wait_for_subagents`） | 全文件 | 统一 snake_case，对外 API 才留别名 |
 | P18 | 同一事件存两份（`eventLog` 上限 200 + `outputStore` 无限）、两套渲染（`recent_events` / `output.md`） | `_append_event` / `format_subagent_output` | 一条事件流 + 一个渲染器 |
 | P19 | 无并发/配额上限；`pending` 只是状态、无 `queued→running` 事件，宿主分不清"排队"与"刚启动" | `invokeSubagent` | scheduler 出队列事件 |
-| P20 | abort 只在 `astream_events` 事件间隙生效，长工具/阻塞模型不响应；升级只有 `removeSubagent` 的 cancel | `_ainvokeAgent` | `interrupt()` 取消三层（§4.4） |
-| P21 | 删除不清理 checkpoint thread，同名重建继承旧对话 | `removeSubagent` | 身份即 `AgentSpec.id`，删除=销毁该 id 的 inbox/checkpoint |
+| P20 | abort 只在 `astream_events` 事件间隙生效，长工具/阻塞模型不响应；升级只有 `remove subagents://<name>` 的 cancel | `_ainvokeAgent` | `interrupt()` 取消三层（§4.4） |
+| P21 | 删除不清理 checkpoint thread，同名重建继承旧对话 | `remove subagents://<name>` | 身份即 `AgentSpec.id`，删除=销毁该 id 的 inbox/checkpoint |
 | P22 | 运行中父无法追加消息，只能等或杀 | 工具表 | `inject()` 排队到安全点（D7） |
 | P23 | 工具组名/MCP 前缀约定散落 `build.py` 与文档；`_find_tool_by_name` 的 `KeyError` 与模型构建共用同一 try | `build._build_subagent_toolsets` | `AgentSpec.toolsets` 显式声明（§3.1），解析失败单独报错 |
 | P24 | `publish` 只拒 `agent_id=="main"`，缺 `agent_id` 的事件照样广播（docstring 的"必须携带"未强制） | `events.publish` | 通道随 `run()` 消失（E2） |

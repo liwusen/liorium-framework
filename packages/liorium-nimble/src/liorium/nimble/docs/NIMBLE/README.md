@@ -4,8 +4,8 @@
 页面链接（默认走 Cloudflare Quick Tunnel），Agent 把链接告诉用户；用户在任意浏览器
 （含手机）打开，页面与 Agent 通过 console 双向通信。
 
-文档位置：`nimble://docs/NIMBLE/README.md`（本文件）。游戏模板在
-`nimble://docs/NIMBLE/templates/`。
+文档位置：`agent://docs/nimble/README.md`（本文件）。游戏模板在
+`agent://docs/nimble/templates/`。
 
 ## 1. 创建窗口
 
@@ -20,7 +20,7 @@ show_nimble_window(
 
 - `html` 只接受 **body 片段**，不接受完整文档（`<!doctype html>` / `<html>` 会直接报错）。
   服务端会用固定外壳包一层，并在片段脚本之前注入 `window.nimble`。
-- `html="path:nimble://docs/NIMBLE/templates/gomoku.html"` 可直接使用内置模板；
+- `html="path:agent://docs/nimble/templates/gomoku.html"` 可直接使用内置模板；
   也支持 `path:相对路径`（相对 Agent 工作区）与 `path:file:///绝对路径`。
 - 工具结果包含：页面链接、`window_id`、console URI、到期时间、远程/本地状态。
   **把链接原样告诉用户**；这是用户唯一的入口。

@@ -18,11 +18,13 @@ import itertools
 import json
 import re
 import time
+from importlib import resources
 from typing import Any
 
 from liorium.core.log import get_logger
 from liorium.core.types import Text
 from liorium.realm_base import BaseRealm, realm_tool
+from liorium.vfs import VirtualFileSystem, VfsMount, VfsNode
 
 from .models import BUCKETS
 from .push import AgilePushGateway
@@ -31,6 +33,8 @@ from .runtime import AgileError, AgileRuntime
 log = get_logger("liorium.agile.realm")
 
 AGILE_REALM_ID = "agile"
+DOCS_PREFIX = "/docs/agile"
+DOC_URI = "agent://docs/agile/AGILE.md"
 _CAPABILITY = "core.execute"
 _SAFE_NAME = re.compile(r"[^A-Za-z0-9_.-]+")
 _DIGEST_INTERVAL = 30.0
@@ -114,6 +118,7 @@ class AgileRealm(BaseRealm):
         self._muted: dict[str, list[Any]] = {}
         self._mute_listener: Any = None
         self._registry: Any = None
+        self._docs_vfs: VirtualFileSystem | None = None
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -174,9 +179,37 @@ class AgileRealm(BaseRealm):
     # 四件套
     # ------------------------------------------------------------------
 
+    def mounts(self) -> dict[str, VfsMount]:
+        """把随包发布的完整作者文档挂到 ``agent://docs/agile``。"""
+        if self._docs_vfs is None:
+            try:
+                text = (
+                    resources.files("liorium.agile")
+                    .joinpath("docs", "AGILE.md")
+                    .read_text(encoding="utf-8")
+                )
+            except (FileNotFoundError, ModuleNotFoundError) as exc:
+                raise AgileError(f"Agile 文档缺失: docs/AGILE.md: {exc}") from exc
+            vfs = VirtualFileSystem(root_name="agile-docs", owner_id="agile:docs")
+            vfs.root.children["AGILE.md"] = VfsNode(
+                name="AGILE.md",
+                content=Text(text),
+                description="Agile 模块完整作者文档",
+            )
+            self._docs_vfs = vfs
+        return {
+            DOCS_PREFIX: VfsMount(
+                prefix=DOCS_PREFIX,
+                vfs=self._docs_vfs,
+                readonly=True,
+                description="Agile 模块完整作者文档（AGILE.md）",
+            )
+        }
+
     def prompt_fragment(self) -> str:
         return (
             "Agile 模块（每个已加载模块一个常驻子进程；可编程扩展 VFS / 定时 / 事件）：\n"
+            f"- 完整作者 API：`{DOC_URI}`（VFS 只读）。\n"
             f"- 管理：`agileOperate(action=...)`，action = list / load / reload / unload / "
             "enable / disable / status / limit。\n"
             "- execute 里可编程管理：`await agile.install(name, source)` / `await agile.list()` / "
@@ -197,7 +230,7 @@ class AgileRealm(BaseRealm):
         Agile 模块是放在 ``<inbox>/agile/modules/{name}.py`` 的单文件，能力限于 VFS
         内容/写/编辑节点、定时任务、事件、日志、模块级 KV storage 与 Processor。
         每模块运行在独立常驻子进程；状态见 ``agile://status`` 与
-        ``agile://{name}/status``。
+        ``agile://{name}/status``；完整作者 API 见 ``agent://docs/agile/AGILE.md``。
 
         Args:
             action (str): list / load / reload / unload / enable / disable / status / limit

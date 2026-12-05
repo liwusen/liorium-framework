@@ -84,6 +84,12 @@ CLEAR_SCOPES = ("all", "facs", "native")
 MOUNT_PREFIX = "/avatar"
 """挂载点（``avatar://`` ≡ ``/avatar``）。"""
 
+DOCS_PREFIX = "/docs/avatar"
+"""文档挂载点（``agent://docs/avatar``）。"""
+
+DOC_URI = "agent://docs/avatar/README.md"
+"""Avatar 命名空间说明的 URI。"""
+
 CAPABILITIES_NODE = "capabilities.json"
 INTERACTIONS_NODE = "interactions.json"
 README_NODE = "README.md"
@@ -256,11 +262,13 @@ class AvatarRealm(BaseRealm):
                 removable=False,
             )
         )
-        self._vfs.root.add_child(
+        self._docs_vfs = VirtualFileSystem(root_name="avatar-docs", owner_id="avatar:docs")
+        self._docs_vfs.root.description = "Avatar 命名空间说明"
+        self._docs_vfs.root.add_child(
             VfsNode(
                 name=README_NODE,
+                content=Text(README_TEXT),
                 description="Avatar 命名空间说明",
-                provider=lambda _node: Text(README_TEXT),
                 should_be_included_in_search=False,
                 removable=False,
             )
@@ -271,7 +279,15 @@ class AvatarRealm(BaseRealm):
     # ------------------------------------------------------------------
 
     def mounts(self) -> dict[str, VfsMount]:
-        return {MOUNT_PREFIX: VfsMount(prefix=MOUNT_PREFIX, vfs=self._vfs, readonly=True)}
+        return {
+            MOUNT_PREFIX: VfsMount(prefix=MOUNT_PREFIX, vfs=self._vfs, readonly=True),
+            DOCS_PREFIX: VfsMount(
+                prefix=DOCS_PREFIX,
+                vfs=self._docs_vfs,
+                readonly=True,
+                description="Avatar 命名空间说明（README.md）",
+            ),
+        }
 
     def prompt_fragment(self) -> str:
         lines = [

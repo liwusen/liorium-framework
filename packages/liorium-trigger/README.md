@@ -42,9 +42,9 @@ await agent.send_to_realm(
 
 - 三个工具：`trigger_list` / `trigger_add` / `trigger_remove`
 - 状态：`<inbox_dir>/realm_state/trigger.json`
-- 只读文档：`trigger://docs/TRIGGER.md`
+- 只读文档：`agent://docs/trigger/TRIGGER.md`
 - 四档优先级与 Agent 的 `Bucket` 字符串值一一对应
 
 完整用法（字段、四档语义、py-eval 常量、宿主消息、从 faust 迁移）见随包发布的
 [`docs/TRIGGER.md`](src/liorium/trigger_realm/docs/TRIGGER.md)，或运行时的
-`read("trigger://docs/TRIGGER.md")`。
+`read("agent://docs/trigger/TRIGGER.md")`。

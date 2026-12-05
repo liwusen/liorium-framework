@@ -7,7 +7,7 @@
 - :class:`NimbleHub` 是两者共享的传输层（页面、token、出站序号、静态资源）。
 
 文档的真相源在 ``liorium/nimble/docs/NIMBLE/``，运行时挂载为
-``nimble://docs/NIMBLE/``；提示词只指向这份文档，不复制协议。
+``agent://docs/nimble/``；提示词只指向这份文档，不复制协议。
 """
 
 from __future__ import annotations

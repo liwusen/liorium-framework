@@ -16,6 +16,7 @@ from liorium.avatar_interact.realm import (
     AvatarRealm,
     CAPABILITY_REQUEST_MIN_INTERVAL_SECONDS,
     CAPABILITY_STALE_SECONDS,
+    DOCS_PREFIX,
     INTERACTION_BUFFER_MAX,
     _summarize,
 )
@@ -464,7 +465,7 @@ async def test_vfs_nodes_readable_readonly_and_out_of_search(tmp_path: Path) -> 
     await interact(realm, tier="light", kind="tap", summary="点")
 
     mounts = realm.mounts()
-    assert set(mounts) == {"/avatar"}
+    assert set(mounts) == {"/avatar", DOCS_PREFIX}
     mount = mounts["/avatar"]
     assert mount.readonly is True
     assert mount.node is None and mount.vfs is not None
@@ -472,21 +473,24 @@ async def test_vfs_nodes_readable_readonly_and_out_of_search(tmp_path: Path) -> 
     assert vfs is not None
 
     names = {node.name for node in await vfs.list("/")}
-    assert names == {"capabilities.json", "interactions.json", "README.md"}
+    assert names == {"capabilities.json", "interactions.json"}
 
     caps = json.loads(await vfs.read_text("/capabilities.json"))
     assert caps["model_type"] == "live2d"
     interactions = json.loads(await vfs.read_text("/interactions.json"))
     assert interactions["count"] == 1
     assert interactions["max"] == INTERACTION_BUFFER_MAX
-    assert "只读投影" in await vfs.read_text("/README.md")
 
     assert await vfs.find("*") == []
     assert sorted(await vfs.find("*", include_projected=True)) == [
-        "/README.md",
         "/capabilities.json",
         "/interactions.json",
     ]
+
+    docs = mounts[DOCS_PREFIX]
+    assert docs.readonly is True
+    assert docs.vfs is not None
+    assert "只读投影" in await docs.vfs.read_text("/README.md")
 
 
 async def test_prompt_fragment_mentions_tools_tokens_and_capability_state(tmp_path: Path) -> None:

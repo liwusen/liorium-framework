@@ -1726,7 +1726,8 @@ Live2D 语音交互：表演 realm、VAD Processor、live 页面前端与独立�
 |---|---|---|
 | `id` | `"avatar"` | realm id 与 WS `avatar.*` 消息前缀一致 |
 | `state_scope` / `instance_scope` | `"agent"` / `"agent"` | 每个 Agent 一份 |
-| `mounts()` | `{"/avatar": VfsMount(readonly=True)}` | 三个只读节点：`capabilities.json` / `interactions.json` / `README.md`（不参与搜索） |
+| `mounts()` | `{"/avatar": VfsMount(readonly=True), "/docs/avatar": VfsMount(readonly=True)}` | `/avatar` 两个只读节点：`capabilities.json` / `interactions.json`（不参与搜索）；`README.md` 在 `/docs/avatar` |
+| `DOCS_PREFIX` / `DOC_URI` | `"/docs/avatar"` / `"agent://docs/avatar/README.md"` | 使用说明的挂载点与 URI |
 | `on_message(message)` | `async on_message(RealmMessage) -> str` | 认 `avatar.report_capabilities` / `avatar.interaction` / `avatar.get_state`；未知动作抛 `RealmError` |
 | 工具 | `listAvatarCapabilities()` / `setAvatarEmotion(emotion, intensity=0.6)` / `setAvatarExpression(name, hold_seconds=3.0)` / `playAvatarMotion(name, hold_seconds=None)` / `setAvatarParameters(facs, hold_seconds=3.0)` / `clearAvatarPerformance(scope="all")` | 返回 `{"status":"ok","command","applied","clamped","hold_ms"}` 或 `{"status":"error","error",...}`；名字与 FaustBot 一致 |
 
@@ -1844,7 +1845,8 @@ from liorium.agile import (
 ```
 
 - `AgileRealm`：`id="agile"`、`requires=["core"]`、`instance_scope="agent"`；
-  `prompt_fragment()` 描述管理入口；`tools()` 提供 `agileOperate`。
+  `mounts()` 提供只读 `/docs/agile`（完整作者文档 `AGILE.md`）；`prompt_fragment()`
+  描述管理入口与 `agent://docs/agile/AGILE.md`；`tools()` 提供 `agileOperate`。
   `on_message` 未实现（不接受宿主消息）。
 - `AgileRealm.ctx.capability("core.execute")`：core realm 提供的
   `ExecuteModuleRegistry`；注册表在 core 停用后清空，调用明确失败。

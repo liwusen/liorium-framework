@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from liorium.core.types import Text
 from liorium.nimble import NimbleFrontendConfig, NimbleRealm
 from liorium.nimble.hub import get_hub, reset_hub
+from liorium.nimble.realm import DOCS_PREFIX, MOUNT_PREFIX
 from liorium.realm_base import RealmContext, RealmMessage
 from liorium.realm_base.base import JsonStateStore
 from liorium.vfs.fs import VirtualFileSystem
@@ -53,6 +54,8 @@ async def _setup(tmp: Path, **config):
         workspace_root=tmp,
         host=host,
     )
+    for mount in realm.mounts().values():
+        ctx.vfs.mount(mount)
     await realm.start(ctx)
     return hub, realm, host, ctx, owner
 
@@ -61,9 +64,14 @@ async def test_docs_and_templates_are_mounted():
     with tempfile.TemporaryDirectory() as raw:
         tmp = Path(raw)
         hub, realm, _host, _ctx, _owner = await _setup(tmp)
-        doc = await realm._vfs.read_text("/docs/NIMBLE/README.md")
+        mounts = realm.mounts()
+        assert set(mounts) == {MOUNT_PREFIX, DOCS_PREFIX}
+        docs = mounts[DOCS_PREFIX]
+        assert docs.readonly is True
+        assert docs.vfs is not None
+        doc = await docs.vfs.read_text("/README.md")
         assert "灵动窗口" in doc
-        gomoku = await realm._vfs.read_text("/docs/NIMBLE/templates/gomoku.html")
+        gomoku = await docs.vfs.read_text("/templates/gomoku.html")
         assert "nimble.sendMessage" in gomoku
         await realm.stop(_ctx)
         await reset_hub()
@@ -193,7 +201,7 @@ async def test_show_window_can_load_builtin_template():
         tmp = Path(raw)
         hub, realm, _host, ctx, owner = await _setup(tmp)
         result = await realm.show_nimble_window(
-            "path:nimble://docs/NIMBLE/templates/tictactoe.html",
+            "path:agent://docs/nimble/templates/tictactoe.html",
             title="棋",
         )
         assert "http://127.0.0.1" in result

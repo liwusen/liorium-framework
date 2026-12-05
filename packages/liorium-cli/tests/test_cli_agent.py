@@ -169,6 +169,7 @@ async def test_core_tools_only_when_capabilities_disabled(tmp_path: Path) -> Non
         assert (tmp_path / "inbox" / "AGENT.md").is_file()
         assert set(session.agent.vfs.mounts) == {
             "/artifacts",
+            "/docs/agile",
             "/docs/core",
             "/jobs",
             "/agile/status",

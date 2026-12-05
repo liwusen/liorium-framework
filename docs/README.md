@@ -32,7 +32,7 @@ graph LR
 |---|---|
 | [根 README](../README.md) | 模块表、安装、最小 Agent 片段、CLI 用法与 10 条不变量 |
 | [GUIDE](GUIDE.md) | 安装 → 最小 Agent → 事件表 → 中断/注入 → 压缩与成本 → 多 Agent 并发，每段都能直接跑 |
-| [AGILE](AGILE.md) | Agile 模块作者 API、常驻 worker、`onPush` 与 `equeue` |
+| [AGILE](AGILE.md) | Agile 模块入口；完整作者文档随包发布（运行时 `agent://docs/agile/AGILE.md`） |
 | [API](API.md) | 24 个模块全部公开名字的签名、默认值、异常与不变量 |
 | [MEMORY](MEMORY.md) | 记忆子系统：磁盘布局、旧接口映射、检索流水线、内存预算、偏差登记 |
 | [PUBLISHING](PUBLISHING.md) | Trusted Publishing：一个发行版 `liorium` 如何发到 PyPI（只需 1 条 publisher） |
@@ -42,7 +42,7 @@ graph LR
 | [liorium-frontend-base](../packages/liorium-frontend-base/README.md) | Frontend 契约：`Inbound`/`Outbound`、`ConversationHandle`、条目解析、可选会话桥 |
 | [liorium-pool](../packages/liorium-pool/README.md) | Agent 池（森林）：`pool.json` 路由、生命周期、差量 reload |
 | [liorium-frontend-wechat](../packages/liorium-frontend-wechat/README.md) | 微信前端：官方 iLink Bot API 客户端、扫码登录、游标/typing/媒体 |
-| [liorium-nimble](../packages/liorium-nimble/README.md) | 灵动窗口：HTTP 页面 frontend + realm、`nimble://` 文档、Cloudflare Quick Tunnel |
+| [liorium-nimble](../packages/liorium-nimble/README.md) | 灵动窗口：HTTP 页面 frontend + realm、`agent://docs/nimble` 文档、Cloudflare Quick Tunnel |
 | [liorium-gateway](../packages/liorium-gateway/README.md) | 命令行外壳：`liorium-gateway --check` / 常驻运行 |
 
 ### 扩展者：给 Agent 加能力
@@ -50,7 +50,7 @@ graph LR
 | 文档 | 一句话 |
 |---|---|
 | [EXTENDING](EXTENDING.md) | 写自定义 Realm / Middleware / 入站调度（`Bucket` / `Flag`）/ model_factory / 工具，以及常见坑 |
-| [AGILE](AGILE.md) | Agile 模块作者 API、常驻 worker、`onPush` 与 `equeue` |
+| [AGILE](AGILE.md) | Agile 模块入口；完整作者文档随包发布（运行时 `agent://docs/agile/AGILE.md`） |
 | [API](API.md) | 扩展点的精确签名（`RealmContext`、`RealmManager`、`Bucket`、`Flag`、`VfsMount` …） |
 | [ARCHITECTURE](ARCHITECTURE.md) | 一个回合发生了什么、模块地图、realm 装配与 dirty 刷新流程 |
 | [design/INTERFACES.md](design/INTERFACES.md) | 冻结的公共契约与文件所有权（实现者必读） |

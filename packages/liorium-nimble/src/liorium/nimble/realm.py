@@ -7,7 +7,7 @@
 - VFS：``nimble://<id>/{summary,console,code-readonly}``（动态节点）；
 - 唤醒：页面消息只在 ``wake=true`` 时 ``ctx.push(bucket="major")``；
 - 生命周期：``lifespan`` 到期关闭并唤醒一次；Agent 主动关闭不唤醒；
-- 文档：``nimble://docs/NIMBLE/README.md`` + 三份模板。
+- 文档：``agent://docs/nimble/README.md`` + 三份模板。
 
 窗口不持久化：进程结束即结束（HTTP 链接由 tunnel 域名决定，重启后旧链接不可恢复）。
 """
@@ -33,13 +33,16 @@ from liorium.vfs.node import VfsMount, VfsNode
 from .config import NimbleRealmConfig
 from .hub import NimbleWindow, get_hub
 
-__all__ = ["DOC_URI", "MOUNT_PREFIX", "NimbleRealm"]
+__all__ = ["DOCS_PREFIX", "DOC_URI", "MOUNT_PREFIX", "NimbleRealm"]
 
 MOUNT_PREFIX = "/nimble"
 """挂载点（``nimble://`` ≡ ``/nimble``）。"""
 
-DOC_URI = "nimble://docs/NIMBLE/README.md"
-"""使用说明的 URI（``/nimble/docs/NIMBLE/README.md``）。"""
+DOCS_PREFIX = "/docs/nimble"
+"""文档挂载点（``agent://docs/nimble``）。"""
+
+DOC_URI = "agent://docs/nimble/README.md"
+"""使用说明的 URI（``/docs/nimble/README.md``）。"""
 
 DOCS_DIR = "docs"
 DOCS_NAMESPACE = "NIMBLE"
@@ -75,6 +78,8 @@ class NimbleRealm(BaseRealm):
         self._expiry: dict[str, asyncio.Task[Any]] = {}
         self._vfs = VirtualFileSystem(owner_id="nimble")
         self._vfs.root.description = "灵动窗口命名空间"
+        self._docs_vfs = VirtualFileSystem(root_name="nimble-docs", owner_id="nimble:docs")
+        self._docs_vfs.root.description = "灵动窗口使用说明"
         self._install_docs()
 
     # ------------------------------------------------------------------
@@ -82,13 +87,7 @@ class NimbleRealm(BaseRealm):
     # ------------------------------------------------------------------
 
     def _install_docs(self) -> None:
-        docs = VfsNode(name=DOCS_DIR, is_directory=True, description="灵动窗口使用说明")
-        namespace = VfsNode(
-            name=DOCS_NAMESPACE,
-            is_directory=True,
-            description="窗口协议 / JS API / 模板 / 配置",
-        )
-        namespace.add_child(
+        self._docs_vfs.root.add_child(
             VfsNode(
                 name="README.md",
                 content=Text(_resource_text("README.md")),
@@ -110,9 +109,7 @@ class NimbleRealm(BaseRealm):
                     should_be_included_in_search=False,
                 )
             )
-        namespace.add_child(templates)
-        docs.add_child(namespace)
-        self._vfs.root.add_child(docs)
+        self._docs_vfs.root.add_child(templates)
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -158,12 +155,12 @@ class NimbleRealm(BaseRealm):
         """创建一个 HTTP 托管的交互页面，返回用户可打开的链接。
 
         html 只接受 body 片段（不要传 <!doctype> / <html>）；可用
-        `path:nimble://docs/NIMBLE/templates/gomoku.html` 等模板，或
+        `path:agent://docs/nimble/templates/gomoku.html` 等模板，或
         `path:相对工作区的文件`。工具结果里的链接必须原样告诉用户。
 
         页面通过 console 双向通信：用户消息是 `Frontend>` 行，你 write
         `nimble://<window_id>/console` 就是 `You>` 行。完整协议见
-        `nimble://docs/NIMBLE/README.md`。
+        `agent://docs/nimble/README.md`。
 
         Args:
             html (str): body 片段，或 `path:{URI}`。
@@ -282,12 +279,20 @@ class NimbleRealm(BaseRealm):
             "`write` 该路径即 `You>` 并实时送达页面；`summary` 可写，`code-readonly` 只读。\n"
             "- 页面 `sendMessage(true, payload)` 才会唤醒你；`false` 只记录。"
             "你主动关窗不会再唤醒自己，用户点 × 会唤醒一次。\n"
-            "- 完整协议、JS API、模板与配色：`read nimble://docs/NIMBLE/README.md`；"
+            f"- 完整协议、JS API、模板与配色：`read {DOC_URI}`；"
             "不要凭记忆猜页面 API。"
         )
 
     def mounts(self) -> dict[str, VfsMount]:
-        return {MOUNT_PREFIX: VfsMount(prefix=MOUNT_PREFIX, vfs=self._vfs, readonly=False)}
+        return {
+            MOUNT_PREFIX: VfsMount(prefix=MOUNT_PREFIX, vfs=self._vfs, readonly=False),
+            DOCS_PREFIX: VfsMount(
+                prefix=DOCS_PREFIX,
+                vfs=self._docs_vfs,
+                readonly=True,
+                description="灵动窗口完整说明（README.md + 模板）",
+            ),
+        }
 
     # ------------------------------------------------------------------
     # 宿主消息
@@ -584,6 +589,13 @@ class NimbleRealm(BaseRealm):
         if ref.startswith("nimble://"):
             path = "/" + ref[len("nimble://") :].lstrip("/")
             text = await self._vfs.read_text(path)
+            return self._validate_fragment(text)
+        if ref.startswith("agent://"):
+            ctx = self.ctx
+            if ctx is None:
+                raise ValueError("agent:// 只在 realm 启动后可用")
+            path = "/" + ref[len("agent://") :].lstrip("/")
+            text = await ctx.vfs.read_text(path)
             return self._validate_fragment(text)
         if ref.startswith("file://"):
             parsed = urlsplit(ref)

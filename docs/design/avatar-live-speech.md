@@ -129,8 +129,8 @@ CLI：`liorium-speech config show|set`、`doctor [--json]`；退出码 0 成功 
   - light（`tap` / `hover`）：`ctx.inject("（刚才用户与你互动：…）", source="avatar.interaction")`；
   - heavy（`multi_tap` / `long_press` / `stroke`）：有回合时先
     `ctx.interrupt("avatar_interaction")`，再 `ctx.push(..., bucket="major", origin="avatar")`。
-- VFS（只读、不参与搜索）：`avatar://capabilities.json`、`avatar://interactions.json`、
-  `avatar://README.md`。
+- VFS（只读、不参与搜索）：`avatar://capabilities.json`、`avatar://interactions.json`；
+- 使用说明：`agent://docs/avatar/README.md`。
 - 宿主消息：`on_message` 认 `avatar.report_capabilities` / `avatar.interaction` /
   `avatar.get_state`；未知动作抛 `RealmError`。
 

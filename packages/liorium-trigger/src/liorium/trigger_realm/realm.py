@@ -3,7 +3,7 @@
 一个能力 = 四件套 + 后台轮询：
 
 - **工具**：``trigger_list`` / ``trigger_add`` / ``trigger_remove``；
-- **VFS**：``trigger://docs/TRIGGER.md``（只读，随包发布的使用说明）；
+- **VFS**：``agent://docs/trigger/TRIGGER.md``（只读，随包发布的使用说明）；
 - **状态**：``state_scope="agent"`` ⇒ ``<inbox>/realm_state/trigger.json``；
 - **prompt 片段**：告诉模型有哪些工具、四档优先级与文档位置；
 - **后台轮询**：``ctx.spawn`` 一个任务，按最近到期时间唤醒，到点用 ``ctx.push`` 投递。
@@ -49,17 +49,17 @@ from .models import (
     trigger_to_dict,
 )
 
-MOUNT_PREFIX = "/trigger"
-"""挂载点（``trigger://`` ≡ ``/trigger``）。"""
+DOCS_PREFIX = "/docs/trigger"
+"""文档挂载点（``agent://docs/trigger``）。"""
 
 DOCS_DIR = "docs"
-"""VFS 内的文档目录。"""
+"""随包文档资源目录。"""
 
 DOC_NAME = "TRIGGER.md"
-"""使用说明文件名：``trigger://docs/TRIGGER.md``。"""
+"""使用说明文件名：``agent://docs/trigger/TRIGGER.md``。"""
 
-DOC_URI = "trigger://docs/TRIGGER.md"
-"""文档的 URI 形式（与 ``/trigger/docs/TRIGGER.md`` 等价）。"""
+DOC_URI = "agent://docs/trigger/TRIGGER.md"
+"""文档的 URI 形式（与 ``/docs/trigger/TRIGGER.md`` 等价）。"""
 
 _STATE_KEY = "triggers"
 """触发器列表在 realm 状态文件里的键。"""
@@ -91,17 +91,15 @@ class TriggerRealm(BaseRealm):
         self._task: asyncio.Task[Any] | None = None
         self._stopping = False
 
-        self._vfs = VirtualFileSystem(owner_id="trigger")
-        self._vfs.root.description = "触发器命名空间"
-        docs = VfsNode(name=DOCS_DIR, is_directory=True, description="触发器使用说明")
-        docs.add_child(
+        self._docs_vfs = VirtualFileSystem(root_name="trigger-docs", owner_id="trigger:docs")
+        self._docs_vfs.root.description = "触发器使用说明"
+        self._docs_vfs.root.add_child(
             VfsNode(
                 name=DOC_NAME,
                 content=Text(_load_doc()),
                 description="触发器类型 / 四档优先级 / 工具与宿主消息的完整用法",
             )
         )
-        self._vfs.root.add_child(docs)
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -147,11 +145,11 @@ class TriggerRealm(BaseRealm):
 
     def mounts(self) -> dict[str, VfsMount]:
         return {
-            MOUNT_PREFIX: VfsMount(
-                prefix=MOUNT_PREFIX,
-                vfs=self._vfs,
+            DOCS_PREFIX: VfsMount(
+                prefix=DOCS_PREFIX,
+                vfs=self._docs_vfs,
                 readonly=True,
-                description="触发器使用说明（docs/TRIGGER.md）",
+                description="触发器使用说明（TRIGGER.md）",
             )
         }
 
@@ -504,7 +502,7 @@ class TriggerRealm(BaseRealm):
 __all__ = [
     "DOC_NAME",
     "DOCS_DIR",
+    "DOCS_PREFIX",
     "DOC_URI",
-    "MOUNT_PREFIX",
     "TriggerRealm",
 ]

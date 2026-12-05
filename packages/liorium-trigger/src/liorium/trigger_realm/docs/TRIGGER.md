@@ -1,4 +1,4 @@
-# 触发器（`trigger://`）
+# 触发器
 
 触发器让 Agent 在**没有用户消息**时被唤醒：到某个时间点、每隔一段时间、某个表达式为真、
 或宿主送来一个一次性事件。到点后它只做一件事——通过 `ctx.push()` 往 Agent 的入站队列投递
@@ -7,7 +7,7 @@
 - 包：`liorium-trigger`；模块：`liorium.trigger_realm`
 - Realm id：`trigger`
 - 状态文件：`<inbox_dir>/realm_state/trigger.json`
-- 只读文档：`trigger://docs/TRIGGER.md`（本文件）
+- 只读文档：`agent://docs/trigger/TRIGGER.md`（本文件）
 - 工具：`trigger_list` / `trigger_add` / `trigger_remove`
 
 ---
@@ -269,14 +269,14 @@ await agent.send_to_realm("trigger", "trigger.clear", {})
 
 ## 7. VFS 文档
 
-`trigger://docs/TRIGGER.md` 是只读文档（等价路径 `/trigger/docs/TRIGGER.md`），
+`agent://docs/trigger/TRIGGER.md` 是只读文档（等价路径 `/docs/trigger/TRIGGER.md`），
 内容随包发布。Agent 可以：
 
 ```text
-read("trigger://docs/TRIGGER.md")
+read("agent://docs/trigger/TRIGGER.md")
 ```
 
-挂载点 `/trigger` 整体只读；触发器本身通过工具或宿主消息修改，不通过写 VFS 修改。
+文档挂载点 `/docs/trigger` 整体只读；触发器本身通过工具或宿主消息修改，不通过写 VFS 修改。
 
 ---
 

@@ -36,6 +36,9 @@ from liorium.vfs import VirtualFileSystem, VfsMount, VfsNode
 CORE_REALM_ID = "core"
 """realm id（固定：``RealmManager`` 要求工厂返回的实例 id 与 spec 一致）。"""
 
+DOCS_PREFIX = "/docs/core"
+"""工具文档挂载点（``agent://docs/core``）。"""
+
 DEFAULT_MAX_OUTPUT_CHARS = 120
 """``ToolRuntime.max_output_chars`` 的默认值（与 ``Limits.max_tool_output_chars`` 一致）。"""
 
@@ -241,8 +244,8 @@ class CoreToolRealm(BaseRealm):
                     raise RealmError(f"核心工具文档缺失: docs/{name}: {exc}") from exc
                 vfs.root.children[name] = VfsNode(name=name, content=Text(text))
             self._docs_vfs = vfs
-        mounts["/docs/core"] = VfsMount(
-            prefix="/docs/core",
+        mounts[DOCS_PREFIX] = VfsMount(
+            prefix=DOCS_PREFIX,
             vfs=self._docs_vfs,
             readonly=True,
             description="核心工具文档（EXECUTE.md / BRIDGE.md / JOBS.md）",
@@ -279,4 +282,4 @@ def _parse_names(raw: Any, *, source: str) -> tuple[str, ...]:
     return tuple(names)
 
 
-__all__ = ["CORE_REALM_ID", "DEFAULT_MAX_OUTPUT_CHARS", "CoreToolRealm"]
+__all__ = ["CORE_REALM_ID", "DEFAULT_MAX_OUTPUT_CHARS", "DOCS_PREFIX", "CoreToolRealm"]

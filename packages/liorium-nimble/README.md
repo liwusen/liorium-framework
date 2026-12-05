@@ -16,7 +16,7 @@
 
 - 工具：`show_nimble_window` / `close_nimble_window`；
 - 工具结果返回页面链接，Agent 把链接告诉用户；
-- 页面通过 console 与 Agent 双向通信，协议与模板见 `nimble://docs/NIMBLE/README.md`；
+- 页面通过 console 与 Agent 双向通信，协议与模板见 `agent://docs/nimble/README.md`；
 - Quick Tunnel 进程级单例；`tunnel=false` 或 `public_url` 时退回本地/自定义地址。
 
 完整设计：`docs/plans/2026-11-20-nimble-window.md`。

@@ -175,7 +175,7 @@ Liorium 发布为单个 PyPI 包 `liorium`，内部由 24 个职责边界清晰�
 |---|---|
 | [`docs/GUIDE.md`](docs/GUIDE.md) | 从零上手：安装、最小 Agent、事件表、中断与注入、上下文压缩与多 Agent 并发 |
 | [`docs/API.md`](docs/API.md) | 24 个模块全部公开接口的签名、参数默认值与行为约束 |
-| [`docs/AGILE.md`](docs/AGILE.md) | Agile 模块：目录布局、作者 API、常驻 worker、VFS 投影、`onPush` 决策与 `equeue` 撤回、FaustBot 迁移 |
+| [`docs/AGILE.md`](docs/AGILE.md) | Agile 模块入口；完整作者文档随包发布（运行时 `agent://docs/agile/AGILE.md`） |
 | [`docs/EXTENDING.md`](docs/EXTENDING.md) | 扩展开发指南：编写自定义 Realm、主动事件推送、生命周期钩子、中间件与入站调度 |
 | [`docs/MEMORY.md`](docs/MEMORY.md) | 记忆子系统：磁盘布局、三路检索流水线、后台抽取机制与内存预算 |
 | [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | 架构实现视角：包依赖方向、单回合执行时序、模块职责与热刷新流程 |

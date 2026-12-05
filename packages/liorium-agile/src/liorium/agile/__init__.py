@@ -41,7 +41,14 @@ from .models import (
 )
 from .protocol import ProtocolError
 from .push import AgilePushGateway
-from .realm import AGILE_REALM_ID, AgileAdmin, AgileRealm, format_digest
+from .realm import (
+    AGILE_REALM_ID,
+    DOCS_PREFIX,
+    DOC_URI,
+    AgileAdmin,
+    AgileRealm,
+    format_digest,
+)
 from .runtime import (
     AgileError,
     AgileRuntime,
@@ -85,6 +92,8 @@ _install_agile_base()
 
 __all__ = [
     "AGILE_REALM_ID",
+    "DOCS_PREFIX",
+    "DOC_URI",
     "AgileAdmin",
     "AgileContext",
     "AgileError",

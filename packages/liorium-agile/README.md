@@ -8,7 +8,8 @@ from liorium.agile import AgileRealm
 ```
 
 作者 API 兼容 FaustBot 的 `agile_base`（`from agile_base import AgileModule`）。
-完整文档见仓库根目录的 [`docs/AGILE.md`](../../docs/AGILE.md)。
+完整文档随包发布：[`src/liorium/agile/docs/AGILE.md`](src/liorium/agile/docs/AGILE.md)；
+运行时路径 `agent://docs/agile/AGILE.md`。
 
 最小装配：
 

@@ -18,8 +18,8 @@ import pytest
 from liorium.core.errors import RealmError
 from liorium.realm_base import JsonStateStore, RealmContext, RealmMessage, TurnInfo
 from liorium.trigger_realm import (
+    DOCS_PREFIX,
     DOC_URI,
-    MOUNT_PREFIX,
     PRIORITIES,
     TRIGGER_TYPES,
     EventTrigger,
@@ -107,11 +107,11 @@ async def test_class_contract_and_tool_names(tmp_path: Path) -> None:
 async def test_docs_are_read_only_vfs_nodes(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path)
     mounts = realm.mounts()
-    assert set(mounts) == {MOUNT_PREFIX}
-    assert mounts[MOUNT_PREFIX].readonly is True
-    vfs = mounts[MOUNT_PREFIX].vfs
+    assert set(mounts) == {DOCS_PREFIX}
+    assert mounts[DOCS_PREFIX].readonly is True
+    vfs = mounts[DOCS_PREFIX].vfs
     assert vfs is not None
-    text = await vfs.read_text("/docs/TRIGGER.md")
+    text = await vfs.read_text("/TRIGGER.md")
     assert text.startswith("# 触发器")
     for needle in ("immediate", "major", "batched", "environment", "py-eval", "trigger_add"):
         assert needle in text

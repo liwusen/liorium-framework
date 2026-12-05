@@ -117,6 +117,7 @@ class AgileRealm(BaseRealm):
         self._digest_counter = itertools.count(1)
         self._muted: dict[str, list[Any]] = {}
         self._mute_listener: Any = None
+        self._event_task: asyncio.Task[Any] | None = None
         self._registry: Any = None
         self._docs_vfs: VirtualFileSystem | None = None
 
@@ -145,7 +146,9 @@ class AgileRealm(BaseRealm):
         try:
             self._install_push_ports()
             self._register_execute_modules()
+            self._install_event_source()
         except Exception:
+            self._remove_event_source()
             self._remove_push_ports()
             await self.runtime.close()
             self.runtime = None
@@ -169,6 +172,11 @@ class AgileRealm(BaseRealm):
         with contextlib.suppress(Exception):
             # Agent close() 先置 _closed 再停 realm：这里只落盘，不再投递。
             await self.flush_digests(deliver=False)
+        task, self._event_task = self._event_task, None
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
         self._unregister_execute_modules()
         self._remove_push_ports()
         runtime, self.runtime = self.runtime, None
@@ -343,6 +351,52 @@ class AgileRealm(BaseRealm):
             with contextlib.suppress(Exception):
                 self._mute_listener()
             self._mute_listener = None
+
+    # ------------------------------------------------------------------
+    # 出站事件监听（onEvent）
+    # ------------------------------------------------------------------
+
+    def _install_event_source(self) -> None:
+        """订阅宿主只读事件流；没有该端口时 onEvent 不生效（其余照常）。"""
+        ctx = self.ctx
+        host = getattr(ctx, "host", None) if ctx is not None else None
+        subscribe = getattr(host, "subscribe_events", None)
+        if subscribe is None:
+            log.info("宿主没有事件订阅端口：Agile onEvent 不生效")
+            return
+        assert ctx is not None
+        self._event_task = ctx.spawn(
+            self._event_loop(subscribe), name=f"agile-events:{self.id}"
+        )
+
+    def _remove_event_source(self) -> None:
+        task, self._event_task = self._event_task, None
+        if task is not None:
+            task.cancel()
+
+    async def _event_loop(self, subscribe: Any) -> None:
+        """把事件流转给 runtime 的 per-module 有界队列；这里不等待任何模块。
+
+        快照/丢弃都在 ``runtime.dispatch_event`` 内完成；监听断掉只记日志，
+        不影响 Agent 的事件流。
+        """
+        try:
+            async for event in subscribe():
+                runtime = self.runtime
+                if runtime is None:
+                    return
+                try:
+                    runtime.dispatch_event(event)
+                except Exception as exc:  # noqa: BLE001 - 单帧失败不掐断监听
+                    log.error(
+                        "Agile 事件分发失败（已跳过该帧）: %s: %s",
+                        type(exc).__name__,
+                        exc,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 只读监听失败不能影响 Agent
+            log.error("Agile 事件监听中断: %s: %s", type(exc).__name__, exc)
 
     async def record_muted(self, record: Any) -> bool:
         """muted 原文写 VFS + 磁盘；成功返回 ``True``（失败时 gateway 回退 Continue）。"""

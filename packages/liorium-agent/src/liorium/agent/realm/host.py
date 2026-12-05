@@ -14,6 +14,12 @@
 - ``turn_info``：当前回合身份（没有回合时为 ``None``）。
 
 刻意**没有**任何改请求的能力：这里不碰 ``ModelRequest``，也不给 realm 暴露 graph。
+
+可选扩展（Agile 能力包用，``getattr`` 探测）：
+
+- ``subscribe_events()``：只读事件流订阅（``EventHub`` 契约：独立队列、不阻塞、
+  不改事件、不回放）；返回的迭代器在 ``async for`` 开始登记；
+- ``set_push_gateway`` / ``on_mute`` / ``queues`` / ``push_internal`` 等入站闸门端口。
 """
 
 from __future__ import annotations
@@ -165,6 +171,14 @@ class RealmHostPort:
     def allow_immediate_escalation(self) -> bool:
         """宿主是否授权 Agile Escalate 到 ``IMMEDIATE``（默认否）。"""
         return bool(getattr(self._agent, "agile_allow_immediate", False))
+
+    def subscribe_events(self) -> Any:
+        """订阅 Agent 出站事件流（只读；等效 ``agent.stream()``）。
+
+        ``EventHub`` 保证：每个订阅者一条独立无界队列、发布永不等待 / 抛异常、
+        不回放、订阅者抛错只影响自己。这里**不提供**改写事件或决定投递的端口。
+        """
+        return self._agent.stream()
 
 
 __all__ = ["RealmHostPort"]

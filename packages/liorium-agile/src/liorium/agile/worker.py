@@ -65,6 +65,7 @@ _AGILE_BASE_EXPORTS = (
     "Continue",
     "Decision",
     "Escalate",
+    "EventView",
     "Mute",
     "NodeView",
     "PushEntry",
@@ -112,6 +113,7 @@ class WorkerRuntime:
         self._cache_policy: dict[str, tuple[CachePolicy, float]] = {}
         self._dynamic = _DynamicHookStore()
         self._in_push = 0
+        self._in_event = 0
         self._rpc_seq = 0
         self._rpc_futures: dict[int, asyncio.Future[Any]] = {}
         self._calls: dict[str, asyncio.Task[Any]] = {}
@@ -170,6 +172,7 @@ class WorkerRuntime:
             storage=AgileStorage(self.name, storage_dir),
             rpc=self.rpc,
             in_push=lambda: self._in_push > 0,
+            in_event=lambda: self._in_event > 0,
             dynamic=self._dynamic,
         )
         return ModuleMeta(
@@ -248,6 +251,15 @@ class WorkerRuntime:
                         signature=hook.func_signature or "",
                     )
                 )
+            elif hook.hookType is AgileHookType.EVENT:
+                specs.append(
+                    HookSpec(
+                        key=key,
+                        kind=HookKind.EVENT,
+                        name=hook.name,
+                        signature=hook.func_signature or "",
+                    )
+                )
             elif attr.get("onload") or attr.get("onunload"):
                 specs.append(
                     HookSpec(
@@ -265,7 +277,7 @@ class WorkerRuntime:
     # ------------------------------------------------------------------
 
     async def execute(self, kind: HookKind, key: str, args: tuple[Any, ...], kwargs: dict[str, Any]) -> Any:
-        """执行一个 hook；内容 hook 的错误隔离成文本，其它类型上抛给宿主。"""
+        """执行一个 hook；内容 / onEvent 的错误隔离成日志，其它类型上抛给宿主。"""
         func = self._handlers.get(key) or self._dynamic.get(key)
         if func is None:
             raise KeyError(f"未知 hook: {key!r}")
@@ -286,6 +298,13 @@ class WorkerRuntime:
                 finally:
                     self._in_push -= 1
                 return _decision_payload(value)
+            if kind is HookKind.EVENT:
+                self._in_event += 1
+                try:
+                    await invoker(*args, **kwargs)
+                finally:
+                    self._in_event -= 1
+                return None
             return await invoker(*args, **kwargs)
         except asyncio.CancelledError:
             raise
@@ -293,6 +312,12 @@ class WorkerRuntime:
             if kind is HookKind.CONTENT:
                 await self._safe_log("ERROR", f"hook 执行异常: {type(exc).__name__}: {exc}")
                 return f"[agile:{self.name}] 模块 hook 执行异常: {type(exc).__name__}: {exc}"
+            if kind is HookKind.EVENT:
+                # 监听者出错只影响它自己：不打断事件流，也不回错误帧。
+                await self._safe_log(
+                    "ERROR", f"onEvent 执行异常（已忽略）: {type(exc).__name__}: {exc}"
+                )
+                return None
             raise
 
     async def _run_content(self, key: str, invoker: Any, args: tuple[Any, ...]) -> Any:

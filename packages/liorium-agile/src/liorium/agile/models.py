@@ -7,11 +7,12 @@ host 与 worker 两侧共用这些**纯数据**类型（不 import VFS / Agent�
 from __future__ import annotations
 
 import base64
+import copy
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any, Mapping
 
-from liorium.core.types import Binary, Image, Text
+from liorium.core.types import Binary, Event, Image, Text
 
 PROTOCOL_VERSION = 1
 """host ↔ worker 控制协议版本；不一致直接拒绝握手。"""
@@ -26,6 +27,7 @@ class HookKind(str, Enum):
     INTERVAL = "interval"
     LIFECYCLE = "lifecycle"
     PUSH = "push"
+    EVENT = "event"
 
 
 class ModuleState(str, Enum):
@@ -80,6 +82,35 @@ class HookSpec:
     lifecycle: str = ""
     """``onload`` / ``onunload`` / 空（非生命周期 hook）。"""
     signature: str = ""
+
+
+@dataclass(frozen=True)
+class EventView:
+    """``@module.onEvent()`` handler 看到的**只读事件快照**。
+
+    ``payload`` 是发布时刻的深拷贝（跨进程还会再 pickle 一次），handler 无论怎么改
+    都碰不到 Agent 的事件流。没有 decision / 返回值语义：handler 的返回值被忽略。
+    """
+
+    type: str
+    payload: dict[str, Any] = field(default_factory=dict)
+
+    @classmethod
+    def from_event(cls, event: Event) -> "EventView":
+        return cls(type=event.type, payload=copy.deepcopy(dict(event.payload)))
+
+    @property
+    def turn_id(self) -> str | None:
+        value = self.payload.get("turn_id")
+        return str(value) if value is not None else None
+
+    def get(self, key: str, default: Any = None) -> Any:
+        return self.payload.get(key, default)
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {"type": self.type}
+        out.update(self.payload)
+        return out
 
 
 @dataclass(frozen=True)

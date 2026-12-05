@@ -1857,8 +1857,10 @@ from liorium.agile import (
   `digest_interval` / `max_escalate_bucket`。
 - `AgileModule` 装饰器：`vfsContentFunc(path, cacheStrategy="cache@10", description="")`、
   `vfsWriteHook(path)`、`vfsEditHook(path)`、`registerInterval(seconds)`、
-  `onloadHook()`、`onunloadHook()`、`onPush()`；每个模块必须导出
+  `onloadHook()`、`onunloadHook()`、`onPush()`、`onEvent()`；每个模块必须导出
   `get_agile_module() -> AgileModule`。
+- `EventView`：`onEvent` 收到的只读快照（`type` / `payload` / `turn_id` / `get()`）；
+  覆盖全部事件类型，返回值忽略，慢监听按每模块 4096 条有界队列丢最旧。
 - `AgileContext`（worker 内）：`vfs_write` / `vfs_read_text` / `vfs_write_symbolic` /
   `vfs_set_write_handler` / `vfs_set_edit_handler` / `vfs_delete` / `push` /
   `event_fire` / `log` 家族 / `processor` / `processor_status` / `storage`（同步 KV）。
@@ -1869,3 +1871,5 @@ from liorium.agile import (
 - `agent.set_push_gateway()` / `agent.push_internal()` / `agent.queues` /
   `agent.on_mute()` / `agent.add_queue_source()`：宿主端口（`RealmHostPort` 上同名方法），
   能力包不需要直接 import agent。
+- `agent.subscribe_events()`（`RealmHostPort`）：只读事件流订阅（等效 `agent.stream()`）；
+  `EventHub` 保证独立队列、不阻塞、不改事件、不回放。

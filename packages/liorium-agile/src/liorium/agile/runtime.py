@@ -22,11 +22,12 @@ from typing import TYPE_CHECKING, Any, Mapping
 
 from liorium.core.errors import VfsError
 from liorium.core.log import get_logger
-from liorium.core.types import Binary, ContextItem, Image, Text, content_to_text
+from liorium.core.types import Binary, ContextItem, Event, Image, Text, content_to_text
 from liorium.vfs import VfsNode
 
 from .models import (
     BUCKETS,
+    EventView,
     HookKind,
     HookSpec,
     ModuleMeta,
@@ -52,6 +53,10 @@ TPM_WINDOW_SECONDS = 60.0
 DEFAULT_MAX_INFLIGHT = 8
 DEFAULT_MAX_RESTARTS = 3
 DEFAULT_RESTART_BACKOFF = 0.5
+EVENT_QUEUE_MAX = 4096
+"""每个 onEvent 模块的有界队列；满时丢最旧（监听不阻塞 Agent）。"""
+EVENT_CALL_TIMEOUT = 10.0
+"""单条 onEvent 的执行上限；超时只影响该模块的监听。"""
 
 _MODULE_NAME = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]*$")
 
@@ -143,6 +148,12 @@ class AgileWorker:
     def push_hook(self) -> HookSpec | None:
         for hook in self.info.hooks:
             if hook.kind is HookKind.PUSH:
+                return hook
+        return None
+
+    def event_hook(self) -> HookSpec | None:
+        for hook in self.info.hooks:
+            if hook.kind is HookKind.EVENT:
                 return hook
         return None
 
@@ -461,6 +472,10 @@ class AgileRuntime:
         """模块名 → 它挂上的 VFS 路径（卸载 / 重载时逆序摘除）。"""
         self._dynamic: dict[str, dict[str, VfsNode]] = {}
         self._push_owner: str | None = None
+        self._event_queues: dict[str, asyncio.Queue[EventView]] = {}
+        self._event_tasks: dict[str, asyncio.Task[None]] = {}
+        self._event_dropped: dict[str, int] = {}
+        self._event_errors: dict[str, int] = {}
         self._seq = itertools.count(1)
         self._server: asyncio.AbstractServer | None = None
         self._token = ""
@@ -481,6 +496,90 @@ class AgileRuntime:
     @property
     def push_owner(self) -> str | None:
         return self._push_owner
+
+    # ------------------------------------------------------------------
+    # 出站事件监听（onEvent，只读）
+    # ------------------------------------------------------------------
+
+    @property
+    def event_sink_count(self) -> int:
+        """当前有 onEvent 队列的模块数。"""
+        return len(self._event_queues)
+
+    def dispatch_event(self, event: Event) -> int:
+        """把一条事件快照投给所有 onEvent 模块；满队列丢最旧，永不阻塞。
+
+        返回值是投递到的模块数。快照只在确实有监听者时才构造。
+        """
+        queues = self._event_queues
+        if not queues:
+            return 0
+        view = EventView.from_event(event)
+        for name, queue in list(queues.items()):
+            try:
+                queue.put_nowait(view)
+                continue
+            except asyncio.QueueFull:
+                pass
+            with contextlib.suppress(asyncio.QueueEmpty):
+                queue.get_nowait()
+            self._event_dropped[name] = self._event_dropped.get(name, 0) + 1
+            with contextlib.suppress(asyncio.QueueFull):
+                queue.put_nowait(view)
+        return len(queues)
+
+    def _start_event_sink(self, worker: AgileWorker) -> None:
+        """模块声明了 onEvent 就为它建一个有界队列 + 独立消费协程。"""
+        if worker.event_hook() is None:
+            return
+        queue = self._event_queues.get(worker.name)
+        if queue is None:
+            queue = asyncio.Queue(maxsize=EVENT_QUEUE_MAX)
+            self._event_queues[worker.name] = queue
+            self._event_dropped.setdefault(worker.name, 0)
+        task = self._event_tasks.get(worker.name)
+        if task is None or task.done():
+            self._event_tasks[worker.name] = asyncio.create_task(
+                self._event_loop(worker, queue), name=f"agile-events-{worker.name}"
+            )
+
+    async def _stop_event_sink(self, name: str) -> None:
+        task = self._event_tasks.pop(name, None)
+        if task is not None:
+            task.cancel()
+            with contextlib.suppress(BaseException):
+                await task
+        self._event_queues.pop(name, None)
+
+    async def _event_loop(
+        self, worker: AgileWorker, queue: asyncio.Queue[EventView]
+    ) -> None:
+        """单模块的顺序投递：慢/挂只影响这个模块自己的队列。"""
+        while not self._closing:
+            view = await queue.get()
+            hook = worker.event_hook()
+            if hook is None:
+                continue
+            if not worker.alive:
+                self._event_dropped[worker.name] = (
+                    self._event_dropped.get(worker.name, 0) + 1
+                )
+                continue
+            try:
+                await worker.call(
+                    HookKind.EVENT, hook.key, (view,), timeout=EVENT_CALL_TIMEOUT
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - 监听失败不能影响事件流
+                self._event_errors[worker.name] = (
+                    self._event_errors.get(worker.name, 0) + 1
+                )
+                log.debug(
+                    "agile 模块 %s 的 onEvent 调用失败（已忽略）: %s",
+                    worker.name,
+                    exc,
+                )
 
     def bind(self, ctx: "RealmContext") -> None:
         self.ctx = ctx
@@ -516,6 +615,8 @@ class AgileRuntime:
         self._restart_tasks.clear()
         for name in list(self.workers):
             await self.unload(name, run_onunload=True)
+        for name in list(self._event_tasks):
+            await self._stop_event_sink(name)
         self._unmount_overview()
         server, self._server = self._server, None
         if server is not None:
@@ -742,6 +843,7 @@ class AgileRuntime:
         await self._run_lifecycle(worker, "onload")
         worker.status = ModuleState.LOADED.value
         worker.last_error = None
+        self._start_event_sink(worker)
 
     async def reactivate(self, worker: AgileWorker) -> None:
         """崩溃重启后的重挂载（新 hooks 可能不同）。"""
@@ -755,6 +857,7 @@ class AgileRuntime:
         if run_onunload and worker.alive:
             # 卸载不能让一个卡住的 onunload 拖住 Agent：有界等待后进入 terminate。
             await self._run_lifecycle(worker, "onunload", timeout=2.0)
+        await self._stop_event_sink(module_name)
         await worker.stop()
         self._unmount_module(module_name)
         if self._push_owner == module_name:
@@ -1219,6 +1322,11 @@ class AgileRuntime:
             f"（当前 {TPM_WINDOW_SECONDS:.0f}s 窗口内已触发 {self._window_count(worker)} 次）"
         )
         lines.append(f"onPush: {'是' if worker.push_hook() else '否'}")
+        lines.append(f"onEvent: {'是' if worker.event_hook() else '否'}")
+        dropped = self._event_dropped.get(worker.name, 0)
+        errors = self._event_errors.get(worker.name, 0)
+        if dropped or errors:
+            lines.append(f"onEvent 丢弃/失败: {dropped} / {errors}（队列满或模块不可用）")
         return "\n".join(lines)
 
     def list_status(self) -> list[dict[str, Any]]:
@@ -1261,6 +1369,8 @@ class AgileRuntime:
                     "storage_keys": storage_keys,
                     "log_count": len(self.logs.get(name).lines()) if name in self.logs else 0,
                     "on_push": bool(worker.push_hook()) if worker is not None else False,
+                    "on_event": bool(worker.event_hook()) if worker is not None else False,
+                    "event_dropped": self._event_dropped.get(name, 0),
                 }
             )
         return out

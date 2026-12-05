@@ -34,6 +34,7 @@ from .models import (
     Continue,
     Decision,
     Escalate,
+    EventView,
     HookKind,
     Mute,
     NodeView,
@@ -113,6 +114,7 @@ class AgileHookType(str, Enum):
     VFS_WRITE = "vfs_write"
     INTERVAL_REGISTER = "interval_register"
     PUSH = "push"
+    EVENT = "event"
 
 
 @dataclass
@@ -152,12 +154,14 @@ class AgileContext:
         storage: AgileStorage | None,
         rpc: RPC,
         in_push: Callable[[], bool],
+        in_event: Callable[[], bool] | None = None,
         dynamic: "_DynamicHookStore | None" = None,
     ) -> None:
         self.agile_name = str(name)
         self.storage = storage
         self._rpc = rpc
         self._in_push = in_push
+        self._in_event = in_event or (lambda: False)
         self._dynamic_register: Callable[[Callable[..., Any]], str] | None = (
             dynamic.register if dynamic is not None else None
         )
@@ -226,11 +230,13 @@ class AgileContext:
     ) -> str:
         """投一条完整入站事件（参数与 ``agent.push()`` 对齐，见计划 §5.2）。
 
-        ``onPush`` handler 内禁止调用（会抛 ``RuntimeError``）：不需要递归深度 /
-        事件谱系 / 循环检测机制。
+        ``onPush`` / ``onEvent`` handler 内禁止调用（会抛 ``RuntimeError``）：不需要
+        递归深度 / 事件谱系 / 循环检测机制；监听者不能反过来影响事件流。
         """
-        if self._in_push():
-            raise RuntimeError("onPush handler 内禁止 agile.push() / event_fire()（计划 §6.3）")
+        if self._in_push() or self._in_event():
+            raise RuntimeError(
+                "onPush / onEvent handler 内禁止 agile.push() / event_fire()（计划 §6.3）"
+            )
         if not str(text or "").strip():
             raise ValueError("agile.push() 需要非空 text")
         chosen = str(bucket or "environment").strip().lower()
@@ -419,6 +425,26 @@ class AgileModule:
 
         return decorator
 
+    def onEvent(self):
+        """注册出站事件监听（**只读**；每模块至多一个 handler）。
+
+        handler 收到 :class:`EventView`（``type`` / ``payload`` / ``turn_id``），返回值
+        被忽略，不能改事件、不能决定投递；异常只记日志。慢 handler 在队列满时丢最旧。
+        """
+
+        def decorator(func: Callable[..., Any]) -> Callable[..., Any]:
+            if any(
+                hook.hookType is AgileHookType.EVENT for hook in self.hooks.values()
+            ):
+                raise ValueError("每模块至多一个 onEvent handler")
+            key = f"{AgileHookType.EVENT.value}::{func.__name__}"
+            self.hooks[key] = AgileHookBase(
+                name=func.__name__, func=func, hookType=AgileHookType.EVENT, attr={}
+            )
+            return func
+
+        return decorator
+
     def buildSignature(self) -> None:
         for hook in self.hooks.values():
             if hook.func is not None:
@@ -532,6 +558,7 @@ __all__ = [
     "Continue",
     "Decision",
     "Escalate",
+    "EventView",
     "HookKind",
     "Mute",
     "NodeView",

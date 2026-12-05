@@ -39,6 +39,7 @@ from liorium.vfs import VirtualFileSystem, VfsNode
 from liorium.vfs.node import maybe_await
 
 from .runner import ExecResult, RunnerFactory, RunnerPool
+from .runner.modules import ExecuteModuleRegistry
 
 ROOT_SCHEME = "agent"
 """Agent 自身 VFS 根（``/``）的 scheme。历史名字已冻结，不要改名。"""
@@ -165,6 +166,11 @@ class ToolRuntime:
     """``None`` → :class:`RunnerPool` 的默认工厂；宿主可换成沙箱实现。"""
     job_notifier: Callable[[object], None] | None = None
     """job 首次进入终态时的回调（CoreToolRealm 用它 push / emit）。"""
+    execute_modules: ExecuteModuleRegistry | None = None
+    """``execute`` 的可编程模块代理注册表（Agile 等能力包注册 ``agile`` / ``equeue``）。
+
+    ``None`` ⇒ 桥不提供 ``execute.module*`` 方法（内核里只剩四个内置代理）。
+    """
 
     def __post_init__(self) -> None:
         if not isinstance(self.vfs, VirtualFileSystem):

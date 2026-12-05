@@ -35,6 +35,7 @@ CONFIG = {
 }
 
 CORE_TOOLS = {"read", "write", "edit", "search", "find", "execute", "remove", "job", "wait_for_job"}
+AGILE_TOOLS = {"agileOperate"}
 EXAMPLE_SKILLS = Path(__file__).resolve().parents[3] / "examples" / "skills"
 
 
@@ -79,7 +80,10 @@ def write_profile(
     """写一份测试用 profile（默认五件套；结构差异只能靠文件，flags 只覆盖本次运行）。"""
     data = cli_profile.default_profile()
     if not core_tools:
-        data["realms"] = [entry for entry in data["realms"] if entry["id"] != "core"]
+        # agile requires core：拿掉 core 时连同它的依赖方一起拿掉（否则 profile 校验失败）
+        data["realms"] = [
+            entry for entry in data["realms"] if entry["id"] not in ("core", "agile")
+        ]
     if tools is not None:
         data["toolsets"] = {"default": list(tools)}
     # 桩模型是脚本化的：自动抽取会偷走本该给对话用的回复，测试里一律关掉。
@@ -157,13 +161,18 @@ async def test_core_tools_only_when_capabilities_disabled(tmp_path: Path) -> Non
     )
     await session.start()
     try:
-        assert session.agent.spec.realm_ids == ("core",)
-        assert {tool.name for tool in session.agent.tools} == CORE_TOOLS
+        assert session.agent.spec.realm_ids == ("core", "agile")
+        assert {tool.name for tool in session.agent.tools} == CORE_TOOLS | AGILE_TOOLS
         assert session.agent.spec.limits.context_window == 64_000
         assert session.agent.spec.effective_workspace_root == (tmp_path / "ws")
         # 默认 prompt 落在 inbox 里
         assert (tmp_path / "inbox" / "AGENT.md").is_file()
-        assert set(session.agent.vfs.mounts) == {"/artifacts", "/docs/core", "/jobs"}
+        assert set(session.agent.vfs.mounts) == {
+            "/artifacts",
+            "/docs/core",
+            "/jobs",
+            "/agile/status",
+        }
     finally:
         await session.close()
 
@@ -201,7 +210,7 @@ async def test_tools_option_selects_subset(tmp_path: Path) -> None:
     await session.start()
     try:
         assert session.agent.spec.toolsets == {"default": ("read", "find")}
-        assert {tool.name for tool in session.agent.tools} == {"read", "find"}
+        assert {tool.name for tool in session.agent.tools} == {"read", "find", "agileOperate"}
     finally:
         await session.close()
 
@@ -211,7 +220,14 @@ async def test_capability_realms_wired_by_default(tmp_path: Path) -> None:
     session, _ = make_session(tmp_path)
     await session.start()
     try:
-        assert session.agent.spec.realm_ids == ("core", "memory", "skills", "todo", "subagents")
+        assert session.agent.spec.realm_ids == (
+            "core",
+            "agile",
+            "memory",
+            "skills",
+            "todo",
+            "subagents",
+        )
         names = {tool.name for tool in session.agent.tools}
         assert CORE_TOOLS <= names
         assert {"memory_search", "list_skills", "wait_for_subagent", "remove"} <= names
@@ -219,7 +235,14 @@ async def test_capability_realms_wired_by_default(tmp_path: Path) -> None:
         assert "newSubagent" not in names and "invokeSubagent" not in names
         assert {"/memories", "/skills", "/subagents", "/todo", "/jobs"} <= set(session.agent.vfs.mounts)
         status = session.agent.status()
-        assert {r.id for r in status.realms} == {"core", "memory", "skills", "todo", "subagents"}
+        assert {r.id for r in status.realms} == {
+            "core",
+            "agile",
+            "memory",
+            "skills",
+            "todo",
+            "subagents",
+        }
         assert all(r.state == "running" for r in status.realms)
         # 默认记忆库落在 <inbox>/memory，默认技能目录为空
         assert (tmp_path / "inbox" / "memory" / "memory.sqlite").is_file()
@@ -652,7 +675,7 @@ async def test_subagents_can_be_disabled(tmp_path: Path, capsys) -> None:
     )
     await session.start()
     try:
-        assert session.agent.spec.realm_ids == ("core",)
+        assert session.agent.spec.realm_ids == ("core", "agile")
         assert "wait_for_subagent" not in {tool.name for tool in session.agent.tools}
         assert session.subagents is None
         await session.handle_command("/subagent")
@@ -814,7 +837,7 @@ async def test_run_cli_capability_flags(tmp_path: Path, monkeypatch, capsys) -> 
     assert not (tmp_path / "inbox" / "memory").exists()
     # flags 不回写 profile（G5）：内容与 mtime 都不变
     assert profile_path.stat().st_mtime_ns == before
-    assert json.loads(profile_path.read_text(encoding="utf-8"))["realms"][1]["id"] == "memory"
+    assert json.loads(profile_path.read_text(encoding="utf-8"))["realms"][2]["id"] == "memory"
     out = capsys.readouterr().out
     assert any(json.loads(line)["type"] == "done" for line in out.splitlines() if line.startswith("{"))
 

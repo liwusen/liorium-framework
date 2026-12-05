@@ -90,7 +90,7 @@ def test_force_include_covers_every_module() -> None:
     ]
     assert not missing, "force-include 漏了这些模块（wheel 里会缺）：\n" + "\n".join(missing)
 
-    assert len(expected) == 20, f"预期 20 个模块，扫到 {len(expected)}：{sorted(expected)}"
+    assert len(expected) == 24, f"预期 24 个模块，扫到 {len(expected)}：{sorted(expected)}"
 
 
 def test_force_include_has_no_stale_entries() -> None:

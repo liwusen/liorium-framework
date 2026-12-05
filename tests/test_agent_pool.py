@@ -219,6 +219,49 @@ def test_missing_profile_fails_at_load(tmp_path: Path) -> None:
         AgentPool.load(path)
 
 
+def _prefix_profiles(*configs: dict[str, Any]) -> dict[str, Any]:
+    """``conversation -> profile``：只带 ``frontend_bindings`` 的最小形状。"""
+    profiles: dict[str, Any] = {}
+    for conversation, config in zip(("c1", "c2"), configs):
+        binding = SimpleNamespace(id="avatar", config=config)
+        profiles[conversation] = SimpleNamespace(
+            frontend_bindings={"avatar": binding}
+        )
+    return profiles
+
+
+def test_duplicate_http_prefix_fails_at_load() -> None:
+    """两个会话解析到同一前缀 → 加载期报错并点名两个会话。"""
+    profiles = _prefix_profiles(
+        {"http_prefix": "/avatar/fixed"},
+        {"http_prefix": "/avatar/fixed"},
+    )
+    with pytest.raises(PoolConfigError, match="http_prefix 冲突"):
+        pool_module._check_http_prefixes(profiles)
+
+
+def test_http_prefix_placeholder_is_unique_per_conversation(tmp_path: Path) -> None:
+    CURRENT_BINDINGS.append(
+        _binding({"http_prefix": "/avatar/${conversation}"}, frontend_id="avatar")
+    )
+    pool = AgentPool.load(_standard(tmp_path))
+    assert pool.conversations() == ("c1", "c2")
+
+
+def test_http_prefix_placeholder_check() -> None:
+    profiles = _prefix_profiles(
+        {"http_prefix": "/avatar/${conversation}"},
+        {"http_prefix": "/avatar/${conversation}"},
+    )
+    pool_module._check_http_prefixes(profiles)
+
+
+def test_http_prefix_charset_is_validated() -> None:
+    profiles = _prefix_profiles({"http_prefix": "/avatar/../x"}, {})
+    with pytest.raises(PoolConfigError, match="http_prefix 非法"):
+        pool_module._check_http_prefixes(profiles)
+
+
 # -- 启动 / 停止 -------------------------------------------------------------
 
 

@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from liorium.core.errors import RealmError
+from liorium.core_tool.runner.modules import ExecuteModuleRegistry
 from liorium.core_tool.tools import CORE_TOOL_NAMES, build_core_tools
 from liorium.core.types import Text
 from liorium.realm_base import BaseRealm
@@ -55,6 +56,13 @@ class CoreToolRealm(BaseRealm):
         self._names: tuple[str, ...] | None = None
         self._runtime: Any = None
         self._docs_vfs: VirtualFileSystem | None = None
+        # execute 的可编程模块代理（Agile 等能力包注册到这里）。实例跨 start/stop
+        # 保持同一个，避免依赖方缓存的能力对象在重启后失效；stop 时清空注册。
+        self._execute_modules = ExecuteModuleRegistry()
+
+    def capabilities(self) -> dict[str, Any]:
+        """提供给 ``requires`` 里声明了 ``core`` 的 realm：``ctx.capability("core.execute")``。"""
+        return {"execute": self._execute_modules}
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -66,6 +74,7 @@ class CoreToolRealm(BaseRealm):
 
     async def on_stop(self) -> None:
         runtime, self._runtime = self._runtime, None
+        self._execute_modules.clear()
         try:
             if runtime is not None:
                 await runtime.aclose()
@@ -144,6 +153,7 @@ class CoreToolRealm(BaseRealm):
             max_output_chars=self._max_output_chars(),
             harness=getattr(ctx, "harness", None),
             job_notifier=self._notify_job,
+            execute_modules=self._execute_modules,
         )
         self._runtime = runtime
         try:

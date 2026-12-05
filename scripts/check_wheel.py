@@ -1,8 +1,13 @@
-"""校验发布用的 wheel 里真的装了全部 20 个模块（CI / 本地都能跑）。
+"""校验发布用的 wheel 里真的装了全部 23 个模块（CI / 本地都能跑）。
 
-发布单元只有一个 ``liorium``，20 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
+发布单元只有一个 ``liorium``，23 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
 从各自的 ``packages/<包>/src/liorium/<子包>`` 注入。少写一条映射不会让构建失败，
 只会让 wheel 里悄无声息地缺一个模块 —— 所以用一个断言把它钉住。
+
+另外两条发布形态约束（docs/plans/2026-11-24-avatar-live-speech.md §12）：
+
+- 默认 live 页面必须作为包数据进 wheel（``liorium/avatar_interact/web/index.html``）；
+- 模型与 Live2D Cubism Core **不许**进 wheel（许可 + 体积）。
 
 用法::
 
@@ -23,6 +28,18 @@ EXPECTED_SCRIPTS = (
     "liorium-cli = liorium.cli.app:main",
     "liorium-gateway = liorium.gateway.app:main",
     "liorium-wechat = liorium.frontend_wechat.cli:main",
+    "liorium-speech = liorium.speech.cli:main",
+    "liorium-avatar = liorium.avatar_interact.cli:main",
+)
+
+#: 必须随包分发的构建产物（相对 wheel 根）。
+EXPECTED_PACKAGE_DATA = ("liorium/avatar_interact/web/index.html",)
+
+#: 不许进 wheel 的文件名片段（专有许可 / 用户资产）。
+FORBIDDEN_PACKAGE_DATA = (
+    "live2dcubismcore",
+    ".model3.json",
+    ".moc3",
 )
 
 
@@ -66,6 +83,22 @@ def main(argv: list[str] | None = None) -> int:
     leaked = [name for name in names if "/tests/" in name or name.startswith("tests/")]
     if leaked:
         problems.append(f"wheel 里混进了测试文件: {leaked[:5]}")
+
+    for name in EXPECTED_PACKAGE_DATA:
+        if name not in files:
+            problems.append(
+                f"wheel 里缺包数据 {name}"
+                "（先 npm run build -w liorium-avatar-web，再把 web/dist 复制到 "
+                "packages/liorium-avatar-interact/src/liorium/avatar_interact/web/）"
+            )
+
+    forbidden = [
+        name
+        for name in names
+        if any(part in name.lower() for part in FORBIDDEN_PACKAGE_DATA)
+    ]
+    if forbidden:
+        problems.append(f"wheel 里混进了模型 / Cubism Core（不许分发）: {forbidden[:5]}")
 
     dist_info = [name for name in names if name.endswith("entry_points.txt")]
     entry_points = zipfile.ZipFile(wheel).read(dist_info[0]).decode() if dist_info else ""

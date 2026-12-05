@@ -17,12 +17,13 @@ def test_default_profile_validates_and_lists_all_realms() -> None:
     assert profile.id == "cli"
     assert [realm.id for realm in profile.realms] == [
         "core",
+        "agile",
         "memory",
         "skills",
         "todo",
         "subagents",
     ]
-    assert set(profile.realm_factories) == {"core", "memory", "skills", "todo"}
+    assert set(profile.realm_factories) == {"core", "agile", "memory", "skills", "todo"}
 
 
 def test_profile_path_precedence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

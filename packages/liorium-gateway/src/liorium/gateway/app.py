@@ -1,6 +1,7 @@
 """``liorium-gateway``：读 ``pool.json``，起一片森林，等信号，反序停机。
 
-设计依据：``docs/design/pool.md`` §9。没有 HTTP 管理面；要看配置是否可用就 ``--check``。
+设计依据：``docs/design/pool.md`` §9。默认同时启动 HTTP 宿主（``--host``/``--port``，
+``--no-http`` 关闭）；要看配置是否可用就 ``--check``（不启动、不联网、不建 app）。
 """
 
 from __future__ import annotations
@@ -48,6 +49,18 @@ def build_parser() -> argparse.ArgumentParser:
         description="从 pool.json 启动一片 Liorium Agent 森林（一会话一 Agent + N 前端）。",
     )
     parser.add_argument("--pool", metavar="PATH", default=None, help="pool.json 路径")
+    parser.add_argument("--host", default="127.0.0.1", help="HTTP 监听地址（默认 127.0.0.1）")
+    parser.add_argument(
+        "--port",
+        type=int,
+        default=8080,
+        help="HTTP 监听端口（默认 8080；workers 固定为 1）",
+    )
+    parser.add_argument(
+        "--no-http",
+        action="store_true",
+        help="只启动 Agent 森林，不启动 HTTP 宿主",
+    )
     parser.add_argument(
         "--log-level",
         default="INFO",
@@ -95,15 +108,31 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_OK
 
     try:
-        return asyncio.run(_serve(pool))
+        return asyncio.run(
+            _serve(pool, host=args.host, port=args.port, http=not args.no_http)
+        )
     except KeyboardInterrupt:  # pragma: no cover - Windows 兜底
         return EXIT_OK
 
 
-async def _serve(pool: AgentPool) -> int:
+async def _serve(
+    pool: AgentPool,
+    *,
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    http: bool = False,
+) -> int:
+    """``http=False`` 时保持旧的「只起森林」行为；CLI 默认走 HTTP。"""
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
     _install_signals(loop, stop)
+
+    if http:
+        from liorium.gateway.http_host import serve as http_serve
+
+        report = await http_serve(pool, host, port, stop_event=stop)
+        failed = getattr(report, "failed", ())
+        return EXIT_OK if not failed else EXIT_PARTIAL
 
     report = await pool.start()
     for key, error in report.failed:

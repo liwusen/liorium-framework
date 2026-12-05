@@ -162,6 +162,48 @@ class VfsProxy:
         return _rpc("vfs.remove", {"path": path, "recursive": recursive})
 
 
+def module_names() -> list[str]:
+    """当前 execute 内核可用的模块代理名（能力包注册的，如 ``agile`` / ``equeue``）。"""
+    return list(_rpc("execute.modules.names") or [])
+
+
+def module_call(
+    module: str,
+    method: str,
+    args: "tuple[Any, ...] | list[Any]" = (),
+    kwargs: Mapping[str, Any] | None = None,
+) -> Any:
+    """调用能力包注册的模块方法（白名单在宿主侧校验）。"""
+    return _rpc(
+        "execute.module.call",
+        {
+            "module": str(module),
+            "method": str(method),
+            "args": list(args or ()),
+            "kwargs": dict(kwargs or {}),
+        },
+    )
+
+
+class ModuleProxy:
+    """一个能力包模块的同步代理（内核里由 ``_ModuleProxy`` 转成 async）。"""
+
+    def __init__(self, name: str) -> None:
+        self._name = str(name)
+
+    def __getattr__(self, method: str):
+        if method.startswith("_"):
+            raise AttributeError(method)
+
+        def call(*args: Any, **kwargs: Any) -> Any:
+            return module_call(self._name, method, args, kwargs)
+
+        return call
+
+    def __repr__(self) -> str:  # pragma: no cover - 调试用
+        return f"<ModuleProxy {self._name!r}>"
+
+
 class ArtifactsProxy:
     def get(self, artifact_id: str) -> Any:
         return _rpc("artifacts.get", {"id": artifact_id})

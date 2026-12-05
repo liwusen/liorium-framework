@@ -152,6 +152,10 @@ class TurnWorker:
         if input_id:
             self._delivered.discard(input_id)
 
+    def was_delivered(self, input_id: str) -> bool:
+        """该入站 id 是否已经发出过 ``input.delivered``（手工 mute 的仲裁依据）。"""
+        return str(input_id or "") in self._delivered
+
     def interrupt(self, reason: str = "user") -> bool:
         """取消当前回合（队列保留）；返回是否真的有回合被打断。"""
         task = self._turn_task

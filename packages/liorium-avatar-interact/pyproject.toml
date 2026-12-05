@@ -1,0 +1,65 @@
+[project]
+name = "liorium-avatar-interact"
+version = "0.3.1"
+description = "Liorium Avatar Interact：Live2D 表演 realm、VAD Processor 与 live Web 前端"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "liwusen" }]
+keywords = ["avatar", "live2d", "tts", "asr", "vad", "frontend"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Multimedia :: Sound/Audio :: Speech",
+]
+dependencies = [
+    "liorium-agent",
+    "liorium-core",
+    "liorium-frontend-base",
+    "liorium-processor",
+    "liorium-realm-base",
+    "liorium-speech",
+    "liorium-vfs",
+    "fastapi>=0.110,<1",
+    "numpy>=2",
+    "python-multipart>=0.0.9",
+    # 独立 CLI（liorium-avatar）用 uvicorn 托管同一套 router（计划 §6.3）。
+    "uvicorn>=0.30,<1",
+]
+
+[project.optional-dependencies]
+# VAD Processor 用 silero-vad（torch）。不装时 VAD 明确报错，其余功能不受影响。
+vad = ["torch==2.7.1", "torchaudio==2.7.1"]
+
+[tool.uv.sources]
+liorium-agent = { workspace = true }
+liorium-core = { workspace = true }
+liorium-frontend-base = { workspace = true }
+liorium-processor = { workspace = true }
+liorium-realm-base = { workspace = true }
+liorium-speech = { workspace = true }
+liorium-vfs = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/liorium"]
+sources = ["src"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/web/dist"]
+
+[project.scripts]
+liorium-avatar = "liorium.avatar_interact.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/liwusen/liorium-framework"
+Repository = "https://github.com/liwusen/liorium-framework"
+Documentation = "https://github.com/liwusen/liorium-framework/tree/main/docs"
+Issues = "https://github.com/liwusen/liorium-framework/issues"

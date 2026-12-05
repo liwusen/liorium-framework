@@ -1,6 +1,6 @@
 # Liorium 文档中心
 
-Liorium 是可独立发布的 Agent 框架：`uv` workspace、20 个模块（`liorium.*`），发布时合并成
+Liorium 是可独立发布的 Agent 框架：`uv` workspace、24 个模块（`liorium.*`），发布时合并成
 **一个** PyPI 发行版 `liorium`。
 核心概念是 **Realm**（工具 + VFS 挂载 + 状态 + prompt 片段四件套）、**CacheEpoch**
 （缓存世代记账）、**`apply()` 差量热重载** 与 **回合边界 reconcile**。
@@ -32,7 +32,8 @@ graph LR
 |---|---|
 | [根 README](../README.md) | 模块表、安装、最小 Agent 片段、CLI 用法与 10 条不变量 |
 | [GUIDE](GUIDE.md) | 安装 → 最小 Agent → 事件表 → 中断/注入 → 压缩与成本 → 多 Agent 并发，每段都能直接跑 |
-| [API](API.md) | 20 个模块全部公开名字的签名、默认值、异常与不变量 |
+| [AGILE](AGILE.md) | Agile 模块作者 API、常驻 worker、`onPush` 与 `equeue` |
+| [API](API.md) | 24 个模块全部公开名字的签名、默认值、异常与不变量 |
 | [MEMORY](MEMORY.md) | 记忆子系统：磁盘布局、旧接口映射、检索流水线、内存预算、偏差登记 |
 | [PUBLISHING](PUBLISHING.md) | Trusted Publishing：一个发行版 `liorium` 如何发到 PyPI（只需 1 条 publisher） |
 | [liorium-cli](../packages/liorium-cli/README.md) | 官方命令行 Agent：core 工具 + 记忆 + 技能 + 待办 + 子代理 + 流式渲染（工具全部来自 realm） |
@@ -49,6 +50,7 @@ graph LR
 | 文档 | 一句话 |
 |---|---|
 | [EXTENDING](EXTENDING.md) | 写自定义 Realm / Middleware / 入站调度（`Bucket` / `Flag`）/ model_factory / 工具，以及常见坑 |
+| [AGILE](AGILE.md) | Agile 模块作者 API、常驻 worker、`onPush` 与 `equeue` |
 | [API](API.md) | 扩展点的精确签名（`RealmContext`、`RealmManager`、`Bucket`、`Flag`、`VfsMount` …） |
 | [ARCHITECTURE](ARCHITECTURE.md) | 一个回合发生了什么、模块地图、realm 装配与 dirty 刷新流程 |
 | [design/INTERFACES.md](design/INTERFACES.md) | 冻结的公共契约与文件所有权（实现者必读） |
@@ -69,6 +71,7 @@ graph LR
 | [design/event-stream.md](design/event-stream.md) | 事件流原生：`push()` / `stream()` / `Bucket` / `Flag` / 常驻 worker / 终态帧 / bucket 使用指南；2026-11-12 实现 |
 | [design/frontend.md](design/frontend.md) | Frontend 扩展点：非侵入附件、`ConversationHandle`、`Inbound`/`Outbound` 信封、realm 帧直通、工厂模式与变量；2026-11-18 已实现 |
 | [design/pool.md](design/pool.md) | Agent 池（森林）：`pool.json`、会话路由、`AgentPool` API、差量 reload、微信 iLink 落地与 `liorium-gateway`；2026-11-18 已实现 |
+| [design/avatar-live-speech.md](design/avatar-live-speech.md) | Live2D 语音交互实现契约：gateway 动态挂载、Processor、TTS/ASR、AvatarRealm/VAD、`/ws` 协议 v1、四个 npm 库与默认 live 页面（Composer / 快捷栏 / 单气泡）；2026-11-24 实现，2026-11-26 对齐 FaustBot 交互 |
 | [design/scheduler.md](design/scheduler.md) | 单执行位（`ExecSlot`）+ bucket 队列；历史决策与 2026-11-12 的删除清单 |
 | [design/realm-scope.md](design/realm-scope.md) | realm 实例作用域 `instance_scope`（`agent` / `tree`）与两条强制不变式；2026-11-08 实现 |
 | [design/subagent-state.md](design/subagent-state.md) | 子代理名册与正文落盘、`interrupted` 状态、重启后接着对话；2026-11-08 实现 |
@@ -78,7 +81,7 @@ graph LR
 | [plans/2026-11-14-agent-profile.md](plans/2026-11-14-agent-profile.md) | Agent Profile：JSON/Pydantic 装配配方、realm 自组装、模型池生命周期、CLI 取代 config（2026-11-14 定稿） |
 | [tests/test_architecture.py](../tests/test_architecture.py) | 架构守卫：依赖方向、禁词、命名空间包约定、禁止裸 `asyncio.create_task` |
 
-| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 20 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
+| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 24 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
 
 各模块的职责与最小示例见模块（workspace 包）README：
 [liorium-core](../packages/liorium-core/README.md) ·
@@ -98,7 +101,15 @@ graph LR
 [liorium-frontend-base](../packages/liorium-frontend-base/README.md) ·
 [liorium-pool](../packages/liorium-pool/README.md) ·
 [liorium-frontend-wechat](../packages/liorium-frontend-wechat/README.md) ·
-[liorium-gateway](../packages/liorium-gateway/README.md)。
+[liorium-gateway](../packages/liorium-gateway/README.md) ·
+[liorium-processor](../packages/liorium-processor/README.md) ·
+[liorium-speech](../packages/liorium-speech/README.md) ·
+[liorium-avatar-interact](../packages/liorium-avatar-interact/README.md)。
+
+浏览器端（npm workspaces，独立发布）：
+[liorium-avatar-render](../packages/liorium-avatar-render/README.md) ·
+[liorium-speech-web](../packages/liorium-speech-web/README.md) ·
+[liorium-msg-render](../packages/liorium-msg-render/README.md)。
 
 ## 术语表
 

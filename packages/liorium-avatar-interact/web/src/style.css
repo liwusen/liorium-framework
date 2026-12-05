@@ -1,0 +1,52 @@
+/* live 页面外壳：舞台铺满视口，控件由 liorium-chat-ui 负责。 */
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  background:
+    radial-gradient(circle at 78% 18%, rgba(63, 107, 232, 0.14), rgba(63, 107, 232, 0) 55%),
+    radial-gradient(circle at 16% 82%, rgba(229, 68, 71, 0.1), rgba(229, 68, 71, 0) 60%),
+    linear-gradient(180deg, #f7f9fd 0%, #eef3fa 100%);
+}
+
+.live {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  z-index: 1;
+}
+
+.stage {
+  position: absolute;
+  inset: 0;
+  touch-action: none;
+}
+
+.stage canvas {
+  display: block;
+}
+
+.stage-hint {
+  position: absolute;
+  left: 50%;
+  top: 22px;
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 8px 14px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.9);
+  border: 1px solid var(--faust-line, rgba(190, 201, 217, 0.78));
+  color: var(--faust-muted, #647086);
+  font-size: 12px;
+  box-shadow: 0 12px 28px rgba(32, 55, 91, 0.12);
+}
+
+.file-input {
+  display: none;
+}

@@ -22,6 +22,10 @@ graph TD
     pool["liorium-pool<br/>AgentPool / pool.json / 差量 reload"]
     wechat["liorium-frontend-wechat<br/>iLink Bot 客户端 / 每会话前端"]
     gateway["liorium-gateway<br/>liorium-gateway CLI"]
+    httpm["liorium.frontend.http<br/>HttpMountRegistry / DynamicDispatcher"]
+    proc["liorium-processor<br/>Processor / worker / manager"]
+    speech["liorium-speech<br/>TTS/ASR provider / GPT-SoVITS"]
+    avatar["liorium-avatar-interact<br/>AvatarRealm / VadProcessor / AvatarFrontend"]
     agent["liorium-agent<br/>LioriumAgent / runtime / realm / scheduler"]
     cli["liorium-cli<br/>REPL / 斜杠命令 / 子代理事件"]
 
@@ -57,6 +61,15 @@ graph TD
     pool --> frontend
     wechat --> frontend
     gateway --> pool
+    gateway --> frontend
+    speech --> core
+    speech --> proc
+    avatar --> speech
+    avatar --> proc
+    avatar --> realmbase
+    avatar --> frontend
+    avatar --> pool
+    avatar --> agent
     cli --> agent
     cli --> provider
     cli --> profile
@@ -97,11 +110,28 @@ realm 类并校验其 `Config`，然后把一份声明编译成 `AgentSpec` + re
 `liorium-gateway`（第 17 个包）只是命令行外壳：`--check` 校验或常驻运行，信号触发
 反序停机，退出码 `0` / `1` / `2`。三者都不改 Agent 的公共面。
 
+2026-11-24 新增的四块（Live2D 语音交互，契约见
+[`design/avatar-live-speech.md`](design/avatar-live-speech.md)）：
+
+- `liorium-processor`（第 18 个包）：子进程计算框架，**不依赖任何 `liorium.*`**，也没有
+  内置 Processor。worker 用脚本路径拉起，setup marker + 配置指纹决定是否重跑。
+- `liorium-speech`（第 19 个）：TTS/ASR 统一接口与实现。只依赖 `core` + `processor`，
+  **不** import `agent` / `realm_base` / `frontend`；GPT-SoVITS 是它管理的外部服务。
+- `liorium-avatar-interact`（第 20 个）：`AvatarRealm`（六个表演工具 + 交互分级 + 只读
+  `avatar://`）+ `VadProcessor`（`NAME="VAD"`）+ `AvatarFrontend`（FastAPI 子应用、`/ws`
+  协议 v1、`/tts` `/asr` `/vad`），外加不依赖 gateway 的 `liorium-avatar` 独立进程入口。
+- `liorium.frontend.http`（`liorium-frontend-base` 内的子模块）：进程级挂载表与常驻 ASGI
+  分发器。gateway 根应用启动期冻结，前端在运行期挂/卸自己的子应用；顶层不 import fastapi。
+
+浏览器侧是四个独立发布的 npm 库（`liorium-chat-ui` / `liorium-avatar-render` /
+`liorium-speech-web` / `liorium-msg-render`）与一个默认 live 页面
+（`packages/liorium-avatar-interact/web/`），构建产物作为 Python 包数据分发。
+
 `tests/test_architecture.py` 用 AST 守这条线：core 只依赖标准库；任何包不许 import
-旧后端模块或旧插件系统；能力包之间互不依赖；裸 `asyncio.create_task` 只允许在
-`liorium/realm_base/base.py`（`RealmTaskScope`）、`cli/subagents.py`（CLI 宿主自己托管的
-事件监控任务）、`frontend/base.py`（前端受管任务）与 `frontend_wechat/client.py`
-（iLink 长轮询）四处。
+旧后端模块或旧插件系统；能力包之间互不依赖；裸 `asyncio.create_task` 只允许在白名单文件
+（realm 作用域、CLI/gateway 宿主任务、前端受管任务、core-tool 的 Runner/Job 泵、
+`liorium.processor` 的父/子进程泵）——完整清单见该文件的
+`ASYNCIO_CREATE_TASK_WHITELIST`，加一项都要写清为什么它没有 realm 可挂。
 
 > 2026-11-06 决策：能力包（`liorium-core-tool` / `liorium-memory` / `liorium-skills` /
 > `liorium-mcp`）**可以** import `liorium.agent` 的 realm 契约（取消反向依赖禁令，

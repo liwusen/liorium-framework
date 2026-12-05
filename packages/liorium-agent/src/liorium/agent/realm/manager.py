@@ -180,6 +180,38 @@ class RealmManager:
             artifacts=self._artifacts,
         )
 
+    def _capability_resolver(self) -> Callable[[str], Any]:
+        """``ctx.capability()`` 的解析器：按 ``<realm_id>.<capability>`` 取提供方能力。
+
+        权限判断（``requires``）在 ``RealmContext.capability`` 里先做一遍；这里负责
+        "提供方还在不在、有没有这个能力"。停用 / 启动失败的提供方**明确报错**，
+        不返回过期的能力对象 —— Agile 的 ``execute`` 代理正依赖这一点。
+        """
+
+        def resolve(name: str) -> Any:
+            realm_id, _, key = str(name).partition(".")
+            provider = self._records.get(realm_id)
+            if provider is None:
+                raise RealmError(f"能力 {name!r} 的提供方 realm {realm_id!r} 未装配")
+            if provider.state != "running":
+                detail = f"（{provider.error}）" if provider.error else ""
+                raise RealmError(
+                    f"能力 {name!r} 的提供方 realm {realm_id!r} 当前状态 "
+                    f"{provider.state!r}，不可用{detail}"
+                )
+            collect = getattr(provider.instance, "capabilities", None)
+            if not callable(collect):
+                raise RealmError(f"realm {realm_id!r} 没有提供能力（未实现 capabilities()）")
+            table = collect() or {}
+            if key not in table:
+                raise RealmError(
+                    f"realm {realm_id!r} 没有能力 {key!r}"
+                    f"（可用: {sorted(str(item) for item in table)}）"
+                )
+            return table[key]
+
+        return resolve
+
     # ------------------------------------------------------------------
     # 装配
     # ------------------------------------------------------------------
@@ -355,6 +387,8 @@ class RealmManager:
                     if self._harness_factory is not None
                     else None
                 ),
+                requires=tuple(getattr(instance, "requires", ()) or ()),
+                capability_resolver=self._capability_resolver(),
             )
             ctx.state.load()
             # tree 级实例整棵树只有一份：它的 ctx 绑根 Agent，per-Agent 端口必须拒绝。

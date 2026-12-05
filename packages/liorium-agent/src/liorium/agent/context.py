@@ -74,6 +74,20 @@ class ContextChannel:
     def peek_pending(self) -> list[ContextItem]:
         return list(self._pending)
 
+    def remove_input(self, input_id: str) -> ContextItem | None:
+        """按 ``meta["input_id"]`` 摘除一条待物化项（手工 mute 用）。
+
+        返回被摘除的项；不存在返回 ``None``。只摘一条（同 id 在通道里本来也只有一条）。
+        """
+        target = str(input_id or "")
+        if not target:
+            return None
+        for index, item in enumerate(self._pending):
+            if str(item.meta.get("input_id") or "") == target:
+                del self._pending[index]
+                return item
+        return None
+
     # -- 登记 -----------------------------------------------------------
 
     def record_materialized(

@@ -3,12 +3,15 @@
 逐包列出**公开面**（`__all__`）的签名、语义与关键不变量。签名逐字抄自
 `packages/*/src/**`；列为「子模块导出」的名字不在包的顶层 `__all__` 里，导入路径写在条目上。
 默认值与「不变量」都以源码为准，本文与代码冲突时以代码为准。
+Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末尾附录列它的公开名字。
 
 约定：
 
-- 17 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 17 个目录
+- 24 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 24 个目录
   各自是可编辑安装的命名空间包；发布版把它们打进同一个 wheel，`liorium/__init__.py` 提供
   `__version__`。两种情况下的导入路径完全一致；
+- 浏览器端四个 npm 库（`liorium-chat-ui` / `liorium-avatar-render` / `liorium-speech-web` /
+  `liorium-msg-render`）不在这 24 个模块里，见 [§19](#19-npm-四个包浏览器端)；
 - 所有 dataclass 都是 frozen（除 `RealmContext`、`RealmRecord`、`ToolRuntime` 等运行期对象）；
 - 「不变量」是本仓库用测试钉住的行为（`tests/test_architecture.py`、`tests/test_event_contract.py` 等）。
 
@@ -1623,3 +1626,244 @@ resolve_entries(entries, *, source, resolve_source, validate_config)
 request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/pool.md) §8。
 `outbox` 是工作区里的相对目录（默认 `outbox`）：回合结束后其中的文件会被上传发送并删除；
 置空串关闭。斜杠命令 `/help` `/status` `/clear` `/compact` `/stop` 由前端本地处理。
+
+## 15. `liorium-frontend.http`（2026-11-24，gateway 动态挂载）
+
+`from liorium.frontend.http import ...`。顶层不 import fastapi（`mount_router` 内惰性导入），
+所以 `liorium-frontend-base` 的依赖不变。
+
+| 名字 | 签名 | 语义与不变量 |
+|---|---|---|
+| `ASGIApp` | `Callable[[dict, Callable, Callable], Awaitable[None]]` | 标准 ASGI 可调用；`Mount`/子应用都满足 |
+| `HttpMount` | `prefix` / `owner` / `app` / `retired` / `inflight` / `enter()` / `exit()` | 一次挂载；`enter()` 在 retired 后返回 `False`（调用方按 404 处理） |
+| `HttpMountRegistry` | `mount_app(prefix, app, *, owner) -> HttpMount`（async） | 启动子应用 lifespan 后才进表；同名前缀冲突抛 `ValueError`（消息带占用者 owner） |
+| | `mount_router(prefix, router, *, owner) -> HttpMount`（async） | 把 `APIRouter` 包成独立 `FastAPI` 子应用再挂载 |
+| | `unmount(mount)` / `unmount_owner(owner)` / `close_all()`（async） | retired → 等在途归零（`drain_timeout`，默认 5s）→ 退出 lifespan（只一次）→ 删表项 |
+| | `snapshot() -> Mapping[str, HttpMount]` | `MappingProxyType` 只读快照；请求热路径无锁 |
+| | `lookup(path) -> HttpMount \| None` | 最长前缀 + 段边界；跳过 retired |
+| `DynamicDispatcher` | `DynamicDispatcher(registry)`，`await dispatcher(scope, receive, send)` | 改写 `path`/`root_path` 后转发；未命中 `404 {"detail":"not found"}` |
+| `get_registry` / `bind_loop` / `reset_registry` | `get_registry() -> HttpMountRegistry`；`bind_loop(loop)`；`reset_registry()`（测试） | 进程单例；跨线程挂载依赖 `bind_loop` 登记 uvicorn 的 loop，未登记抛 `RuntimeError` |
+
+前缀规则：`/` 开头、非空、无尾斜杠、无 `..` 段。gateway 的固定路由
+`/healthz` / `/gateway/status` / `/gateway/mounts` 与 `/f` 分发器见
+`liorium-gateway/http_host.py`。
+
+## 16. `liorium.processor`（2026-11-24，第 18 个包）
+
+从 FaustBot 迁入（MIT，见仓库 `NOTICE`）。**不依赖任何 `liorium.*`，也没有内置 Processor。**
+
+### 16.1 定义与注册
+
+| 名字 | 签名 | 语义 |
+|---|---|---|
+| `Processor` | 类属性 `NAME` / `DATA_DIR` / `SETUP_VERSION` / `SETUP_TIMEOUT=1800` / `START_TIMEOUT=300` / `STOP_TIMEOUT=15` / `INVOKE_TIMEOUT=None` / `LOG_BUFFER=500` | 一类计算的类定义；`start`/`invoke` 必须实现 |
+| | `setup(ctx)` / `start(ctx)` / `invoke(ctx, data)` / `stop(ctx)` / `setup_fingerprint(config)` | `setup` 一次性（下载/量化），指纹变化会重跑；`invoke` 在 worker 内串行执行 |
+| `ProcessorContext` | `name` / `data_dir` / `config`；`log(msg, level="INFO")` / `read_marker()` / `write_marker(fp)` | 子进程内上下文；日志变成 `LogMsg` 帧回流父进程 |
+| `register_processor` | `register_processor(cls, name=None, *, owner="builtin", loader=None, source_file=None) -> str` | 名字重复/类不合法立即抛 `ProcessorError`；`owner` 用于 `unregister_owner` |
+| `processor` | `@processor("VAD")` | 装饰器形式 |
+| `get_processor` / `list_processors` / `registered_names` / `unregister` / `unregister_owner` | — | 注册表查询与摘除（父/子进程共用） |
+| `resolve_data_dir` / `read_setup_marker` / `write_setup_marker` / `SETUP_MARKER_NAME` | `resolve_data_dir(name, override)`；marker 文件 `setup.json` | 数据目录默认 `<data_root>/processors/<NAME>` |
+
+### 16.2 调用
+
+| 名字 | 签名 | 语义 |
+|---|---|---|
+| `invoke_processor` | `await invoke_processor(name, data, *, requirer, config=None, timeout=None, wait_timeout=None)` | 借 lease → 等就绪 → `invoke` → 归还；配置冲突抛 `ProcessorConfigMismatchError` |
+| `processor_status` | `processor_status(name) -> dict` | 未注册抛 `ProcessorNotFoundError` |
+| `get_processor_manager` | `get_processor_manager() -> ProcessorManager` | 进程单例；`bind_loop(loop)` 决定 worker 所在 loop（未登记时退回首次调用者的 loop） |
+| `ProcessorManager` | `handle(name)` / `require(name, requirer, *, config=None)` / `status()` / `await prune(timeout=37.0, whitelist=None)` / `await prune_loop()` / `await shutdown()` | 按名字单例管理 worker；`prune` 回收闲置 handle |
+| `ProcessorLease` | `await acquire()` / `release()` / `await wait_until_ready(timeout=None)` / `await invoke(data, timeout=None)` / `await get_log(...)`；支持 `async with` | 一次引用；重复 acquire/release 抛 `ProcessorLeaseError` |
+| `ProcessorHandle` | `await wait_until_ready()` / `await invoke()` / `status()` / `await get_log()` | 状态机：`starting` → `ACTIVE` → `stopping`；崩溃后下一次 `invoke` 抛 `ProcessorCrashedError` |
+| `PruneReport` | `timeout` / `items` / `as_dict()` | 一次回收的结果 |
+
+### 16.3 配置与错误
+
+| 环境变量 | 默认 | 说明 |
+|---|---|---|
+| `LIORIUM_HOME` | `~/.liorium` | 数据根的上层 |
+| `LIORIUM_PROCESSOR_DATA` | `$LIORIUM_HOME/data` | ProcessorData 根 |
+| `LIORIUM_PROCESSOR_PRUNE_INTERVAL` | `300` | 闲置扫描间隔（秒；`0` 关闭） |
+| `LIORIUM_PROCESSOR_IDLE_TIMEOUT` | `600` | 无引用多久后回收 |
+| `LIORIUM_PROCESSOR_WORKER_CWD` | `Path.cwd()` | worker 子进程的工作目录 |
+
+错误层级：`ProcessorError` → `NotFound` / `StartError(last_error, logs)` / `NotReady` /
+`TimeoutError(phase)` / `CrashedError(exit_code)` / `ConfigMismatch` /
+`InvokeError(error_type, traceback_text)` / `LeaseError` / `FrameError`。
+
+## 17. `liorium.speech`（2026-11-24，第 19 个包）
+
+只依赖 `liorium.core` 与 `liorium.processor`；**不** import agent / realm_base / frontend。
+
+| 名字 | 签名 | 语义 |
+|---|---|---|
+| `AudioResult` | `tuple[bytes, str]` | `(音频字节, MIME)` |
+| `Transcript` | `Transcript(text, language=None, raw=None)` | ASR 结果；无语音时 `text=""` |
+| `load_config` / `save_config` / `config_path` | `load_config(path=None) -> SpeechConfig`；`save_config(cfg, path=None)`；`config_path() -> Path` | 默认 `$LIORIUM_HOME/speech.json`（`LIORIUM_SPEECH_CONFIG` 覆盖）；保存是原子写 + 0600 |
+| `synthesize` | `await synthesize(text, lang=None, *, config=None) -> AudioResult` | 按 `config.tts.provider` 分派；`lang` 缺省回落 `tts.gpt_sovits.prompt_language` |
+| `transcribe` | `await transcribe(audio, *, filename, mime, config=None) -> Transcript` | 空音频抛 `SpeechConfigError`；本地引擎走 `ASR` Processor |
+| `get_tts` | `get_tts(name, config=None) -> TTSProvider` | `TTSProvider` 只需 `name` + `await synthesize(text, lang)` |
+| `register_asr_processor` | `register_asr_processor()` | 幂等注册 `ASRProcessor`（`NAME="ASR"`） |
+
+provider 名：TTS `gpt-sovits|edge|openai|mimo|deepseek|faustbot_cloud`；ASR
+`funasr|whisper|openai|mimo|deepseek|faustbot_cloud`。配置字段与默认值见 `config.py`（各小节
+`extra="forbid"`）；`masked_view()` 给 CLI 用，密钥打码。
+
+错误：`SpeechError` → `SpeechConfigError`（配置缺失/非法）/ `SpeechNetworkError`（连不上或
+非 2xx）/ `SpeechRateLimitError`（429 重试耗尽）/ `SpeechUnavailableError`（可选依赖未装、
+服务未跑）。
+
+CLI `liorium-speech`：`config show|set`、`doctor [--json]`、`gpt-sovits
+status|install|upgrade|verify|remove`、`tts start|stop|status`；退出码 0/1/2/3。
+
+## 18. `liorium.avatar_interact`（2026-11-24，第 20 个包）
+
+Live2D 语音交互：表演 realm、VAD Processor、live 页面前端与独立进程入口。契约细节见
+[`design/avatar-live-speech.md`](design/avatar-live-speech.md) §5–§8。
+
+### 18.1 `AvatarRealm`
+
+| 成员 | 值 / 签名 | 说明 |
+|---|---|---|
+| `id` | `"avatar"` | realm id 与 WS `avatar.*` 消息前缀一致 |
+| `state_scope` / `instance_scope` | `"agent"` / `"agent"` | 每个 Agent 一份 |
+| `mounts()` | `{"/avatar": VfsMount(readonly=True)}` | 三个只读节点：`capabilities.json` / `interactions.json` / `README.md`（不参与搜索） |
+| `on_message(message)` | `async on_message(RealmMessage) -> str` | 认 `avatar.report_capabilities` / `avatar.interaction` / `avatar.get_state`；未知动作抛 `RealmError` |
+| 工具 | `listAvatarCapabilities()` / `setAvatarEmotion(emotion, intensity=0.6)` / `setAvatarExpression(name, hold_seconds=3.0)` / `playAvatarMotion(name, hold_seconds=None)` / `setAvatarParameters(facs, hold_seconds=3.0)` / `clearAvatarPerformance(scope="all")` | 返回 `{"status":"ok","command","applied","clamped","hold_ms"}` 或 `{"status":"error","error",...}`；名字与 FaustBot 一致 |
+
+不变量：能力缓存 120s 过期（缺失/过期时 `ctx.emit("avatar.request_capabilities")`，5s 节流）；
+hold 夹到 `[0, 30]` 秒；FACS 值夹到 `[-1, 1]`；交互 ring buffer 50 条、TTL 120s；
+light（`tap`/`hover`）只 `ctx.inject`，heavy（`multi_tap`/`long_press`/`stroke`）先
+`ctx.interrupt("avatar_interaction")`（有回合时）再 `ctx.push(bucket="major")`。
+
+### 18.2 `VadProcessor`
+
+`NAME="VAD"`；`invoke({"audio": bytes})` → `{"probability": float, "is_speech": bool}`；
+帧长 512 samples @16k（小端 float32）；threshold 默认 0.5，`config["threshold"]` 可覆盖；
+数据目录默认 `<data_root>/processors/VAD`，`config["data_dir"]` 可覆盖。
+`register_vad_processor() -> str` 幂等注册；缺 torch/torchaudio 时 `setup`/`start` 报
+`pip install 'liorium[vad]'`。VAD 不可用时 WS 连接保持，逐帧回
+`{"probability":0,"is_speech":false,"error":...}`，每 30s 退避重试（与 Faust 一致）。
+
+### 18.3 `AvatarFrontend`
+
+`AvatarConfig`（`extra="forbid"`）：`http_prefix="/avatar/${conversation}"`、`public_url`、
+`token`、`models_dir="~/.liorium/models/live2d"`、`default_model`、`cubism_core_path`、
+`tts_provider`、`asr_provider`、`vad=VadConfig{enabled=True,threshold=0.5}`、
+`max_message_bytes=65536`、`allowed_origins=[]`、`background=""`、`ptt_mode=False`、
+`tts_refer_wav` / `tts_prompt_text` / `tts_prompt_language`（空串不覆盖 `speech.json`）、
+`attachments_max_files=10`、`attachments_max_bytes=25MiB`、`attachments_ttl_seconds=600`。
+
+生命周期：`on_start` 生成/读取 token → `register_vad_processor()` →
+`get_registry().mount_router(prefix, build_router(self), owner="avatar:<conversation>")` →
+`spawn` 事件泵、realm 泵与附件清理（每 60s）；`on_stop` 通知客户端（notice + close 1001）
+→ 取消未决 ack → 清空附件暂存 → `unmount_owner`。
+`page_url(origin=None)` 给页面地址（`public_url` > `LIORIUM_GATEWAY_PORT` > 相对地址）；
+`cubism_core_url(root_path)` 在配置了本地 Core 时返回 `<root_path>/api/cubism-core`。
+
+| 路由 | 认证 | 说明 |
+|---|---|---|
+| `GET /` | token | 成功时写 cookie `liorium_avatar_token`（`SameSite=Lax`）；缺构建产物返回构建指引 |
+| `GET /assets/*` / `GET /models/*` | cookie / token | 路径 `resolve()` 后必须在根内（`..`、绝对路径、符号链接越界都拒绝） |
+| `GET /api/models` | token | `{"models":[...相对路径], "default": ...}` |
+| `GET /api/cubism-core` | token | 配置了本地 Core 才 200，否则 404 |
+| `POST /api/quick/{action}` | token | 广播 `avatar.command` 等首个页面回执（3s）；无客户端/超时 → 409 `{ok:false,reason:"no_client"}` / `"timeout"`；未知 action 404；PTT 未开启 409 `ptt_disabled` |
+| `GET /api/commands?q=` | token | 斜杠补全：命令 + `/skill:`（`handle.list_vfs("/skills")`，未挂 realm 时空）+ 模型项 |
+| `GET /api/usage` | token | `{model,context_tokens,context_window,compact_threshold,context_ratio,context_stale,totals}`；无会话 503 |
+| `POST /api/attachments` | token | multipart `file`（可多个）→ 暂存 + 元数据；超过数量/单文件上限 413 |
+| `POST /api/message` | token | `{text, attachment_ids?, message_id?}` → 直接投递（`/skill:` 与外部脚本用）；附件缺失 410 |
+| `GET /api/status` | token | `{agent, tools, usage}`（`/status` 的等价 REST） |
+| `POST /api/session/clear` | token | 清空对话（`/clear` 的等价 REST） |
+| `POST /api/session/compact` | token | 压缩上下文，返回 `{ok}`（`/compact` 的等价 REST） |
+| `GET /healthz` | 无 | `{"status":"ok","conversation":...}` |
+| `WS /ws` | token + Origin | 协议 v1；首帧必须 `hello{version:1}`；客户端新增 `command`（`id/name/args`）与 `user_message.attachment_ids`，服务端新增 `command_result` |
+| `POST /tts` | token | `{"text","lang"}` → 音频 bytes；`SpeechError` → 502 |
+| `POST /asr` | token | multipart `file` → `{"status":"ok","text":...}` |
+| `WS /vad` | token | 2048 字节帧 → `{"probability","is_speech"}`；坏帧 close 1003；关闭时释放 lease |
+
+`build_router(frontend) -> APIRouter`；`ClientConn(queue, name, stop_code)` 是广播出口
+（队列 256，满时丢最旧）。`AvatarFrontend.request_command(command, payload, timeout=3.0)`
+给 REST 用（注册 future → 广播 → 等首个回执）；WS `command` 走 `broadcast_command` +
+`ws_acks` 映射，避免在收帧循环里等回执。
+
+quick action 表（`quick.py`，`/api/quick`、斜杠命令共用）：`asr.toggle|on|off`、`stop`、
+`motion.random`、`ptt.down|up`、`model.set`、`emotion.set`、`expression.set`、`motion.play`、
+`facs.set`、`say`、`md`。斜杠命令表在 `commands.py`：`/help /clear /compact /session
+/status /stop /asr /model /motion /expression /emotion /facs /say /md /skill:`。
+
+附件生命周期：`POST /api/attachments` 写 `<home>/tmp/attachments/<conversation>/<uuid>__<name>`
+（`LIORIUM_AVATAR_TMP` 可覆盖 tmp 根）；发送时按 id 读回、包成 `Attachment(kind,name,mime,data)`
+交给 `deliver`（正文不再拼附件提示，`deliver` 自己追加 `[附件] <uri>`），投递成功即删；
+超过 TTL 由后台任务清理。多会话前缀唯一性在 `AgentPool.load` 阶段校验
+（`_check_http_prefixes`，重复/非法字符直接 `PoolConfigError`）。
+
+### 18.4 CLI `liorium-avatar`
+
+```
+liorium-avatar --profile PATH [--conversation NAME] [--host 127.0.0.1] [--port 8090]
+               [--log-level LEVEL] [--check]
+```
+
+`--check` 用临时 pool 校验 profile 并打印会话/前端/模型路径（不联网、不起服务）。
+运行态自建 `HttpMountRegistry` + 根 FastAPI（`/healthz` + `/f` 分发器）+ uvicorn
+（`workers=1`），不依赖 `liorium.gateway`。
+
+## 19. npm 四个包（浏览器端）
+
+| 包 | 导出 | 说明 |
+|---|---|---|
+| `liorium-avatar-render` | `AvatarStage`（Vue 组件）、`createAvatarStage`、`Live2DAdapter`、`WebSocketTransport`、`createCustomTransport`、`createPerformanceLayer`、`MotionTokenStream`、`parseMotionTokens`、`loadCubismCore`、`DEFAULT_CUBISM_CORE_URL`、`deriveFallbackProfile`、`loadProfile`、`PERFORMANCE_LIMITS`、`clampHoldMs` + 类型 | 自包含入口把 pixi / soullink 打进包；`liorium-avatar-render/peer` 同名导出但依赖全部 external；`style.css` 单独导出。舞台新增 `getModelBounds` / `isPointOnModel` / `getModelPosition` / `setModelPosition` / `getModelScale` / `setModelScale(0.1–2)` / `resetModelPosition` / `enableModelDrag({persistKey, storage, minVisibleRatio=0.6})` |
+| `liorium-chat-ui` | `Composer`、`QuickBar`、`ResultBubble`、`StatusDock`、`SlashAutocomplete` + `formatUsage` / `formatTokenCount` / `clampToViewport` / `createSessionStore` / `attachDrag` / `ICONS` + 类型 | Vue 3 组件（`peerDependencies: vue ^3.5`），纯展示 + 事件，不碰网络；保留 Faust 的 `#textChatBar` / `#modelQuickController` / `#asrBubble` / `#statusDock` ID，每页单实例；`style.css` 含 `--faust-*` 令牌 |
+| `liorium-speech-web` | `TtsSplitter` / `createChunker` / `demoSplit` / `tokenLength`、`createTtsQueue`、`createAudioPlayer`、`createMicCapture` / `DEFAULT_VAD_CONFIG` / `encodeWav` / `resampleFloat32`、`createSpeechController` / `useSpeech` / `setVueLifecycleHooks`、`createMotionTokenExtractor` / `extractMotions` / `stripMotionTokens` + 类型 | 端点 `tts` / `asr` / `vad` 默认相对路径；不直接连聊天 WS |
+| `liorium-msg-render` | `renderEntryHtml`、`renderEntriesHtml`、`patchEntryNode`、`entryKey`、`entryHash`、`formatBubbleText`、`formatToolValue`、`summarizeToolCall`、`renderMarkdown`、`sanitizeHtml`、`hydrateMermaid`、`summarizeToolArgs`、`escapeHtml` + 类型 | 条目渲染内核（无 Vue 组件）：条目 `{id, role, type, text?, meta?, ts?, pending?}`；`type` 是 `text` / `md` / `reasoning` / `tool` / `compact` / `error` 之一；`style.css` 只含代码复制与 mermaid 占位 |
+
+页面装配：`liorium-avatar-interact/web` 的 `App.vue` 用 `WebSocketTransport` +
+`createAvatarStage` + `createSpeechController`，把状态以 props 传给 chat-ui 四件套；
+舞台**不订阅** transport，所有 `avatar.command` 由页面执行并回 `command_result`
+（快捷栏按键走 `POST /api/quick/<action>`，PTT 走本地即时路径）。
+
+`createSpeechController` 的关键选项：`endpoints`、`lang`、`chunkIdealTokens=30`、
+`vad{threshold,silenceMs,minSpeechMs,prerollMs}`、`mic`、`tts`、`abortStopsMic` 与回调
+`onUserText` / `onAssistantDelta` / `onChunkStart({motions,text,index})` / `onAnalyser` /
+`onState` / `onVadProbability` / `onError`。终态必须 `await endTurn()`（内部
+`TtsSplitter.flush()`），用户打断用 `abort()`。
+
+## 附录：`liorium.agile`（2026-12-04）
+
+Agile 是**运行期自建模块**的能力包，作者 API 与 FaustBot 的 `agile_base` 兼容。
+完整行为（目录布局、worker 协议、`onPush` 决策、muted 摘要、迁移工具）见
+[`AGILE.md`](AGILE.md)；这里只列公开名字。
+
+```python
+from liorium.agile import (
+    AgileRealm, AgileRuntime, AgileWorker,
+    AgileModule, AgileContext, AgileStorage,
+    AgileHookBase, AgileHookType, build_invoker,
+    Continue, Mute, Escalate, PushEntry, NodeView,
+    BUCKETS, format_digest,
+)
+```
+
+- `AgileRealm`：`id="agile"`、`requires=["core"]`、`instance_scope="agent"`；
+  `prompt_fragment()` 描述管理入口；`tools()` 提供 `agileOperate`。
+  `on_message` 未实现（不接受宿主消息）。
+- `AgileRealm.ctx.capability("core.execute")`：core realm 提供的
+  `ExecuteModuleRegistry`；注册表在 core 停用后清空，调用明确失败。
+- `AgileRuntime`：`start()` / `close()`、`install(name, source)`、`load` / `reload` /
+  `unload` / `enable` / `disable`、`set_limit(name, value)`、`list_status()`、
+  `format_status(name)`、`format_overview()`、`logs_text(name, level)`。
+  配置：`dir` / `max_inflight` / `max_restarts` / `start_timeout` /
+  `digest_interval` / `max_escalate_bucket`。
+- `AgileModule` 装饰器：`vfsContentFunc(path, cacheStrategy="cache@10", description="")`、
+  `vfsWriteHook(path)`、`vfsEditHook(path)`、`registerInterval(seconds)`、
+  `onloadHook()`、`onunloadHook()`、`onPush()`；每个模块必须导出
+  `get_agile_module() -> AgileModule`。
+- `AgileContext`（worker 内）：`vfs_write` / `vfs_read_text` / `vfs_write_symbolic` /
+  `vfs_set_write_handler` / `vfs_set_edit_handler` / `vfs_delete` / `push` /
+  `event_fire` / `log` 家族 / `processor` / `processor_status` / `storage`（同步 KV）。
+- `Continue` / `Mute(reason="", group="muted")` / `Escalate(bucket="major", reason="")`：
+  `onPush` 的三种决策；`Escalate` 只升不降，默认上限 `MAJOR`。
+- `equeue`（execute 代理，注册到 core 的 `execute` 注册表）：
+  `await equeue.list()`、`await equeue.mute(id, reason=..., group=...)`。
+- `agent.set_push_gateway()` / `agent.push_internal()` / `agent.queues` /
+  `agent.on_mute()` / `agent.add_queue_source()`：宿主端口（`RealmHostPort` 上同名方法），
+  能力包不需要直接 import agent。

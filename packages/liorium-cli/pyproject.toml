@@ -19,6 +19,8 @@ classifiers = [
 ]
 dependencies = [
     "liorium-agent[core,memory-vector,skills,todo]",
+    # Agile 模块能力包：CLI 默认装配（每模块一个常驻子进程，空载不启动 worker）。
+    "liorium-agile",
     "liorium-provider-manager[all]",
     # 装配配方：CLI 从 profile 编译出 spec / realm 工厂 / 模型池（2026-11-14）。
     "liorium-profile",
@@ -33,6 +35,7 @@ liorium-cli = "liorium.cli.app:main"
 
 [tool.uv.sources]
 liorium-agent = { workspace = true }
+liorium-agile = { workspace = true }
 liorium-core = { workspace = true }
 liorium-vfs = { workspace = true }
 liorium-core-tool-realm = { workspace = true }

@@ -63,6 +63,17 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     "liorium-mcp": {"liorium.core", "liorium.vfs", "liorium.mcp", "liorium.agent", "liorium.realm_base"},
     # 只写 realm 的能力包：core + vfs（可写挂载）+ 契约包，**不**需要 agent。
     "liorium-todo-realm": {"liorium.core", "liorium.vfs", "liorium.realm_base"},
+    # Agile 能力包：需要 agent 的 push gateway / 队列端口、core_tool 的 execute 注册表、
+    # processor 的转发（2026-12-04，docs/plans/2026-12-04-agile-module-migration.md）。
+    "liorium-agile": {
+        "liorium.core",
+        "liorium.vfs",
+        "liorium.realm_base",
+        "liorium.agent",
+        "liorium.core_tool",
+        "liorium.processor",
+        "liorium.agile",
+    },
     # 触发器能力包：同样只认 core / vfs / 契约包；四档优先级用字符串交给 ctx.push。
     "liorium-trigger": {
         "liorium.core",
@@ -100,7 +111,7 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     # 具体通道：只依赖契约层（不碰 pool，也不碰 agent 内部）。
     "liorium-frontend-wechat": {"liorium.frontend", "liorium.frontend_wechat"},
     # 命令行外壳：只依赖 pool。
-    "liorium-gateway": {"liorium.pool", "liorium.gateway"},
+    "liorium-gateway": {"liorium.core", "liorium.frontend", "liorium.pool", "liorium.gateway"},
     # 灵动窗口：一个包内 frontend + realm + 传输 hub；只认契约层与 core/vfs。
     "liorium-nimble": {
         "liorium.core",
@@ -108,6 +119,24 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
         "liorium.realm_base",
         "liorium.frontend",
         "liorium.nimble",
+    },
+    # 2026-11-24：子进程 Processor 框架从 FaustBot 迁入；不依赖任何 liorium.*。
+    "liorium-processor": {"liorium.processor"},
+    # 语音能力包：只许 core + processor（计划 §5.1 / §16）。
+    "liorium-speech": {"liorium.core", "liorium.processor", "liorium.speech"},
+    # Live2D 交互：realm + frontend + speech，允许 agent（能力包）。
+    "liorium-avatar-interact": {
+        "liorium.agent",
+        "liorium.core",
+        "liorium.frontend",
+        # VAD 由 avatar-interact 提供，跑在 processor 子进程里（计划 §6.2 / D8）。
+        "liorium.processor",
+        # 独立 CLI（liorium-avatar）用单 route 的 AgentPool 起一个会话（计划 §6.3）。
+        "liorium.pool",
+        "liorium.realm_base",
+        "liorium.speech",
+        "liorium.vfs",
+        "liorium.avatar_interact",
     },
 }
 
@@ -145,6 +174,24 @@ ASYNCIO_CREATE_TASK_WHITELIST = frozenset(
         # 负责（docs/plans/2026-11-21-jobs-remove-protocol.md）。
         "packages/liorium-core-tool/src/liorium/core_tool/jobs/manager.py",
         "packages/liorium-core-tool/src/liorium/core_tool/jobs/process.py",
+        # 子进程 Processor 框架（FaustBot 迁入）：父进程要托管「一个 handle 的启动/停止/
+        # 控制通道/泵」这些没有 realm 可挂的任务，worker 进程内同理
+        # （docs/plans/2026-11-24-avatar-live-speech.md §4）。
+        "packages/liorium-processor/src/liorium/processor/manager.py",
+        "packages/liorium-processor/src/liorium/processor/worker.py",
+        # Gateway 是宿主：uvicorn 的 serve() 占住当前协程，停机信号只能由旁路任务
+        # 观察 should_exit（docs/plans/2026-11-24-avatar-live-speech.md §3.3）。
+        "packages/liorium-gateway/src/liorium/gateway/http_host.py",
+        # avatar 的 WS 连接处理：`receive` 与广播队列要同时等（asyncio.wait），
+        # 两个长期复用的任务在 finally 里取消；它们属于单个 ASGI 连接，没有
+        # realm/前端生命周期可挂（docs/plans/2026-11-24-avatar-live-speech.md §6.4）。
+        "packages/liorium-avatar-interact/src/liorium/avatar_interact/app.py",
+        # Agile 的 worker 监督 / 控制通道读泵 / RPC 服务任务，生命周期由
+        # AgileRuntime.close() 负责（与 ProcessorManager 同类：宿主服务，没有 realm 可挂）；
+        # worker.py 是独立进程自己的 loop，根本不在 Agent 里
+        # （docs/plans/2026-12-04-agile-module-migration.md §4.1）。
+        "packages/liorium-agile/src/liorium/agile/runtime.py",
+        "packages/liorium-agile/src/liorium/agile/worker.py",
     }
 )
 
@@ -162,11 +209,18 @@ TEXT_SUFFIXES = frozenset(
 
 
 def package_dirs() -> list[Path]:
-    """``packages/<name>``（只保留带 ``src`` 的，按名字排序保证消息稳定）。"""
+    """``packages/<name>`` 里**有 Python 源码**的包（``src/liorium``），按名字排序。
+
+    npm 库（``liorium-chat-ui`` / ``liorium-avatar-render`` / ``liorium-speech-web`` /
+    ``liorium-msg-render``）也在 ``packages/`` 下、也有 ``src/``，但它们是 TypeScript 包，
+    依赖方向由各自的 ``package.json`` 约束，不该被 Python 守卫当成"零 .py 文件的 Python 包"。
+    """
     return sorted(
         path
         for path in PACKAGES.iterdir()
-        if path.is_dir() and (path / "src").is_dir() and not path.name.startswith(".")
+        if path.is_dir()
+        and (path / "src" / "liorium").is_dir()
+        and not path.name.startswith(".")
     )
 
 

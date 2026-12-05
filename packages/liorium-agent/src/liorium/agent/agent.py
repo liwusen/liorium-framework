@@ -32,6 +32,7 @@ from liorium.core.types import ContextItem, Event, ev_input
 from liorium.vfs.fs import VirtualFileSystem
 
 from .context import ContextChannel
+from .queue import AgentQueues, MutedRecord, PushGateway, QueueSource
 from .realm.base import RealmMessage, TurnInfo
 from .realm.harness_port import AgentHarnessPort
 from .realm.hooks import hook_middleware
@@ -230,6 +231,54 @@ class LioriumAgent:
         self._inbox = Inbox(batch_window=batch_window, env_interval=env_interval)
         self._hub = EventHub()
         self._worker = TurnWorker(self, inbox=self._inbox, hub=self._hub)
+        # 入站闸门 / 队列来源（2026-12-04）：Agile 的 onPush 与 equeue 都挂在这里。
+        self._push_gateway: PushGateway | None = None
+        self._queue_sources: dict[str, QueueSource] = {}
+        self._mute_listeners: list[Callable[[MutedRecord], None]] = []
+        self._queues = AgentQueues(self)
+
+    # ------------------------------------------------------------------
+    # 入站闸门 / 队列端口（2026-12-04）
+    # ------------------------------------------------------------------
+
+    @property
+    def queues(self) -> AgentQueues:
+        """``equeue.list()`` / ``equeue.mute()`` 的宿主实现（能力包转发用）。"""
+        return self._queues
+
+    def set_push_gateway(self, gateway: PushGateway | None) -> None:
+        """安装 / 摘除入站闸门（Agile 的 onPush）。``None`` ⇒ 恢复原路径。"""
+        if gateway is not None and not hasattr(gateway, "submit"):
+            raise TurnError("push gateway 需要实现 submit(entry) -> bool")
+        self._push_gateway = gateway
+
+    @property
+    def push_gateway(self) -> PushGateway | None:
+        return self._push_gateway
+
+    def add_queue_source(self, source: QueueSource) -> None:
+        """登记一个可查询 / 可撤回的 pending 来源（``source.name`` 唯一）。"""
+        name = str(getattr(source, "name", "") or "").strip()
+        if not name:
+            raise TurnError("queue source 需要非空 name")
+        if name in self._queue_sources and self._queue_sources[name] is not source:
+            raise TurnError(f"queue source {name!r} 已登记")
+        self._queue_sources[name] = source
+
+    def remove_queue_source(self, name: str) -> None:
+        self._queue_sources.pop(str(name or "").strip(), None)
+
+    def on_mute(self, listener: Callable[[MutedRecord], None]) -> Callable[[], None]:
+        """登记「有条目被 mute」的监听器；返回注销函数（Agile 写 VFS / 摘要用）。"""
+        self._mute_listeners.append(listener)
+
+        def _remove() -> None:
+            try:
+                self._mute_listeners.remove(listener)
+            except ValueError:
+                pass
+
+        return _remove
 
     # ------------------------------------------------------------------
     # 属性
@@ -680,43 +729,116 @@ class LioriumAgent:
         节奏控制（什么时候该开口）**不属于 Core**：VTuber 场景由适配器自己的合批
         缓冲 + 开口闸门在 ``push`` 之前完成（定稿 §10）。
         """
+        entry = self._make_entry(
+            text,
+            id=id,
+            bucket=bucket,
+            flags=flags,
+            origin=origin,
+            timeout=timeout,
+            context=context,
+        )
+        self._submit_entry(entry)
+
+    def push_internal(
+        self,
+        text: str,
+        *,
+        id: str,
+        bucket: Bucket = Bucket.MAJOR,
+        flags: Flag = Flag.NONE,
+        origin: str = "user",
+        timeout: float | None = None,
+        context: Sequence[ContextItem] = (),
+    ) -> None:
+        """宿主内部投递：**绕过** push gateway（Agile 的 muted 摘要用它，避免自我 mute）。
+
+        语义与 :meth:`push` 完全一致，只是不经过 ``onPush``。公开 API 仍然只有
+        ``push()``：这条路径不面向外部调用方。
+        """
+        entry = self._make_entry(
+            text,
+            id=id,
+            bucket=bucket,
+            flags=flags,
+            origin=origin,
+            timeout=timeout,
+            context=context,
+        )
+        self._deliver_entry(entry)
+
+    def _make_entry(
+        self,
+        text: str,
+        *,
+        id: str,
+        bucket: Bucket,
+        flags: Flag,
+        origin: str,
+        timeout: float | None,
+        context: Sequence[ContextItem],
+    ) -> Entry:
+        """校验并构造 Entry（``push`` / ``push_internal`` / gateway 共用）。"""
         if self._closed:
             raise TurnError("agent 已 close，不能 push()")
         if not self._started or self._graph is None:
             raise TurnError("agent 未 start()，不能 push()")
         if not id:
             raise ValueError("push() 的 id 不能为空")
-
         bucket = Bucket(bucket)
         flags = Flag(flags)
         if flags & Flag.AUTO and bucket is Bucket.IMMEDIATE:
             raise ValueError("Flag.AUTO 与 Bucket.IMMEDIATE 互斥")
-        items = tuple(context)
-
-        if flags & Flag.AUTO and bucket is Bucket.MAJOR and self._worker.turn_running:
-            # AUTO + 忙碌 ⇒ 注入当前回合的 context（安全点物化），不开新回合。
-            self._worker.forget_delivered(id)
-            self.context_channel.queue(
-                [ContextItem(source=origin, text=text, meta={"input_id": id}), *items]
-            )
-            self._hub.publish(ev_input(id, "accepted"))
-            return
-
-        entry = Entry(
+        return Entry(
             id=id,
             text=text,
             bucket=bucket,
             flags=flags,
             origin=origin,
             timeout=timeout,
-            context=items,
+            context=tuple(context),
         )
+
+    def _submit_entry(self, entry: Entry) -> None:
+        """入站闸门：gateway 接管就返回，否则立刻按原路径投递。
+
+        gateway 自己抛错 ⇒ 记日志 + **原路径投递**（fail-open，不静默吞事件）。
+        """
+        gateway = self._push_gateway
+        if gateway is not None:
+            try:
+                if gateway.submit(entry):
+                    return
+            except Exception as exc:  # noqa: BLE001 - 网关故障不许吃掉入站事件
+                log.error("push gateway 失败，按原路径投递: %s: %s", entry.id, exc, exc_info=exc)
+        self._deliver_entry(entry)
+
+    def _deliver_entry(self, entry: Entry) -> None:
+        """原有投递逻辑：``AUTO`` 忙碌注入 / Inbox 入队 / 生命周期帧。"""
+        bucket = entry.bucket
+        flags = entry.flags
+        if flags & Flag.AUTO and bucket is Bucket.MAJOR and self._worker.turn_running:
+            # AUTO + 忙碌 ⇒ 注入当前回合的 context（安全点物化），不开新回合。
+            self._worker.forget_delivered(entry.id)
+            self.context_channel.queue(
+                [
+                    ContextItem(
+                        source=entry.origin,
+                        text=entry.text,
+                        meta={"input_id": entry.id},
+                    ),
+                    *entry.context,
+                ]
+            )
+            self._hub.publish(ev_input(entry.id, "accepted"))
+            return
+
         outcome = self._inbox.push(entry)
-        self._hub.publish(ev_input(id, "accepted" if outcome == "accepted" else "dropped"))
+        self._hub.publish(ev_input(entry.id, "accepted" if outcome == "accepted" else "dropped"))
         if outcome != "accepted":
             return
         # 同 id 复用（旧的已物化 / 已被替换）：新条目要有自己的 input.delivered。
-        self._worker.forget_delivered(id)
+        self._worker.forget_delivered(entry.id)
         self._worker.wake()
         if bucket is Bucket.IMMEDIATE and self._worker.turn_running:
             self._worker.notify_immediate()

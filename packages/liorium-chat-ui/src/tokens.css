@@ -1,0 +1,48 @@
+/* Faust 同款亮色令牌（frontend/styles.css:6-29）。 */
+:root {
+  --faust-panel: rgba(249, 251, 254, 0.9);
+  --faust-panel-strong: rgba(255, 255, 255, 0.94);
+  --faust-line: rgba(190, 201, 217, 0.78);
+  --faust-text: #1a2433;
+  --faust-muted: #647086;
+  --faust-accent: #e54447;
+  --faust-accent-strong: #d83f42;
+  --faust-blue: #3f6be8;
+  --faust-blue-soft: rgba(63, 107, 232, 0.12);
+  --faust-panel-edge: rgba(255, 255, 255, 0.72);
+  --faust-shadow: 0 16px 38px rgba(32, 55, 91, 0.16);
+  --chat-ui-font:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Noto Sans',
+    'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+body {
+  position: relative;
+  color: var(--faust-text);
+  font-family: var(--chat-ui-font);
+}
+
+body::before,
+body::after {
+  content: '';
+  position: fixed;
+  pointer-events: none;
+  z-index: 0;
+  filter: blur(16px);
+}
+
+body::before {
+  top: 18px;
+  right: 20px;
+  width: 240px;
+  height: 240px;
+  background: radial-gradient(circle, rgba(229, 68, 71, 0.12), rgba(229, 68, 71, 0) 68%);
+}
+
+body::after {
+  left: 18px;
+  bottom: 18px;
+  width: 320px;
+  height: 220px;
+  background: radial-gradient(circle, rgba(63, 107, 232, 0.1), rgba(63, 107, 232, 0) 70%);
+}

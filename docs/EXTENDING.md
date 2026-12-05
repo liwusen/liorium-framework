@@ -882,3 +882,39 @@ make.Config = Config                 # 加载期校验，工厂只在启动期�
 装配与启停由 `liorium.pool` 负责（`pool.json` → `AgentPool`），命令行外壳是
 `liorium-gateway`。单测可以用假的 `ConversationHandle`（只需要 `events` / `outbound` /
 `deliver` 三个方法），不需要起真 Agent。
+
+### 8.1 HTTP 前端：挂到 gateway 的 `/f` 分发器（2026-11-24）
+
+需要网页/WS 的前端**不要**自己起 uvicorn（会和 gateway 抢端口、reload 时重启监听）。
+把 `APIRouter` 交给进程级挂载表，由 gateway 的固定分发器转进来：
+
+```python
+from fastapi import APIRouter
+from liorium.frontend.http import get_registry
+
+
+class MyFrontend(FrontendBase):
+    id = "mine"
+
+    async def on_start(self, handle):
+        router = APIRouter()
+
+        @router.get("/healthz")
+        async def healthz():
+            return {"status": "ok"}
+
+        self._mount = await get_registry().mount_router(
+            "/mine/alice", router, owner=f"mine:{handle.conversation}"
+        )
+
+    async def on_stop(self):
+        await get_registry().unmount_owner(f"mine:{self.spec.conversation}")
+```
+
+- 对外地址是 `<分发器前缀><挂载前缀>`（gateway 的分发器前缀是 `/f`）；
+  `get_registry().url_path(prefix)` 会帮你补上这一段；
+- `mount_app` 会启动子应用自己的 lifespan，`unmount` 会等在途请求排空（默认 5s）后关闭；
+- 挂载/卸载必须在 uvicorn 的 loop 上：宿主启动期调用 `bind_loop(loop)` 之后，其它线程里的
+  调用会被 `run_coroutine_threadsafe` 投过去；
+- 不要改根应用的路由表（启动期冻结），也不要 import gateway——只依赖
+  `liorium.frontend.http`。参考实现：`liorium.avatar_interact.frontend`。

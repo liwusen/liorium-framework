@@ -20,6 +20,7 @@ from liorium.core.errors import (
     VfsReadOnlyError,
 )
 from liorium.core.types import Binary, Image, Text, content_kind, content_size
+from liorium.core_tool.runner.modules import ExecuteModuleError
 from liorium.core_tool.runtime import ToolRuntime, vfs_display
 from liorium.vfs import VfsNode
 
@@ -69,9 +70,12 @@ class BridgeService:
     def __init__(self, runtime: ToolRuntime, harness: Any = None) -> None:
         self._runtime = runtime
         self._harness = harness if harness is not None else runtime.harness
+        self._modules = runtime.execute_modules
         self._methods = {
             "tool.list": self.tool_list,
             "tool.call": self.tool_call,
+            "execute.modules.names": self.execute_modules_names,
+            "execute.module.call": self.execute_module_call,
             "vfs.stat": self.vfs_stat,
             "vfs.exists": self.vfs_exists,
             "vfs.list": self.vfs_list,
@@ -159,6 +163,40 @@ class BridgeService:
     @staticmethod
     def _join(base: str, name: str) -> str:
         return posixpath.join(base.rstrip("/") or "/", name)
+
+    # ------------------------------------------------------------------
+    # execute 模块代理（2026-12-04）
+    # ------------------------------------------------------------------
+
+    def _require_modules(self) -> Any:
+        if self._modules is None:
+            raise BridgeError(
+                "modules_unavailable",
+                "当前 ToolRuntime 没有 execute 模块注册表（能力包未装配）",
+            )
+        return self._modules
+
+    async def execute_modules_names(self, params: Mapping[str, Any]) -> Any:
+        del params
+        return self._require_modules().names()
+
+    async def execute_module_call(self, params: Mapping[str, Any]) -> Any:
+        name = _require_str(params, "module")
+        method = _require_str(params, "method")
+        args = params.get("args") or []
+        kwargs = params.get("kwargs") or {}
+        if not isinstance(args, (list, tuple)):
+            raise BridgeError("bad_request", "execute.module.call 的 args 必须是数组")
+        if not isinstance(kwargs, Mapping):
+            raise BridgeError("bad_request", "execute.module.call 的 kwargs 必须是对象")
+        try:
+            return await self._require_modules().call(name, method, list(args), dict(kwargs))
+        except ExecuteModuleError as exc:
+            raise BridgeError("module_error", str(exc)) from exc
+        except Exception as exc:  # noqa: BLE001 - 模块自己的异常也要变成可读错误帧
+            raise BridgeError(
+                "module_error", f"{type(exc).__name__}: {exc}"
+            ) from exc
 
     # ------------------------------------------------------------------
     # tool

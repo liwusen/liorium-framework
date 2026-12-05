@@ -28,3 +28,11 @@ __dev__/
 .env.local
 .env.*.local
 !.env.example
+
+# ── 浏览器端 npm workspaces（2026-11-24）──
+# 依赖与构建产物不入库；默认 live 页面的构建产物由 CI 复制到
+# packages/liorium-avatar-interact/src/liorium/avatar_interact/web/ 后随包发布。
+node_modules/
+/packages/*/dist/
+/test-results/
+/playwright-report/

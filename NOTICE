@@ -1,0 +1,33 @@
+Liorium — 第三方来源与授权说明
+==============================
+
+本仓库的 Python 包 `liorium.processor`（发行名 `liorium-processor`）从其原始项目
+FaustBot 的 `backend/faust_backend/processors/` 迁移而来。
+
+原始来源
+--------
+- 项目：FaustBot（作者 allenlee）
+- 路径：`backend/faust_backend/processors/{base,manager,worker,protocol,registry,plugin_api,errors}.py`
+- 版权：Copyright (c) FaustBot authors
+
+授权
+----
+原作者已授权将上述代码以 MIT 许可证并入本仓库并随 `liorium` 发行。
+FaustBot 原仓库中该部分代码按 GPL 发布；本仓库中的版本按 MIT 发布，
+并保留本说明作为来源与授权记录。
+
+改动
+----
+- 去掉 `faust_backend.core.{config,log,frontend.api}` 依赖，改用
+  `liorium.processor.settings` 与标准库 `logging`；
+- 不包含任何内置 Processor（`builtin/vad.py`、`builtin/ocr.py`、`builtin/omnijev.py` 未迁移）；
+- VAD / FunASR / Whisper 的 Processor 实现在 `liorium.speech` 与 `liorium.avatar_interact` 中，
+  按各自包的方式注册。
+
+其它第三方依赖
+--------------
+- `@soullink-emotion/*`（npm）：MIT
+- `pixi.js`、`pixi-live2d-display`：MIT
+- Live2D Cubism Core：专有许可，**不随本仓库或发行包分发**；默认由浏览器从官方 CDN 加载，
+  用户也可通过 `cubism_core_path` 指向自己合法获取的本地文件。
+- Live2D 模型：不随包分发，由用户自行提供。

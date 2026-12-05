@@ -30,6 +30,15 @@ from .entries import (
     resolve_entries,
 )
 from .handle import ConversationHandle, iter_outbound
+from .http import (
+    ASGIApp,
+    DynamicDispatcher,
+    HttpMount,
+    HttpMountRegistry,
+    bind_loop,
+    get_registry,
+    reset_registry,
+)
 from .protocol import Frontend
 from .types import (
     Attachment,
@@ -40,8 +49,10 @@ from .types import (
 )
 
 __all__ = [
+    "ASGIApp",
     "Attachment",
     "ConversationHandle",
+    "DynamicDispatcher",
     "Frontend",
     "FrontendBase",
     "FrontendBinding",
@@ -49,8 +60,13 @@ __all__ = [
     "FrontendEntryError",
     "FrontendSpec",
     "FrontendStatus",
+    "HttpMount",
+    "HttpMountRegistry",
     "Inbound",
     "Outbound",
+    "bind_loop",
+    "get_registry",
     "iter_outbound",
+    "reset_registry",
     "resolve_entries",
 ]

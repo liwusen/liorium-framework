@@ -157,16 +157,20 @@ def _run_cell(code: str, cwd: str | None, env: dict, loop: asyncio.AbstractEvent
     return "ok", 0
 
 
-def _install_bridge(ns: dict) -> None:
+def _install_bridge(ns: dict):
     """把 ``liorium_bridge`` 的同步代理包成 async 代理注入命名空间。
 
     同步 HTTP 调用放线程里执行，避免阻塞内核事件循环；模块缺失（例如独立单测）时
     不注入，用户代码会得到 NameError（而不是一个静默失败的空对象）。
+
+    2026-12-04：额外注入能力包模块代理（``agile`` / ``equeue``）与通用
+    ``modules`` 命名空间。代理是**惰性**的（每次访问才发 RPC），因此 execute 启动后
+    再注册的模块同样可用；返回的 refresh 在每个 cell 前同步顶层名字（best effort）。
     """
     try:
         import liorium_bridge as bridge  # type: ignore[import-not-found]
     except Exception:
-        return
+        return None
 
     class _AsyncProxy:
         def __init__(self, target):
@@ -180,11 +184,61 @@ def _install_bridge(ns: dict) -> None:
 
             return call
 
+    class _ModuleProxy:
+        def __init__(self, name: str):
+            self._name = str(name)
+
+        def __getattr__(self, method: str):
+            if method.startswith("_"):
+                raise AttributeError(method)
+
+            async def call(*args, **kwargs):
+                return await asyncio.to_thread(
+                    bridge.module_call, self._name, method, args, kwargs
+                )
+
+            return call
+
+        def __repr__(self) -> str:
+            return f"<agile-module {self._name!r}>"
+
+    class _ModulesProxy:
+        def __getattr__(self, name: str):
+            if name.startswith("_"):
+                raise AttributeError(name)
+            return _ModuleProxy(name)
+
+        def __getitem__(self, name: str):
+            return _ModuleProxy(name)
+
+        def __contains__(self, name: str) -> bool:
+            try:
+                return str(name) in bridge.module_names()
+            except Exception:
+                return False
+
     ns["tool"] = _AsyncProxy(bridge.tool)
     ns["vfs"] = _AsyncProxy(bridge.vfs)
     ns["harness"] = _AsyncProxy(bridge.harness)
     ns["artifacts"] = _AsyncProxy(bridge.artifacts)
     ns["BridgeError"] = bridge.BridgeError
+    ns["modules"] = _ModulesProxy()
+
+    _BUILTIN = {"tool", "vfs", "harness", "artifacts", "BridgeError", "modules"}
+
+    def refresh() -> None:
+        """把当前注册的模块名注入顶层（已有的用户变量不覆盖）。"""
+        try:
+            names = bridge.module_names()
+        except Exception:
+            return
+        for name in names:
+            if name in _BUILTIN or name in ns:
+                continue
+            ns[name] = _ModuleProxy(name)
+
+    refresh()
+    return refresh
 
 
 def main() -> int:
@@ -221,7 +275,7 @@ def main() -> int:
     loop = asyncio.new_event_loop()
     asyncio.set_event_loop(loop)
     ns: dict = {"__name__": "__main__", "__builtins__": builtins}
-    _install_bridge(ns)
+    refresh_modules = _install_bridge(ns)
     try:
         while True:
             try:
@@ -237,6 +291,9 @@ def main() -> int:
                 continue
             if kind != "cell":
                 continue
+            if refresh_modules is not None:
+                # execute 启动后新注册的能力包模块也要在顶层可见（惰性代理，代价一次 RPC）。
+                refresh_modules()
             cell_id = frame.get("id")
             _CELL_ACTIVE.set()
             try:

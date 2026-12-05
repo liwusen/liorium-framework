@@ -1,0 +1,52 @@
+[project]
+name = "liorium-agile"
+version = "0.3.1"
+description = "Liorium Agile 能力包：Agent 可编程模块（常驻子进程 / 协程 handler / 可编程 push）"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "liwusen" }]
+keywords = ["agent", "llm", "realm", "agile", "module", "framework"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Application Frameworks",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+]
+dependencies = [
+    "liorium-core",
+    "liorium-vfs",
+    "liorium-realm-base",
+    "liorium-agent",
+    # execute 的可编程模块代理（core realm 提供 registry 类型）。
+    "liorium-core-tool",
+    # AgileContext.processor 的宿主实现（import 期不加载，方法调用时才导入）。
+    "liorium-processor",
+]
+
+[tool.uv.sources]
+liorium-core = { workspace = true }
+liorium-vfs = { workspace = true }
+liorium-realm-base = { workspace = true }
+liorium-agent = { workspace = true }
+liorium-core-tool = { workspace = true }
+liorium-processor = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/liorium"]
+sources = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/liwusen/liorium-framework"
+Repository = "https://github.com/liwusen/liorium-framework"
+Documentation = "https://github.com/liwusen/liorium-framework/tree/main/docs"
+Changelog = "https://github.com/liwusen/liorium-framework/releases"
+Issues = "https://github.com/liwusen/liorium-framework/issues"

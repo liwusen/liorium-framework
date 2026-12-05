@@ -1,0 +1,28 @@
+{
+  "name": "liorium-web-workspace",
+  "private": true,
+  "type": "module",
+  "description": "Liorium 前端四个 npm 库 + 默认 live 页面的 workspace（Python 包在 pyproject.toml 里）",
+  "workspaces": [
+    "packages/liorium-chat-ui",
+    "packages/liorium-avatar-render",
+    "packages/liorium-speech-web",
+    "packages/liorium-msg-render",
+    "packages/liorium-avatar-interact/web"
+  ],
+  "scripts": {
+    "build": "npm run build -ws --if-present",
+    "test": "npm run test -ws --if-present",
+    "test:e2e": "playwright test",
+    "typecheck": "npm run typecheck -ws --if-present",
+    "clean": "node -e \"for (const w of ['packages/liorium-chat-ui','packages/liorium-avatar-render','packages/liorium-speech-web','packages/liorium-msg-render','packages/liorium-avatar-interact/web']) require('node:fs').rmSync(w + '/dist', { recursive: true, force: true })\""
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.49.1",
+    "@types/node": "^22.20.6",
+    "jsdom": "^25.0.1",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8"
+  }
+}

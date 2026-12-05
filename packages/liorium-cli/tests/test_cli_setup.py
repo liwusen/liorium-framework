@@ -414,7 +414,8 @@ def test_setup_profile_show_fills_defaults_and_masks(home: Path, capsys) -> None
     assert payload["exists"] is True and payload["valid"] is True
     assert shown["inbox"] == ".liorium-cli/agent"  # 默认值补齐
     assert shown["thinking"] == "medium"
-    assert shown["realms"][1]["config"]["embed"]["api_key"] != "sk-1234567890"
+    memory_entry = next(r for r in shown["realms"] if r["id"] == "memory")
+    assert memory_entry["config"]["embed"]["api_key"] != "sk-1234567890"
 
     # 人类可读输出同样打码
     assert cli_setup.main(["profile", "show"]) == 0

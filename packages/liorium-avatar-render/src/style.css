@@ -1,0 +1,21 @@
+/* liorium-avatar-render 组件样式：容器自适应父元素，画布铺满。
+   交互手势依赖 pointer 事件，禁止浏览器把拖动当成滚动/选中。 */
+.liorium-avatar-stage {
+  position: relative;
+  display: block;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.liorium-avatar-stage > canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}

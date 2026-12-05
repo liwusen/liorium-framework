@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -121,6 +122,7 @@ class AgentPool:
                 )
             inboxes[inbox] = route.conversation
             profiles[route.conversation] = profile
+        _check_http_prefixes(profiles)
         return profiles
 
     def _load_profile(self, route: PoolRoute) -> AgentProfile:
@@ -427,6 +429,40 @@ class AgentPool:
             registry = ProviderRegistry.load(path)
             self._registries[path] = registry
         return registry
+
+
+_PREFIX_CHARS = re.compile(r"^/[A-Za-z0-9._@/-]*$")
+
+
+def _check_http_prefixes(profiles: Mapping[str, AgentProfile]) -> None:
+    """跨会话校验前端 ``http_prefix``：唯一 + 字符集安全。
+
+    前缀在 ``pool.json`` 里允许引用 ``${conversation}`` / ``${inbox}``；同一 Gateway
+    上两个前端解析到同一前缀会让第二个挂载失败，所以加载期就拦下来。
+    """
+    seen: dict[str, str] = {}
+    for conversation, profile in profiles.items():
+        for binding in profile.frontend_bindings.values():
+            raw = str(binding.config.get("http_prefix", "") or "").strip()
+            if not raw:
+                continue
+            prefix = (
+                raw.replace("${conversation}", conversation)
+                .replace("${inbox}", conversation)
+                .rstrip("/")
+                or "/"
+            )
+            if not _PREFIX_CHARS.match(prefix) or "//" in prefix or ".." in prefix.split("/"):
+                raise PoolConfigError(
+                    f"会话 {conversation!r} 的 frontend {binding.id!r} "
+                    f"http_prefix 非法: {prefix!r}"
+                )
+            owner = seen.get(prefix)
+            if owner is not None:
+                raise PoolConfigError(
+                    f"http_prefix 冲突: 会话 {owner!r} 与 {conversation!r} 都解析到 {prefix!r}"
+                )
+            seen[prefix] = conversation
 
 
 def _read_pool_file(path: Path) -> PoolFile:

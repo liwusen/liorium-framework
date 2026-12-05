@@ -62,7 +62,7 @@ jobs:
       - name: Verify the distribution metadata
         run: uv run --no-project --with twine twine check --strict dist/*
 
-      - name: Verify the wheel ships all 12 modules
+      - name: Verify the wheel ships all 23 modules
         run: uv run --no-project python scripts/check_wheel.py dist/*.whl
 
       - name: Upload artifact

@@ -18,10 +18,14 @@ classifiers = [
 ]
 dependencies = [
     "liorium-pool",
+    "liorium-frontend-base",
+    "fastapi>=0.110,<1",
+    "uvicorn>=0.30,<1",
 ]
 
 [tool.uv.sources]
 liorium-pool = { workspace = true }
+liorium-frontend-base = { workspace = true }
 
 [build-system]
 requires = ["hatchling"]

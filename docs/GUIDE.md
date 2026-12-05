@@ -9,7 +9,7 @@
 ```powershell
 git clone https://github.com/liwusen/liorium-framework.git
 cd liorium-framework
-# 建 .venv 并安装 17 个模块（可编辑模式）+ 全部 extra
+# 建 .venv 并安装 24 个模块（可编辑模式）+ 全部 extra
 uv sync --all-packages --all-extras
 
 # 本机 PyPI 慢时用离线模式（依赖已缓存过才行）
@@ -19,7 +19,7 @@ uv sync --all-packages --all-extras --offline
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
-Python 3.11+。开发期 17 个模块各自是可编辑安装的**命名空间包**：每个模块只有
+Python 3.11+。开发期 24 个模块各自是可编辑安装的**命名空间包**：每个模块只有
 `packages/<包>/src/liorium/<sub>/__init__.py`，那些 `src/liorium/` 下没有 `__init__.py`
 （`tests/test_architecture.py` 会检查）；发布版则合并成**一个** `liorium` 发行版
 （`pip install "liorium[all]"`），导入前缀与下表完全一致。
@@ -46,6 +46,9 @@ liorium-cli --help
 | `liorium-provider-manager` | `liorium.provider` | Provider schema / 四种 API 格式 / 思考 / 模型构建 / `ChatModelPool` |
 | `liorium-profile` | `liorium.profile` | Agent Profile：`profile.json` → `AgentSpec` + realm 工厂表 + 模型池 |
 | `liorium-cli` | `liorium.cli` | 官方命令行 Agent（`liorium-cli` / `python -m liorium.cli`） |
+| `liorium-processor` | `liorium.processor` | 子进程计算框架：worker 握手 / lease / setup marker / 闲置回收（无内置 Processor） |
+| `liorium-speech` | `liorium.speech` | TTS/ASR 统一接口（GPT-SoVITS / Edge / OpenAI / MiMo / DeepSeek / Cloud，FunASR / Whisper）+ `liorium-speech` CLI |
+| `liorium-avatar-interact` | `liorium.avatar_interact` | Live2D 表演 realm + VAD Processor + live 页面前端（`liorium-avatar` CLI） |
 
 想先要一个能对话的成品，直接跑 CLI（真实模型、core 工具、记忆、技能、待办、子代理 ——
 工具全部由 realm 提供，Agent 本身不带工具）：

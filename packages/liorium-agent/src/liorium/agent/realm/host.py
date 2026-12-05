@@ -63,8 +63,9 @@ class RealmHostPort:
         auto: bool = False,
         origin: str = "",
         timeout: float | None = None,
+        context: Any = (),
     ) -> str:
-        """投入站条目，返回自动生成的条目 id。"""
+        """投入站条目，返回自动生成的条目 id（``context`` 可选附加 ContextItem）。"""
         try:
             bucket_value = Bucket(bucket)
         except ValueError as exc:  # 枚举的报错信息对 realm 作者不够直观
@@ -84,6 +85,7 @@ class RealmHostPort:
             flags=Flag.AUTO if auto else Flag.NONE,
             origin=origin or f"realm:{self._realm_id}",
             timeout=timeout,
+            context=tuple(context or ()),
         )
         return entry_id
 
@@ -94,6 +96,75 @@ class RealmHostPort:
     def turn_info(self) -> "TurnInfo | None":
         """当前回合身份；没有回合在跑时为 ``None``。"""
         return self._agent._worker.current_turn_info
+
+    # ------------------------------------------------------------------
+    # 队列 / 入站闸门（2026-12-04，Agile 能力包用；RealmHost 协议的**可选扩展**）
+    #
+    # 能力包通过 ``getattr(ctx.host, ...)`` 探测这些方法：独立宿主只实现四个主动推送
+    # 动作时，AgileRealm 会明确报"宿主不支持"，而不是静默降级。
+    # ------------------------------------------------------------------
+
+    @property
+    def closed(self) -> bool:
+        """Agent 是否正在关闭（网关在取消 / 停用时据此决定要不要 fail-open 投递）。"""
+        return bool(self._agent._closed)
+
+    @property
+    def queues(self) -> Any:
+        """``AgentQueues``（``equeue.list()`` / ``equeue.mute()`` 的宿主实现）。"""
+        return self._agent.queues
+
+    def set_push_gateway(self, gateway: Any) -> None:
+        """安装 ``agent.push()`` 的闸门（Agile onPush）。"""
+        self._agent.set_push_gateway(gateway)
+
+    def clear_push_gateway(self, gateway: Any) -> None:
+        """摘除闸门；只有仍是同一个对象时才摘（避免误摘新装上的）。"""
+        if self._agent.push_gateway is gateway:
+            self._agent.set_push_gateway(None)
+
+    def add_queue_source(self, source: Any) -> None:
+        self._agent.add_queue_source(source)
+
+    def remove_queue_source(self, name: str) -> None:
+        self._agent.remove_queue_source(name)
+
+    def on_mute(self, listener: Any) -> Any:
+        """登记 mute 监听器；返回注销函数。"""
+        return self._agent.on_mute(listener)
+
+    def deliver_entry(self, entry: Any) -> None:
+        """按原路径投递一条网关**已持有**的 Entry（Continue / Escalate 用）。"""
+        self._agent._deliver_entry(entry)
+
+    async def mark_muted(self, record: Any) -> None:
+        """发布一条网关已持有条目的 mute（``input.muted`` + 审计帧）。"""
+        await self._agent.queues.notify_recorded(record)
+
+    def push_internal(
+        self,
+        text: str,
+        *,
+        id: str,
+        bucket: str = "environment",
+        origin: str = "agile",
+        timeout: float | None = None,
+        context: Any = (),
+    ) -> None:
+        """宿主内部投递（绕过 onPush）；Agile 的 muted 摘要用它。"""
+        self._agent.push_internal(
+            text,
+            id=id,
+            bucket=Bucket(bucket),
+            origin=origin,
+            timeout=timeout,
+            context=tuple(context),
+        )
+
+    @property
+    def allow_immediate_escalation(self) -> bool:
+        """宿主是否授权 Agile Escalate 到 ``IMMEDIATE``（默认否）。"""
+        return bool(getattr(self._agent, "agile_allow_immediate", False))
 
 
 __all__ = ["RealmHostPort"]

@@ -82,6 +82,7 @@ class RealmHost(Protocol):
         auto: bool = False,
         origin: str = "",
         timeout: float | None = None,
+        context: Sequence["ContextItem"] = (),
     ) -> str: ...
 
     def interrupt(self, reason: str = "realm") -> bool: ...
@@ -223,6 +224,10 @@ class RealmContext:
     为什么是工厂：realm 在 ``start()`` 时早于主模型构建，而 ``apply()`` 换模型后
     不会重启 realm —— 固定实例必然过期。独立使用时为 ``None``（``ctx.model is None``）。
     """
+    requires: tuple[str, ...] = ()
+    """该 realm 声明的依赖（``Realm.requires`` 的副本；``capability()`` 的权限边界）。"""
+    capability_resolver: Callable[[str], Any] | None = field(default=None, repr=False)
+    """``capability()`` 的宿主解析器；由 ``RealmManager`` 注入，独立使用时为 ``None``。"""
 
     @property
     def log(self):
@@ -241,6 +246,36 @@ class RealmContext:
     def params(self) -> dict[str, Any]:
         """旧名只读别名（2026-11-14 起统一叫 ``config``）。"""
         return self.config
+
+    def capability(self, name: str) -> Any:
+        """取另一个 realm 提供的**能力对象**（2026-12-04；Phase 1）。
+
+        名字格式 ``<realm_id>.<capability>``（如 ``core.execute``）。规则写进契约：
+
+        - 只有 ``requires`` 里声明的 realm 的能力可取 —— 没声明就是配置错误，抛
+          ``RealmError``（不是 ``None``，静默降级会让依赖消失得无声无息）；
+        - 提供方 realm 必须处于 ``running``（停用 / 启动失败 ⇒ 明确报错）；
+        - 能力表由提供方 realm 的可选钩子 ``capabilities() -> dict[str, Any]`` 给出；
+        - 独立使用 ``RealmContext``（没有 manager）⇒ 没有解析器，抛 ``RealmError``。
+        """
+        text = str(name or "").strip()
+        realm_id, _, key = text.partition(".")
+        if not realm_id or not key:
+            raise RealmError(
+                f"realm {self.realm_id!r} 的 capability() 需要 '<realm_id>.<capability>'，收到 {name!r}"
+            )
+        allowed = tuple(self.requires or ())
+        if realm_id not in allowed:
+            raise RealmError(
+                f"realm {self.realm_id!r} 没有声明依赖 {realm_id!r}，不能取能力 {text!r}"
+                f"（requires={list(allowed)}）"
+            )
+        resolver = self.capability_resolver
+        if resolver is None:
+            raise RealmError(
+                f"realm {self.realm_id!r} 没有 capability 端口（独立使用 RealmContext 时不可用）"
+            )
+        return resolver(text)
 
     def spawn(
         self,
@@ -316,6 +351,7 @@ class RealmContext:
         auto: bool = False,
         origin: str | None = None,
         timeout: float | None = None,
+        context: Sequence[ContextItem] = (),
     ) -> str:
         """投一条入站条目，返回条目 id（``realm:<realm_id>:<n>``）。
 
@@ -327,6 +363,7 @@ class RealmContext:
         注入当前回合的安全点（``liorium.agent.Flag.AUTO``）。
 
         ``timeout`` 是消费截止时间（秒），过期的条目不会物化。
+        ``context`` 是该条目的附加 ``ContextItem``（2026-12-04，Agile 完整 push）；
         没有宿主时抛 ``RealmError``：它会改变 Agent 行为，静默失败比报错更糟。
         """
         if not isinstance(text, str) or not text.strip():
@@ -340,6 +377,9 @@ class RealmContext:
             "origin": origin or f"realm:{self.realm_id}",
             "timeout": timeout,
         }
+        items = tuple(context or ())
+        if items:
+            kwargs["context"] = items
         if auto:
             kwargs["auto"] = True
         return self.host.push(text, **kwargs)

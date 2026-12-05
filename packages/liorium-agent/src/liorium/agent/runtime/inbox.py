@@ -386,6 +386,26 @@ class Inbox:
         self._by_id.clear()
         return entries
 
+    def entries(self) -> list[Entry]:
+        """当前 pending 条目快照（队列序；只读用途）。"""
+        return list(self._entries)
+
+    def get(self, entry_id: str) -> Entry | None:
+        """按 id 取 pending 条目（不存在返回 ``None``）。"""
+        return self._by_id.get(str(entry_id or ""))
+
+    def remove(self, entry_id: str) -> Entry | None:
+        """按 id 原子摘除整条 pending 条目（含它自带的 context）；不存在返回 ``None``。
+
+        只碰队列结构：不发帧、不唤醒等待者 —— 审计与 ``input.muted`` 由调用方
+        （``AgentQueues``）发布，避免 Inbox 认识事件流。
+        """
+        entry = self._by_id.get(str(entry_id or ""))
+        if entry is None:
+            return None
+        self._remove(entry)
+        return entry
+
     async def wait(self, timeout: float | None = None) -> None:
         """等「有新条目 / 有条目被丢弃」的信号，或等 ``timeout`` 秒后返回。
 

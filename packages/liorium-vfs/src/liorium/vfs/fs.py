@@ -15,7 +15,7 @@ from __future__ import annotations
 import fnmatch
 import inspect
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from liorium.core.errors import (
     MountConflictError,
@@ -296,12 +296,17 @@ class VirtualFileSystem:
     # ------------------------------------------------------------------
 
     async def read(self, path: str) -> VfsContent | None:
-        """读节点内容；目录返回 None（目录用 ``list``），缺失抛 ``NodeNotFoundError``。"""
+        """读节点内容；目录返回 None（目录用 ``list``），缺失抛 ``NodeNotFoundError``。
+
+        锁只保护**解析**：``provider`` 是用户代码，可能在 await 期间回调本 VFS
+        （Agile / 能力包的动态节点），持锁 await 会自锁。
+        """
         async with self._lock.read_lock():
             found = self.resolve(path)
             if found.node.is_directory:
                 return None
-            return await resolve_content(found.node)
+            node = found.node
+        return await resolve_content(node)
 
     async def read_text(self, path: str) -> str:
         """读文本内容；非文本节点抛 ``VfsError``。"""
@@ -484,7 +489,15 @@ class VirtualFileSystem:
         return node, "/".join(parts[index:])
 
     async def write_async(self, path: str, content: VfsContent) -> str | None:
-        """写文件内容，但允许节点上的 async handler；返回 handler 的 ACK。"""
+        """写文件内容，但允许节点上的 async handler；返回 handler 的 ACK。
+
+        handler 是用户代码（能力包常常在写盘前后再调 VFS），所以锁只保护解析与
+        校验，``await handler`` 在锁外执行（否则 handler 里的 VFS 调用会自锁）。
+        """
+        handler: Callable[..., Any] | None = None
+        handler_node: VfsNode | None = None
+        container: VfsNode | None = None
+        rest = ""
         async with self._lock.write_lock():
             result = await self._delegate_to_mount(path, "write_async", (content,))
             if result is not _DELEGATED:
@@ -493,19 +506,24 @@ class VirtualFileSystem:
             if found is not None and found.node.has_write_handler and not found.node.is_directory:
                 if found.readonly or not found.node.writable:
                     raise VfsReadOnlyError(f"{path} 是只读节点")
-                ack = await maybe_await(found.node.write_handler(found.node, content))  # type: ignore[misc]
-                return ack if isinstance(ack, str) and ack else None
-            if found is None:
-                container, rest = self._deepest_existing(path)
-                if container is not None and container.create_handler is not None:
-                    if container.readonly or not container.writable:
-                        raise VfsReadOnlyError(f"{path} 位于只读节点 {container.name!r} 下")
-                    ack = await maybe_await(container.create_handler(container, rest, content))  # type: ignore[misc]
-                    return ack if isinstance(ack, str) and ack else None
-            return self._write_locked(path, content)
+                handler, handler_node = found.node.write_handler, found.node
+            elif found is None:
+                deepest, tail = self._deepest_existing(path)
+                if deepest is not None and deepest.create_handler is not None:
+                    if deepest.readonly or not deepest.writable:
+                        raise VfsReadOnlyError(f"{path} 位于只读节点 {deepest.name!r} 下")
+                    handler, container, rest = deepest.create_handler, deepest, tail
+            if handler is None and handler_node is None and container is None:
+                return self._write_locked(path, content)
+        assert handler is not None
+        if handler_node is not None:
+            ack = await maybe_await(handler(handler_node, content))  # type: ignore[misc]
+        else:
+            ack = await maybe_await(handler(container, rest, content))  # type: ignore[misc]
+        return ack if isinstance(ack, str) and ack else None
 
     async def edit(self, path: str, old: str, new: str, **kwargs: Any) -> None:
-        """按字符串替换编辑；投影节点走 ``edit_handler``。"""
+        """按字符串替换编辑；投影节点走 ``edit_handler``（handler 在锁外 await）。"""
         async with self._lock.write_lock():
             found = self.resolve(path)
             if found.node.is_directory:
@@ -513,17 +531,20 @@ class VirtualFileSystem:
             if found.readonly or not found.node.writable:
                 raise VfsReadOnlyError(f"{path} 是只读节点")
             if found.node.has_edit_handler:
-                await maybe_await(found.node.edit_handler(found.node, old, {"new": new, **kwargs}))  # type: ignore[misc]
-                return
-            content = await resolve_content(found.node)
-            if content is None:
-                raise VfsError(f"{path} 没有内容")
-            text = content_to_text(content)
-            if text is None:
-                raise VfsError(f"{path} 不是文本节点")
-            if old not in text:
-                raise VfsError(f"{path} 中找不到要替换的片段")
-            found.node.content = type(content)(text.replace(old, new, 1))  # type: ignore[call-arg]
+                handler, node = found.node.edit_handler, found.node
+            else:
+                handler, node = None, found.node
+                content = await resolve_content(node)
+                if content is None:
+                    raise VfsError(f"{path} 没有内容")
+                text = content_to_text(content)
+                if text is None:
+                    raise VfsError(f"{path} 不是文本节点")
+                if old not in text:
+                    raise VfsError(f"{path} 中找不到要替换的片段")
+                node.content = type(content)(text.replace(old, new, 1))  # type: ignore[call-arg]
+        if handler is not None:
+            await maybe_await(handler(node, old, {"new": new, **kwargs}))  # type: ignore[misc]
 
     async def mkdir(self, path: str) -> VfsNode:
         async with self._lock.write_lock():

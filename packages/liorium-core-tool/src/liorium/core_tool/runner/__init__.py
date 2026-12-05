@@ -3,6 +3,13 @@
 from __future__ import annotations
 
 from .pool import DefaultRunnerFactory, RunnerPool
+from .modules import (
+    ExecuteModuleError,
+    ExecuteModuleRegistry,
+    MethodTable,
+    ModuleMethodNotFound,
+    ModuleNotRegistered,
+)
 from .shell_plan import SHELL_CHOICES, ShellPlan, shell_plan
 from .models import (
     CompletedExecution,
@@ -22,8 +29,13 @@ __all__ = [
     "DefaultRunnerFactory",
     "ExecRequest",
     "ExecResult",
+    "ExecuteModuleError",
+    "ExecuteModuleRegistry",
     "Execution",
     "Language",
+    "MethodTable",
+    "ModuleMethodNotFound",
+    "ModuleNotRegistered",
     "Runner",
     "RunnerFactory",
     "RunnerPool",

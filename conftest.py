@@ -22,6 +22,9 @@ _REPO_ROOT = Path(__file__).resolve().parent
 # 测试一律不读开发机上的 .env：否则 LIORIUM_MODEL / LIORIUM_MEMORY_DIR 会串进断言，
 # 甚至把测试写进真实的记忆库。要测 .env 的用例自己传 --env-file。
 os.environ["LIORIUM_ENV_FILE"] = ""
+# 语音配置同理：开发机可能用 LIORIUM_SPEECH_CONFIG 指向真实 speech.json（含密钥、
+# 指向本机 GPT-SoVITS）；清空后 config_path() 会退回每个用例自己的 $LIORIUM_HOME。
+os.environ["LIORIUM_SPEECH_CONFIG"] = ""
 
 _PATHS = [
     *sorted(

@@ -41,6 +41,7 @@ __version__ = "0.3.0"
 
 from .agent import LioriumAgent
 from .context import ContextChannel
+from .queue import AgentQueues, MutedRecord, PushGateway, QueueItem, QueueSource
 from .realm import (
     BaseRealm,
     HookOutcome,
@@ -66,6 +67,7 @@ from .status import AgentStatus, ApplyResult, CacheEpoch, RealmStatus
 from .usage import UsageSnapshot
 
 __all__ = [
+    "AgentQueues",
     "AgentSpec",
     "AgentStatus",
     "ApplyResult",
@@ -82,6 +84,10 @@ __all__ = [
     "Inbox",
     "Limits",
     "ModelCall",
+    "MutedRecord",
+    "PushGateway",
+    "QueueItem",
+    "QueueSource",
     "Realm",
     "RealmContext",
     "RealmHost",

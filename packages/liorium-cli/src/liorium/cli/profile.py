@@ -22,6 +22,8 @@ PROFILE_NAME = "profile.json"
 """``~/.liorium/profile.json``；当前目录的 ``.liorium/profile.json`` 优先（G2）。"""
 
 CORE_REALM = {"id": "core", "source": "liorium.core_tool_realm:CoreToolRealm"}
+AGILE_REALM = {"id": "agile", "source": "liorium.agile:AgileRealm"}
+"""Agile 模块能力包（默认在 core 之后装配；空载不启动 worker、不改变 push）。"""
 MEMORY_REALM = {"id": "memory", "source": "liorium.memory:MemoryRealm"}
 SKILLS_REALM = {"id": "skills", "source": "liorium.skills:SkillsRealm"}
 TODO_REALM = {"id": "todo", "source": "liorium.todo_realm:TodoRealm"}
@@ -81,6 +83,7 @@ def default_profile(*, provider_file: str | None = None) -> dict[str, Any]:
         "toolsets": {},
         "realms": [
             dict(CORE_REALM),
+            dict(AGILE_REALM),
             dict(MEMORY_REALM),
             dict(SKILLS_REALM),
             dict(TODO_REALM),
@@ -175,7 +178,7 @@ def migrate_config_to_profile(
     if config.get("subagents", {}).get("enabled", True):
         realms.append(dict(SUBAGENTS_REALM))
 
-    profile["realms"] = [dict(CORE_REALM), *realms]
+    profile["realms"] = [dict(CORE_REALM), dict(AGILE_REALM), *realms]
     return profile
 
 
@@ -285,6 +288,7 @@ def set_realm_enabled(
 
 
 __all__ = [
+    "AGILE_REALM",
     "ASSEMBLY_KEYS",
     "CORE_REALM",
     "MEMORY_REALM",

@@ -2,6 +2,19 @@
 
 `execute` 在同一 Agent 内维护最多两个常驻会话：一个 Shell、一个 Python。
 
+需要运行脚本、测试、构建、安装命令，或在 Python 里调用 Agent 工具时使用。
+读写文件优先用 `read` / `write` / `edit`；需要独立后台任务用 `job`。
+
+## 何时使用
+
+- 运行项目脚本、测试、构建、格式化、包管理器命令；
+- 需要在 Python 里通过桥调用 `tool.*` / `vfs.*` / `harness.*` / `artifacts.*`；
+- 需要跨多次调用保留 Shell 变量、`cd` 或 Python 命名空间。
+
+不要用它绕开专用工具：读文件用 `read`，写文件用 `write` / `edit`，找内容用
+`search` / `find`。`execute` 只做前台执行，stdin 恒为 NUL/EOF；后台任务见
+`agent://docs/core/JOBS.md`。
+
 ## 参数
 
 ```python

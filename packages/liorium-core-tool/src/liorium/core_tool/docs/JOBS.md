@@ -3,6 +3,9 @@
 `job` 创建有限后台任务并立即返回。它永远启动独立进程，不复用 `execute` 的常驻
 Shell / Python 会话；任务只属于当前 Agent 生命周期。
 
+需要命令在后台继续跑、同时你还要继续做别的事时使用；需要前台结果或交互式会话时用
+`execute`。`job` 不支持 PTY / 交互式逐键终端 / named service / 重启 / 跨 Agent 存活。
+
 ## 参数
 
 ```python

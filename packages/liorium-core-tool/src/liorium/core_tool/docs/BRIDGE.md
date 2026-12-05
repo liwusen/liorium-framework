@@ -1,14 +1,8 @@
 # 桥（liorium-bridge）
 
-桥只存在于 `execute` 启动的进程里。宿主注入：
-
-```
-LIORIUM_BRIDGE_URL=http://127.0.0.1:<port>/rpc
-LIORIUM_BRIDGE_TOKEN=<随机 token>
-LIORIUM_BRIDGE_SESSION=<宿主会话 id>
-PYTHONPATH=<客户端目录>:...
-PATH=<启动器目录>:...
-```
+桥只存在于 `execute` 启动的进程里，已经由宿主注入；你不需要自己启动或配置。
+当你在 `execute` 的脚本中需要读写 VFS、调用当前 Agent 的工具、记录日志、发事件或
+查用量时使用它；不要在普通工具调用里使用桥。
 
 ## Python
 

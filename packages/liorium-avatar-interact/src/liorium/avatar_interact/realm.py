@@ -98,13 +98,42 @@ README_TEXT = """# Avatar 表演命名空间
 
 只读投影，不参与搜索。
 
+用这组工具控制当前模型（Live2D / 图片）的表演。工具调用立即生效，早于该轮文本；
+需要“现在立刻”改变情绪 / 表情 / 动作 / 姿态时用工具；想让动作跟着某句话出现时，
+在输出里写 `<{MotionName}>` 或 `<{EXPRESSION:Name}>`。
+
+## 工具
+
+| 工具 | 用途 |
+|---|---|
+| `listAvatarCapabilities()` | 查当前模型真正可用的情绪 / 表情 / 动作组 / FACS 键 |
+| `setAvatarEmotion(emotion, intensity=0.6)` | 切换情绪（连续过渡） |
+| `setAvatarExpression(name, hold_seconds=3.0)` | 切换原生表情（图片模型下是情绪图组） |
+| `playAvatarMotion(name, hold_seconds=None)` | 播放原生动作（图片模型不可用） |
+| `setAvatarParameters(facs, hold_seconds=3.0)` | 按语义 FACS 键做参数级控制 |
+| `clearAvatarPerformance(scope="all")` | 提前把表演控制权交还引擎；scope = all / facs / native |
+
+调用 `setAvatar*` / `playAvatarMotion` 前先用 `listAvatarCapabilities()` 确认名称，
+不要凭记忆猜。能力快照缺失或超过 120 秒未更新时，工具会请求前端重新上报，并返回
+可操作的错误文案。
+
+## 约束
+
+- 情绪 / 表情 / 动作组名称来自能力快照；未知名称直接报错并回显可用值；
+- `intensity` 与 FACS 值会夹到合法范围，越界部分写进 `clamped`；
+- `hold_seconds` 夹到 `[0, 30]`，到期自动交还引擎；
+- 图片模型没有动作组，请改用 `setAvatarExpression`；
+- `clearAvatarPerformance` 只清除 agent 覆盖，不影响引擎自己的 idle / 眨眼。
+
+## VFS
+
 - `avatar://capabilities.json`：前端上报的当前模型能力快照
   （model_type / model_path / emotions / expressions / motions / facs_keys / profile_source）；
-- `avatar://interactions.json`：最近 50 条用户与模型的交互（服务端时间、tier、kind）；
-- 工具：listAvatarCapabilities / setAvatarEmotion / setAvatarExpression / playAvatarMotion /
-  setAvatarParameters / clearAvatarPerformance。
+- `avatar://interactions.json`：最近 50 条用户与模型的交互（服务端时间、tier、kind）。
 
-能力快照缺失或超过 120 秒未更新时，工具会请求前端重新上报，并返回可操作的错误文案。
+用户交互会分级回传：轻度（单击、停留）不打断你，下一轮以“（刚才用户与你互动：…）”
+出现；重度（连续戳、长按、抚摸）立即打断并触发回应。需要主动查最近交互时读
+`avatar://interactions.json`。
 """
 
 

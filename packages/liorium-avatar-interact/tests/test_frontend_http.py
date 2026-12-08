@@ -18,6 +18,7 @@ from starlette.websockets import WebSocketDisconnect
 
 import liorium.speech as speech
 from liorium.avatar_interact import app as app_module
+from liorium.frontend import list_index_links, reset_index_links
 from liorium.frontend.http import bind_loop, get_registry, reset_registry
 from liorium.avatar_interact.app import COOKIE_NAME, _safe_relative, build_router, list_models
 
@@ -581,6 +582,7 @@ def test_page_url_prefers_public_url(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_on_start_mounts_and_on_stop_unmounts(tmp_path: Path) -> None:
     reset_registry()
+    reset_index_links()
     bind_loop(asyncio.get_running_loop())
     try:
         frontend = make_frontend(tmp_path)
@@ -592,6 +594,13 @@ async def test_on_start_mounts_and_on_stop_unmounts(tmp_path: Path) -> None:
         mount = get_registry().lookup("/avatar/alice")
         assert mount is not None
         assert mount.owner == "avatar:alice"
+        links = list_index_links()
+        assert len(links) == 1
+        assert links[0].conversation == "alice"
+        assert links[0].frontend_id == "avatar"
+        assert links[0].title == "Avatar"
+        assert "/avatar/alice/" in links[0].url
+        assert "token=" in links[0].url
 
         client = frontend.add_client()
 
@@ -606,5 +615,7 @@ async def test_on_start_mounts_and_on_stop_unmounts(tmp_path: Path) -> None:
         await drain
         assert get_registry().lookup("/avatar/alice") is None
         assert not frontend.clients
+        assert list_index_links() == []
     finally:
         reset_registry()
+        reset_index_links()

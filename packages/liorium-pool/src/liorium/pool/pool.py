@@ -19,13 +19,21 @@ from pathlib import Path
 from typing import Any
 
 from liorium.agent import LioriumAgent
-from liorium.frontend import ConversationHandle, FrontendBinding, FrontendSpec, FrontendStatus
+from liorium.frontend import (
+    ConversationHandle,
+    FrontendBinding,
+    FrontendSpec,
+    FrontendStatus,
+    register_frontend,
+    unregister_frontend,
+    unregister_index_links,
+)
 from liorium.profile import AgentProfile, ProfileBuild, ProfileError, build_profile
 from liorium.provider import ProviderRegistry
 from pydantic import ValidationError
 
 from .errors import PoolConfigError, PoolError
-from .schema import PoolFile, PoolLimits, PoolRoute, merge_vars
+from .schema import PoolFile, PoolIndex, PoolLimits, PoolRoute, merge_vars
 from .status import ConversationStatus, PoolStatus, ReloadReport, StartReport
 
 __all__ = ["AgentPool"]
@@ -51,6 +59,14 @@ class _Session:
     error: str | None = None
 
 
+def _factory_source(factory: Any) -> str:
+    module = str(getattr(factory, "__module__", "") or "")
+    qualname = str(
+        getattr(factory, "__qualname__", "") or getattr(factory, "__name__", "") or ""
+    )
+    return f"{module}.{qualname}".strip(".")
+
+
 class AgentPool:
     """一片森林：``routes``（会话 → profile）来自 ``pool.json``。"""
 
@@ -60,12 +76,14 @@ class AgentPool:
         path: Path | None,
         routes: Mapping[str, PoolRoute],
         limits: PoolLimits,
+        index: PoolIndex | None = None,
         env: Mapping[str, str] | None = None,
         base_dir: Path | None = None,
     ) -> None:
         self.path = Path(path) if path is not None else None
         self._routes: dict[str, PoolRoute] = dict(routes)
         self._limits = limits
+        self._index = index or PoolIndex()
         self._env = env
         self._base = Path(base_dir) if base_dir is not None else Path.cwd()
         self._profiles: dict[str, AgentProfile] = {}
@@ -93,6 +111,7 @@ class AgentPool:
             path=target,
             routes=routes,
             limits=data.limits,
+            index=data.index,
             env=env,
             base_dir=target.parent.resolve(),
         )
@@ -150,6 +169,15 @@ class AgentPool:
     @property
     def limits(self) -> PoolLimits:
         return self._limits
+
+    @property
+    def index(self) -> PoolIndex:
+        return self._index
+
+    @property
+    def index_password(self) -> str:
+        """Gateway 主索引密码；空字符串表示关闭索引。"""
+        return self._index.password
 
     def routes(self) -> tuple[PoolRoute, ...]:
         return tuple(self._routes.values())
@@ -249,6 +277,7 @@ class AgentPool:
                     f"路由数 {len(new_routes)} 超过 limits.max_sessions={data.limits.max_sessions}"
                 )
             self._limits = data.limits
+            self._index = data.index
 
             applied: list[str] = []
             failed: list[tuple[str, str]] = []
@@ -299,7 +328,7 @@ class AgentPool:
         except BaseException:
             # 启动被取消（Ctrl+C / 宿主退出）也必须把已起的半截收干净。
             for record in reversed(session.frontends):
-                await self._stop_frontend(record)
+                await self._stop_frontend(record, route.conversation)
             try:
                 await agent.close()
             except Exception:  # noqa: BLE001 - 清理路径不掩盖原异常
@@ -311,6 +340,7 @@ class AgentPool:
 
     async def _start_frontend(self, session: _Session, binding: FrontendBinding) -> _Frontend:
         key = session.route.conversation
+        unregister_index_links(key, binding.id)
         try:
             instance = binding.factory(
                 FrontendSpec(id=binding.id, conversation=key, config=binding.config)
@@ -318,6 +348,14 @@ class AgentPool:
         except Exception as exc:  # noqa: BLE001 - 工厂失败只影响这个前端
             error = f"{type(exc).__name__}: {exc}"
             _LOG.error("前端 %s/%s 创建失败: %s", key, binding.id, error, exc_info=exc)
+            register_frontend(
+                conversation=key,
+                frontend_id=binding.id,
+                config=binding.config,
+                state="failed",
+                error=error,
+                source=_factory_source(binding.factory),
+            )
             return _Frontend(binding=binding, state="failed", error=error)
 
         duplicate = next(
@@ -326,12 +364,30 @@ class AgentPool:
         if duplicate is not None:
             error = f"工厂返回了与 {duplicate.binding.id!r} 相同的实例（必须每个前端返回新实例）"
             _LOG.error("前端 %s/%s: %s", key, binding.id, error)
+            register_frontend(
+                conversation=key,
+                frontend_id=binding.id,
+                instance=instance,
+                config=binding.config,
+                state="failed",
+                error=error,
+                source=_factory_source(binding.factory),
+            )
             return _Frontend(binding=binding, instance=instance, state="failed", error=error)
 
         for attr in ("start", "stop"):
             if not callable(getattr(instance, attr, None)):
                 error = f"工厂返回的对象没有 {attr}()"
                 _LOG.error("前端 %s/%s: %s", key, binding.id, error)
+                register_frontend(
+                    conversation=key,
+                    frontend_id=binding.id,
+                    instance=instance,
+                    config=binding.config,
+                    state="failed",
+                    error=error,
+                    source=_factory_source(binding.factory),
+                )
                 return _Frontend(binding=binding, instance=instance, state="failed", error=error)
 
         handle = ConversationHandle(session.agent, key, frontend_id=binding.id)
@@ -342,23 +398,49 @@ class AgentPool:
         except Exception as exc:  # noqa: BLE001 - 前端失败不拖累会话
             error = f"{type(exc).__name__}: {exc}"
             _LOG.error("前端 %s/%s 启动失败: %s", key, binding.id, error, exc_info=exc)
+            unregister_index_links(key, binding.id)
+            register_frontend(
+                conversation=key,
+                frontend_id=binding.id,
+                instance=instance,
+                config=binding.config,
+                state="failed",
+                error=error,
+                source=_factory_source(binding.factory),
+            )
             return _Frontend(binding=binding, instance=instance, state="failed", error=error)
-        return _Frontend(binding=binding, instance=instance, state="running")
+        state = str(getattr(instance, "state", "running") or "running")
+        error = getattr(instance, "error", None)
+        register_frontend(
+            conversation=key,
+            frontend_id=binding.id,
+            instance=instance,
+            config=binding.config,
+            state=state,
+            error=error,
+            source=_factory_source(binding.factory),
+        )
+        return _Frontend(binding=binding, instance=instance, state=state)
 
-    async def _stop_frontend(self, record: _Frontend) -> None:
+    async def _stop_frontend(self, record: _Frontend, conversation: str) -> None:
         if record.instance is None:
+            unregister_index_links(conversation, record.binding.id)
+            unregister_frontend(conversation, record.binding.id)
             return
         try:
             await record.instance.stop()
         except Exception as exc:  # noqa: BLE001 - 停机失败只记日志
             _LOG.error("前端 %s 停止失败: %s", record.binding.id, exc, exc_info=exc)
+        finally:
+            unregister_index_links(conversation, record.binding.id)
+            unregister_frontend(conversation, record.binding.id)
 
     async def _close(self, conversation: str) -> None:
         session = self._sessions.pop(conversation, None)
         if session is None:
             return
         for record in reversed(session.frontends):
-            await self._stop_frontend(record)
+            await self._stop_frontend(record, conversation)
         try:
             await session.agent.close()
         except Exception as exc:  # noqa: BLE001
@@ -407,7 +489,7 @@ class AgentPool:
                 record.binding = binding
                 kept[key] = record
             else:
-                await self._stop_frontend(record)
+                await self._stop_frontend(record, session.route.conversation)
         for key, binding in new.items():
             if key in kept:
                 continue

@@ -21,6 +21,8 @@ from fastapi import FastAPI
 
 from liorium.frontend.http import DynamicDispatcher, HttpMountRegistry, bind_loop, get_registry
 
+from .index import build_index_router
+
 _LOG = logging.getLogger("liorium.gateway.http")
 
 HTTP_WORKERS = 1
@@ -94,6 +96,7 @@ def build_app(pool: Any, registry: HttpMountRegistry) -> FastAPI:
     async def gateway_mounts() -> list[dict[str, Any]]:
         return _mounts_payload(registry)
 
+    app.include_router(build_index_router(pool))
     app.mount("/f", DynamicDispatcher(registry))
     # 前端拼页面地址时要知道分发器挂在哪一段（`/f`）；否则会漏掉前缀。
     registry.public_root = "/f"

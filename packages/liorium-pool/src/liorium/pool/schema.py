@@ -20,6 +20,14 @@ class PoolRoute(BaseModel):
     vars: dict[str, str] = Field(default_factory=dict)
 
 
+class PoolIndex(BaseModel):
+    """Gateway 主索引：空密码表示关闭索引。"""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    password: str = ""
+
+
 class PoolLimits(BaseModel):
     """池级阈值；没有自动淘汰（``idle_ttl`` 刻意不存在）。"""
 
@@ -36,6 +44,7 @@ class PoolFile(BaseModel):
 
     version: Literal[1]
     routes: list[PoolRoute] = Field(default_factory=list)
+    index: PoolIndex = Field(default_factory=PoolIndex)
     limits: PoolLimits = Field(default_factory=PoolLimits)
 
 
@@ -48,4 +57,4 @@ def merge_vars(route: PoolRoute) -> dict[str, Any]:
     return {**route.vars, "conversation": route.conversation}
 
 
-__all__ = ["PoolFile", "PoolLimits", "PoolRoute", "merge_vars"]
+__all__ = ["PoolFile", "PoolIndex", "PoolLimits", "PoolRoute", "merge_vars"]

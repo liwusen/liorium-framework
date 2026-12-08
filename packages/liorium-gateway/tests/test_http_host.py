@@ -13,8 +13,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 import liorium.gateway.http_host as http_host
+from liorium.frontend import register_index_link, reset_index_links
 from liorium.frontend.http import HttpMountRegistry, reset_registry
 from liorium.gateway import build_parser, main
+from liorium.gateway.index import COOKIE_NAME
 from liorium.pool import StartReport
 
 
@@ -38,8 +40,16 @@ class _PoolState:
 
 
 class FakePool:
-    def __init__(self, report: StartReport | None = None) -> None:
+    def __init__(
+        self,
+        report: StartReport | None = None,
+        *,
+        index_password: str = "",
+        conversations: tuple[str, ...] = ("c1",),
+    ) -> None:
         self.report = report if report is not None else StartReport(("c1",), ())
+        self.index_password = index_password
+        self._conversations = conversations
         self.started = 0
         self.stopped = 0
 
@@ -59,12 +69,17 @@ class FakePool:
             )
         )
 
+    def conversations(self) -> tuple[str, ...]:
+        return self._conversations
+
 
 @pytest.fixture(autouse=True)
 def _clean_registry() -> Iterator[None]:
     reset_registry()
+    reset_index_links()
     yield
     reset_registry()
+    reset_index_links()
 
 
 def test_build_app_routes_and_lifespan() -> None:
@@ -161,3 +176,141 @@ def test_check_does_not_build_http_app(
     monkeypatch.setattr(http_host, "build_app", _explode)
     assert main(["--check", "--pool", str(pool_path)]) == 0
     assert "conversations: 1" in capsys.readouterr().out
+
+
+def test_index_is_disabled_without_password() -> None:
+    pool = FakePool(index_password="")
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        assert client.get("/").status_code == 404
+        assert client.post("/index/login", data={"password": "x"}).status_code == 404
+
+
+def test_index_login_links_grouping_and_logout() -> None:
+    register_index_link(
+        conversation="c1",
+        frontend_id="monitor",
+        title="Agent Monitor",
+        url="/f/monitor/c1/?token=m-token",
+        description="事件与工具",
+        order=20,
+    )
+    register_index_link(
+        conversation="c2",
+        frontend_id="avatar",
+        title="Avatar",
+        url="https://example.test/f/avatar/c2/?token=a-token",
+        order=10,
+    )
+    pool = FakePool(index_password="secret", conversations=("c1", "c2"))
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        login_page = client.get("/")
+        assert login_page.status_code == 200
+        assert 'action="/index/login"' in login_page.text
+        assert "主索引" in login_page.text
+        assert "Agent Monitor" not in login_page.text
+
+        wrong = client.post(
+            "/index/login", data={"password": "bad"}, follow_redirects=False
+        )
+        assert wrong.status_code == 401
+        assert "密码错误" in wrong.text
+        assert COOKIE_NAME not in wrong.cookies
+
+        login = client.post(
+            "/index/login", data={"password": "secret"}, follow_redirects=False
+        )
+        assert login.status_code == 303
+        assert login.headers["location"] == "/"
+        assert COOKIE_NAME in login.cookies
+
+        page = client.get("/")
+        assert page.status_code == 200
+        assert "c1" in page.text and "c2" in page.text
+        assert "Agent Monitor" in page.text and "Avatar" in page.text
+        assert 'href="/f/monitor/c1/?token=m-token"' in page.text
+        assert 'href="https://example.test/f/avatar/c2/?token=a-token"' in page.text
+        assert "已带 token" in page.text
+        assert page.text.count("m-token") == 1
+        assert page.headers["cache-control"] == "no-store"
+        assert "frame-ancestors 'none'" in page.headers["content-security-policy"]
+
+        logout = client.post("/index/logout", follow_redirects=False)
+        assert logout.status_code == 303
+        assert 'action="/index/login"' in client.get("/").text
+
+
+def test_index_sessions_invalidate_when_password_changes() -> None:
+    pool = FakePool(index_password="first")
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        login = client.post(
+            "/index/login", data={"password": "first"}, follow_redirects=False
+        )
+        assert login.status_code == 303
+        assert "Agent Monitor" not in client.get("/").text
+        pool.index_password = "second"
+        assert 'action="/index/login"' in client.get("/").text
+
+
+def test_index_login_is_rate_limited() -> None:
+    pool = FakePool(index_password="secret")
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        for _ in range(8):
+            assert (
+                client.post(
+                    "/index/login", data={"password": "bad"}, follow_redirects=False
+                ).status_code
+                == 401
+            )
+        blocked = client.post(
+            "/index/login", data={"password": "bad"}, follow_redirects=False
+        )
+        assert blocked.status_code == 429
+        assert "尝试次数过多" in blocked.text
+        assert (
+            client.post(
+                "/index/login", data={"password": "secret"}, follow_redirects=False
+            ).status_code
+            == 429
+        )
+
+
+def test_index_accepts_non_ascii_password() -> None:
+    pool = FakePool(index_password="主密码")
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        assert (
+            client.post(
+                "/index/login", data={"password": "主密码"}, follow_redirects=False
+            ).status_code
+            == 303
+        )
+
+
+def test_index_escapes_link_content() -> None:
+    register_index_link(
+        conversation="<c1>",
+        frontend_id="f",
+        title="<b>聊天</b>",
+        url="/f/x/?token=t",
+        description="<script>alert(1)</script>",
+    )
+    pool = FakePool(index_password="secret", conversations=("<c1>",))
+    app = http_host.build_app(pool, HttpMountRegistry())
+
+    with TestClient(app) as client:
+        client.post("/index/login", data={"password": "secret"}, follow_redirects=True)
+        page = client.get("/").text
+
+    assert "<b>聊天</b>" not in page
+    assert "&lt;b&gt;聊天&lt;/b&gt;" in page
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page

@@ -100,6 +100,10 @@ class Frontend(Protocol):
 任务——``spawn(coro)`` 会把异常记进 ``error`` 并把状态标成 ``failed``，池的 ``status()``
 直接读这两个字段。
 
+前端可以在 ``start()`` 里调用 ``add_index_link(title, url)``，把带自己 token 的页面地址登记到
+Gateway 主索引；``FrontendBase`` / 池在停止和启动失败时清理。主索引按 ``conversation``
+分组，密码来自 ``pool.json`` 的 ``index.password``；空密码关闭入口。
+
 ```python
 class ConversationHandle:
     conversation: str

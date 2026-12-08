@@ -125,6 +125,25 @@ class AvatarFrontend(FrontendBase):
         由 ``avatar.command_result`` 到达时补发 ``command_result``。
         """
 
+    def _index_url(self) -> str:
+        """主索引在同一个 Gateway 上：没有 public_url 时用相对地址，换主机也能点开。"""
+        if self.config.public_url.strip():
+            return self.page_url()
+        return f"{self.public_path()}/?token={quote(self.token, safe='')}"
+
+    def describe(self) -> dict[str, object]:
+        """前端目录详情：页面地址与连接数（不返回 token）。"""
+        return {
+            "http_prefix": self.prefix,
+            "page_path": self.public_path(),
+            "clients": len(self.clients),
+            "vad": self.config.vad.enabled,
+            "ptt_mode": self.config.ptt_mode,
+            "default_model": self.config.default_model,
+            "tts_provider": self.config.tts_provider,
+            "asr_provider": self.config.asr_provider,
+        }
+
     # -- 派生路径 -------------------------------------------------------
 
     @staticmethod
@@ -249,6 +268,12 @@ class AvatarFrontend(FrontendBase):
         )
         self._mounted = True
         type(self)._active[self.conversation] = self
+        self.add_index_link(
+            "Avatar",
+            self._index_url(),
+            description="Live2D 语音 / 文字对话页面",
+            order=10,
+        )
 
         self.spawn(
             self._pump_events(handle),

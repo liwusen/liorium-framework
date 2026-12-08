@@ -23,10 +23,12 @@ await pool.stop()                              # 反序：前端 → Agent → �
     { "conversation": "wxid_bob", "profile": "personas/alice.json",
       "vars": { "inbox": "agents/alice-b" } }
   ],
-  "limits": { "max_sessions": 8, "start_timeout": 30 }
+  "limits": { "max_sessions": 8, "start_timeout": 30 },
+  "index": { "password": "change-me" }
 }
 ```
 
+`index.password` 是 Gateway 根页面（主索引）的主密码；空字符串表示关闭主索引。
 加载期会做：profile 加载（含 `frontends` 导入与 `Config` 校验）、变量展开
 （`conversation` 自动注入且不许在 `vars` 里覆盖）、`inbox_dir` 两两不同校验、
 `max_sessions` 上限。**不会**调用前端工厂、不会连网。
@@ -43,6 +45,7 @@ await pool.stop()                              # 反序：前端 → Agent → �
 | `await reload() -> ReloadReport` | 重读文件：新增/删除/变更差量 |
 | `status() -> PoolStatus` | 每会话 Agent 状态 + 前端状态 + realm 失败项 |
 | `conversations()` | 配置里声明的会话键 |
+| `index` / `index_password` | 当前主索引配置；`reload()` 会一起更新 |
 
 `reload()` 的差量规则：
 

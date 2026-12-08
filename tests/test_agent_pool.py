@@ -152,6 +152,41 @@ def test_load_validates_and_keeps_order(tmp_path: Path) -> None:
     assert pool.limits.max_sessions == 8
 
 
+def test_load_index_password(tmp_path: Path) -> None:
+    _persona(tmp_path, name="alice.json", ident="alice")
+    path = tmp_path / "pool.json"
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "routes": [
+                    {"conversation": "c1", "profile": "alice.json", "vars": {"inbox": "i1"}}
+                ],
+                "index": {"password": "secret"},
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    pool = AgentPool.load(path)
+    assert pool.index_password == "secret"
+
+
+async def test_reload_updates_index_password(tmp_path: Path) -> None:
+    path = _standard(tmp_path)
+    pool = AgentPool.load(path)
+    await pool.start()
+    data = json.loads(path.read_text(encoding="utf-8"))
+    data["index"] = {"password": "rotated"}
+    path.write_text(json.dumps(data), encoding="utf-8")
+
+    report = await pool.reload()
+
+    assert report.failed == ()
+    assert pool.index_password == "rotated"
+    await pool.stop()
+
+
 def test_pool_route_is_frozen(tmp_path: Path) -> None:
     route = PoolRoute(conversation="c1", profile="p.json", vars={"inbox": "i1"})
     with pytest.raises(Exception):

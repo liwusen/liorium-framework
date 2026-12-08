@@ -22,5 +22,17 @@ liorium-gateway --pool ~/.liorium/pool.json  # 常驻运行，Ctrl+C 优雅停�
 | `1` | 配置 / 加载失败 |
 | `2` | 启动期有 route 失败（其余会话可用） |
 
-没有 HTTP 管理面、没有 webhook 回调：状态看日志，或嵌入方直接调 `AgentPool.status()`。
+## HTTP
+
+| 路径 | 说明 |
+|---|---|
+| `GET /` | 主索引：输入 `pool.json` 的 `index.password` 后，按 conversation 展示前端登记的一键页面 |
+| `GET /healthz` | 健康检查 |
+| `GET /gateway/status` | 池状态（JSON） |
+| `GET /gateway/mounts` | 当前 HTTP 挂载表（JSON） |
+| `/f/*` | 前端动态挂载分发器 |
+
+主索引密码为空时根页面返回 404；登录使用 HttpOnly 会话 Cookie，不把密码写入日志。
+索引链接由前端在启动时登记，页面地址可以带各前端自己的 token，点击后无需再授权。
+
 `SIGINT` / `SIGTERM`（Windows 额外支持 `SIGBREAK`）触发反序停机：前端 → Agent → 模型池。

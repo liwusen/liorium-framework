@@ -163,6 +163,17 @@ class WechatFrontend(FrontendBase):
                 name=f"wechat:{cfg.account}:{self._peer}:typing",
             )
 
+    def describe(self) -> dict[str, object]:
+        """前端目录详情：只给事实，不返回 client / token。"""
+        return {
+            "account": self._config.account,
+            "peer": self._peer,
+            "typing": self._typing,
+            "outbox": self._config.outbox,
+            "client_connected": self._client is not None,
+            "context_tokens": len(self._tokens),
+        }
+
     async def on_stop(self) -> None:
         await self._cancel_tasks()
         client = self._client

@@ -23,6 +23,14 @@ class Echo(FrontendBase):
 from __future__ import annotations
 
 from .base import FrontendBase
+from .catalog import (
+    FrontendObservation,
+    get_frontend,
+    list_frontends,
+    register_frontend,
+    unregister_frontend,
+    update_frontend,
+)
 from .entries import (
     FrontendBinding,
     FrontendEntry,
@@ -38,6 +46,13 @@ from .http import (
     bind_loop,
     get_registry,
     reset_registry,
+)
+from .index import (
+    IndexLink,
+    list_index_links,
+    register_index_link,
+    reset_index_links,
+    unregister_index_links,
 )
 from .protocol import Frontend
 from .types import (
@@ -55,6 +70,7 @@ __all__ = [
     "DynamicDispatcher",
     "Frontend",
     "FrontendBase",
+    "FrontendObservation",
     "FrontendBinding",
     "FrontendEntry",
     "FrontendEntryError",
@@ -62,11 +78,21 @@ __all__ = [
     "FrontendStatus",
     "HttpMount",
     "HttpMountRegistry",
+    "IndexLink",
     "Inbound",
     "Outbound",
     "bind_loop",
+    "get_frontend",
     "get_registry",
     "iter_outbound",
+    "list_frontends",
+    "list_index_links",
+    "register_frontend",
+    "register_index_link",
+    "reset_index_links",
     "reset_registry",
     "resolve_entries",
+    "unregister_frontend",
+    "unregister_index_links",
+    "update_frontend",
 ]

@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Any
+from typing import Any, Mapping
 
+from .catalog import register_frontend, unregister_frontend, update_frontend
 from .handle import ConversationHandle
+from .index import register_index_link, unregister_index_links
 from .types import FrontendSpec
 
 __all__ = ["FrontendBase"]
@@ -38,24 +40,47 @@ class FrontendBase:
     async def start(self, handle: ConversationHandle) -> None:
         self.state = "starting"
         self._handle = handle
+        # 重启同一前端时丢掉上一轮登记的链接，避免重复。
+        unregister_index_links(self.spec.conversation, self.spec.id)
+        register_frontend(
+            conversation=self.spec.conversation,
+            frontend_id=self.spec.id,
+            instance=self,
+            config=self.spec.config,
+            state=self.state,
+            error=self.error,
+            source=f"{type(self).__module__}.{type(self).__qualname__}",
+        )
         try:
             await self.on_start(handle)
-        except BaseException:
+        except BaseException as exc:
             self.state = "failed"
+            if self.error is None:
+                self.error = f"{type(exc).__name__}: {exc}"
+            unregister_index_links(self.spec.conversation, self.spec.id)
+            update_frontend(
+                self.spec.conversation, self.spec.id, state=self.state, error=self.error
+            )
             raise
         self.state = "running"
+        update_frontend(self.spec.conversation, self.spec.id, state=self.state)
 
     async def stop(self) -> None:
         if self.state in ("stopped", "new"):
             self.state = "stopped"
+            unregister_index_links(self.spec.conversation, self.spec.id)
+            unregister_frontend(self.spec.conversation, self.spec.id)
             return
         self.state = "stopping"
+        update_frontend(self.spec.conversation, self.spec.id, state=self.state)
         try:
             await self.on_stop()
         finally:
             await self._cancel_tasks()
             self._handle = None
             self.state = "stopped"
+            unregister_index_links(self.spec.conversation, self.spec.id)
+            unregister_frontend(self.spec.conversation, self.spec.id)
 
     # -- 子类钩子 -------------------------------------------------------
 
@@ -84,6 +109,9 @@ class FrontendBase:
         self.error = f"{type(exc).__name__}: {exc}"
         if self.state not in ("stopped", "stopping"):
             self.state = "failed"
+            update_frontend(
+                self.spec.conversation, self.spec.id, state=self.state, error=self.error
+            )
         _LOG.error(
             "前端任务失败 %s/%s: %s",
             self.id,
@@ -101,7 +129,31 @@ class FrontendBase:
         await asyncio.gather(*tasks, return_exceptions=True)
         self._tasks.clear()
 
+    # -- 主索引 ---------------------------------------------------------
+
+    def add_index_link(
+        self,
+        title: str,
+        url: str,
+        *,
+        description: str = "",
+        order: int = 0,
+    ) -> None:
+        """登记一个带 token 的页面地址；停止时自动移除。"""
+        register_index_link(
+            conversation=self.spec.conversation,
+            frontend_id=self.spec.id,
+            title=title,
+            url=url,
+            description=description,
+            order=order,
+        )
+
     # -- 视图 -----------------------------------------------------------
+
+    def describe(self) -> Mapping[str, Any]:
+        """前端自己的额外只读详情；子类可覆盖（Monitor 用于展示二级页）。"""
+        return {}
 
     @property
     def handle(self) -> ConversationHandle:

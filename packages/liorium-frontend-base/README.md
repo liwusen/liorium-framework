@@ -10,6 +10,7 @@ class MyFrontend(FrontendBase):
     id = "mine"
     Config = MyConfig            # 可选：pydantic 模型，加载期校验
     async def on_start(self, handle):
+        self.add_index_link("My Page", "https://example/page?token=...")
         self.spawn(self._pump(handle))
     async def _pump(self, handle):
         async for event in handle.events():                 # 原始 14 类帧
@@ -24,7 +25,8 @@ class MyFrontend(FrontendBase):
 | `liorium.frontend.types` | `Inbound` / `Outbound` / `Attachment` / `FrontendSpec` / `FrontendStatus` |
 | `liorium.frontend.handle` | `ConversationHandle`（`events` / `outbound` / `deliver` / `send_to_realm` / `interrupt` / `status`）与桥 `iter_outbound` |
 | `liorium.frontend.entries` | `FrontendEntry` schema、`resolve_entries()`、工厂解析规则（类或函数） |
-| `liorium.frontend.base` | `FrontendBase`：受管后台任务 + `state` / `error` |
+| `liorium.frontend.base` | `FrontendBase`：受管后台任务 + `state` / `error` + `add_index_link()` |
+| `liorium.frontend.index` | Gateway 主索引的进程内链接登记表（`IndexLink` / `register_index_link` / `list_index_links`） |
 | `liorium.frontend.protocol` | `Frontend` 协议（鸭子类型即可） |
 
 ## 两条通道

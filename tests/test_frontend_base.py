@@ -14,10 +14,16 @@ from liorium.core.types import ev_realm, ev_start, ev_tool_result
 from liorium.frontend import (
     Attachment,
     ConversationHandle,
+    FrontendBase,
     FrontendEntry,
     FrontendEntryError,
     FrontendSpec,
     Inbound,
+    get_frontend,
+    list_frontends,
+    list_index_links,
+    register_index_link,
+    reset_index_links,
     resolve_entries,
 )
 from liorium.frontend.handle import _vfs_path
@@ -71,6 +77,72 @@ def _handle(
 
 async def _collect(iterator) -> list[Any]:
     return [item async for item in iterator]
+
+
+class _CatalogFrontend(FrontendBase):
+    id = "catalog"
+
+    async def on_start(self, handle: ConversationHandle) -> None:
+        self.ready = True
+        self.add_index_link(
+            "Catalog",
+            "/f/catalog/c1/?token=tok",
+            description="测试链接",
+        )
+
+
+async def test_frontend_catalog_lifecycle_and_redaction() -> None:
+    reset_index_links()
+    frontend = _CatalogFrontend(
+        FrontendSpec(id="catalog", conversation="c1", config={"token": "secret", "n": 1})
+    )
+    handle, _ = _handle([])
+    await frontend.start(handle)
+    try:
+        item = get_frontend("c1", "catalog")
+        assert item is not None
+        assert item["state"] == "running"
+        assert item["config"] == {"token": "***", "n": 1}
+        assert [entry["id"] for entry in list_frontends("c1")] == ["catalog"]
+        links = list_index_links()
+        assert [(link.conversation, link.frontend_id, link.title) for link in links] == [
+            ("c1", "catalog", "Catalog")
+        ]
+    finally:
+        await frontend.stop()
+    assert get_frontend("c1", "catalog") is None
+    assert list_index_links() == []
+
+
+async def test_index_links_removed_when_start_fails() -> None:
+    class _Failing(FrontendBase):
+        id = "failing"
+
+        async def on_start(self, handle: ConversationHandle) -> None:
+            self.add_index_link("Bad", "/f/bad/")
+            raise RuntimeError("boom")
+
+    reset_index_links()
+    frontend = _Failing(FrontendSpec(id="failing", conversation="c1"))
+    handle, _ = _handle([])
+    with pytest.raises(RuntimeError, match="boom"):
+        await frontend.start(handle)
+    assert list_index_links() == []
+
+
+def test_index_link_url_is_restricted() -> None:
+    reset_index_links()
+    for url in ("javascript:alert(1)", "//evil.example/x", "ftp://example/x"):
+        with pytest.raises(ValueError):
+            register_index_link(
+                conversation="c1", frontend_id="f", title="bad", url=url
+            )
+    register_index_link(
+        conversation="c1", frontend_id="f", title="ok", url="https://example/x"
+    )
+    register_index_link(conversation="c1", frontend_id="f", title="path", url="/f/x/")
+    assert len(list_index_links()) == 2
+    reset_index_links()
 
 
 async def test_events_is_a_verbatim_passthrough() -> None:

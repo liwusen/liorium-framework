@@ -17,7 +17,7 @@ from __future__ import annotations
 
 from .errors import PoolConfigError, PoolError
 from .pool import AgentPool
-from .schema import PoolFile, PoolLimits, PoolRoute
+from .schema import PoolFile, PoolIndex, PoolLimits, PoolRoute
 from .status import (
     ConversationStatus,
     FrontendStatus,
@@ -33,6 +33,7 @@ __all__ = [
     "PoolConfigError",
     "PoolError",
     "PoolFile",
+    "PoolIndex",
     "PoolLimits",
     "PoolRoute",
     "PoolStatus",

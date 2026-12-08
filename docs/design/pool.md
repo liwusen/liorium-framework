@@ -34,7 +34,8 @@
     { "conversation": "wxid_bob", "profile": "personas/alice.json",
       "vars": { "inbox": "agents/alice-b", "display_name": "小爱B" } }
   ],
-  "limits": { "max_sessions": 8, "start_timeout": 30 }
+  "limits": { "max_sessions": 8, "start_timeout": 30 },
+  "index": { "password": "change-me" }
 }
 ```
 
@@ -46,6 +47,7 @@
 | `routes[].vars` | 否 | 传给 `AgentProfile.load(vars=...)`；不得包含 `conversation` |
 | `limits.max_sessions` | 否 | 默认 `8`；加载期路由数超限 ⇒ 失败，`add()` 超限 ⇒ 抛错 |
 | `limits.start_timeout` | 否 | 默认 `30` 秒；单会话 `agent.start() + frontends.start()` 的时限 |
+| `index.password` | 否 | Gateway 主索引密码；空字符串关闭主索引。`reload()` 后生效，旧会话失效 |
 
 profile 文件本身不认识“池”：它只是今天的 `profile.json` 加了一个 `frontends` 列表
 （见 [frontend.md](frontend.md) §4），路径用 `${inbox}` 等变量区分会话。
@@ -83,6 +85,7 @@ class AgentPool:
 # 配置对象是 pydantic（frozen + extra="forbid"），字段与 pool.json 一一对应
 class PoolRoute(BaseModel):   conversation: str; profile: str; vars: dict[str, str] = {}
 class PoolLimits(BaseModel):  max_sessions: int = 8; start_timeout: float = 30.0
+class PoolIndex(BaseModel):   password: str = ""
 
 @dataclass(frozen=True)
 class ConversationStatus:
@@ -238,7 +241,8 @@ liorium-gateway [--pool PATH] [--log-level LEVEL] [--check]
 | 运行 | `AgentPool.load` → `start()` → 等信号 |
 | 停机 | `SIGINT`/`SIGTERM` → `pool.stop()`；Windows 用 `SIGBREAK` + `KeyboardInterrupt` 兜底 |
 | 退出码 | `0` 正常；`1` 配置/加载失败；`2` 启动期有 route 失败（部分可用） |
-| 管理面 | **无** HTTP 端口、无 webhook 回调（v1）；要看状态就 `--check` 或嵌入方调 `pool.status()` |
+| HTTP | `GET /` 主索引（`index.password` 登录后按 conversation 展示前端登记页面）；`/healthz`、`/gateway/status`、`/gateway/mounts`；`/f/*` 前端分发器 |
+| 管理面 | 没有 webhook；状态也可由嵌入方直接调 `pool.status()` |
 | 日志 | `liorium.gateway` / `liorium.frontend.wechat` 命名空间；`bot_token`、`Authorization`、`context_token` 一律脱敏 |
 
 `AgentPool.load()` 属于 `liorium.pool`，不属于 gateway：测试和别的宿主可以直接用池。

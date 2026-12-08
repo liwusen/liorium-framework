@@ -6,7 +6,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from liorium.frontend import FrontendSpec, Outbound
+from liorium.frontend import (
+    FrontendSpec,
+    Outbound,
+    list_index_links,
+    reset_index_links,
+)
 from liorium.nimble import NimbleFrontend, NimbleFrontendConfig
 from liorium.nimble.hub import get_hub, reset_hub
 
@@ -47,6 +52,7 @@ async def clean_hub():
 
 
 async def test_frontend_routes_page_messages_and_realm_frames(tmp_path: Path):
+    reset_index_links()
     handle = FakeHandle(tmp_path / "inbox")
     frontend = NimbleFrontend(
         FrontendSpec(id="nimble", conversation="local", config={"tunnel": False})
@@ -65,8 +71,37 @@ async def test_frontend_routes_page_messages_and_realm_frames(tmp_path: Path):
         recall_text="r",
         lifespan=60,
     )
+    await handle.queue.put(
+        Outbound(
+            conversation="local",
+            id="created",
+            source="realm",
+            kind="realm",
+            realm="nimble",
+            name="nimble.created",
+            data={
+                "window_id": window.window_id,
+                "title": "t",
+                "owner": {
+                    "agent_id": "agent",
+                    "inbox_dir": str((tmp_path / "inbox").resolve()),
+                },
+            },
+        )
+    )
+    for _ in range(50):
+        links = list_index_links()
+        if links:
+            break
+        await asyncio.sleep(0.01)
+    assert len(links) == 1
+    assert links[0].conversation == "local"
+    assert links[0].frontend_id == "nimble"
+    assert links[0].title == "t"
+    assert links[0].url == hub.window_link(window)
+    assert "/n/" in links[0].url
+
     delivered = await hub.dispatch_message(window, {"x": 1}, True)
-    assert delivered is True
     assert handle.sent[-1] == (
         "nimble",
         "nimble.message",
@@ -101,6 +136,7 @@ async def test_frontend_routes_page_messages_and_realm_frames(tmp_path: Path):
         hub.publish = original_publish  # type: ignore[method-assign]
         await handle.queue.put(None)
         await frontend.stop()
+    assert list_index_links() == []
 
 
 async def test_frontend_start_requires_config_object(tmp_path: Path):

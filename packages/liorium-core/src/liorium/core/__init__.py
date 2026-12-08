@@ -28,6 +28,7 @@ from .errors import (
     VfsReadOnlyError,
 )
 from .log import configure, get_logger
+from .redact import redact_secrets
 from .types import (
     AGENT_EVENT_TYPES,
     ALL_EVENT_TYPES,
@@ -108,6 +109,7 @@ __all__ = [
     "fingerprint",
     "get_logger",
     "parse",
+    "redact_secrets",
     "render_context_block",
     "short_fingerprint",
     "vfs_uri",

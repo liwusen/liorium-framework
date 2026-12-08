@@ -37,6 +37,7 @@ members = [
     "liorium-gateway",
     "liorium-mcp",
     "liorium-memory",
+    "liorium-monitor",
     "liorium-nimble",
     "liorium-pool",
     "liorium-processor",
@@ -1812,6 +1813,7 @@ dev = [
     { name = "liorium-gateway" },
     { name = "liorium-mcp" },
     { name = "liorium-memory", extra = ["vector"] },
+    { name = "liorium-monitor" },
     { name = "liorium-nimble" },
     { name = "liorium-pool" },
     { name = "liorium-processor" },
@@ -1894,6 +1896,7 @@ dev = [
     { name = "liorium-gateway", editable = "packages/liorium-gateway" },
     { name = "liorium-mcp", editable = "packages/liorium-mcp" },
     { name = "liorium-memory", extras = ["vector"], editable = "packages/liorium-memory" },
+    { name = "liorium-monitor", editable = "packages/liorium-monitor" },
     { name = "liorium-nimble", editable = "packages/liorium-nimble" },
     { name = "liorium-pool", editable = "packages/liorium-pool" },
     { name = "liorium-processor", editable = "packages/liorium-processor" },
@@ -2255,6 +2258,31 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.7,<3" },
 ]
 provides-extras = ["vector"]
+
+[[package]]
+name = "liorium-monitor"
+version = "0.3.1"
+source = { editable = "packages/liorium-monitor" }
+dependencies = [
+    { name = "fastapi" },
+    { name = "liorium-agent" },
+    { name = "liorium-core" },
+    { name = "liorium-frontend-base" },
+    { name = "liorium-realm-base" },
+    { name = "liorium-vfs" },
+    { name = "pydantic" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "fastapi", specifier = ">=0.110,<1" },
+    { name = "liorium-agent", editable = "packages/liorium-agent" },
+    { name = "liorium-core", editable = "packages/liorium-core" },
+    { name = "liorium-frontend-base", editable = "packages/liorium-frontend-base" },
+    { name = "liorium-realm-base", editable = "packages/liorium-realm-base" },
+    { name = "liorium-vfs", editable = "packages/liorium-vfs" },
+    { name = "pydantic", specifier = ">=2.7,<3" },
+]
 
 [[package]]
 name = "liorium-nimble"

@@ -74,8 +74,19 @@ class HarnessPort(Protocol):
         """当前 Agent **实际可见**的工具（已按 toolsets 过滤）。"""
         ...
 
-    async def invoke_tool(self, name: str, args: Mapping[str, Any]) -> Any:
-        """调用一个原始工具实现；未知工具 / 禁止递归时抛异常。"""
+    async def invoke_tool(
+        self,
+        name: str,
+        args: Mapping[str, Any],
+        *,
+        allow_execute: bool = False,
+    ) -> Any:
+        """调用一个原始工具实现；未知工具时抛异常。
+
+        ``allow_execute=True`` 只给受信 realm（如 Monitor）在**回合外**显式调用
+        ``execute`` 使用；桥 / 被 execute 启动的子进程永远不传这个开关，因此
+        ``execute`` 不会通过工具回调递归进入自身。
+        """
         ...
 
     def emit(self, name: str, data: Mapping[str, Any]) -> None:

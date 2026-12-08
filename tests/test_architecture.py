@@ -124,6 +124,15 @@ LIORIUM_ALLOWED: dict[str, set[str]] = {
     "liorium-processor": {"liorium.processor"},
     # 语音能力包：只许 core + processor（计划 §5.1 / §16）。
     "liorium-speech": {"liorium.core", "liorium.processor", "liorium.speech"},
+    # 2026-12-06：单 Agent 调试控制台。Realm 读 harness/VFS，Frontend 只依赖前端契约。
+    "liorium-monitor": {
+        "liorium.agent",
+        "liorium.core",
+        "liorium.frontend",
+        "liorium.realm_base",
+        "liorium.vfs",
+        "liorium.monitor",
+    },
     # Live2D 交互：realm + frontend + speech，允许 agent（能力包）。
     "liorium-avatar-interact": {
         "liorium.agent",

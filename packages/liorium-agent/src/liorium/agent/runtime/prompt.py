@@ -43,11 +43,22 @@ TAIL_NOTE = """\
 
 
 @dataclass(frozen=True)
+class PromptPart:
+    """一个可单独展示的 prompt 片段（不改动 ``sections`` 指纹口径）。"""
+
+    source: str
+    label: str
+    kind: str
+    text: str
+
+
+@dataclass(frozen=True)
 class SystemPrompt:
     """拼装结果：``text`` 进 checkpoint，``sections`` 进指纹。"""
 
     text: str
     sections: tuple[tuple[str, str], ...] = ()
+    parts: tuple[PromptPart, ...] = ()
 
     def fingerprint(self) -> str:
         return fingerprint(self.sections)
@@ -82,6 +93,18 @@ def build_system_prompt(
     files = list(prompt_files) if prompt_files is not None else load_prompt_sources(spec)
 
     sections: list[tuple[str, str]] = []
+    parts: list[PromptPart] = []
+
+    for name, part_text in files:
+        if part_text:
+            parts.append(
+                PromptPart(
+                    source=f"prompt:{name}",
+                    label=name,
+                    kind="prompt_file",
+                    text=part_text,
+                )
+            )
 
     identity_parts = [text for _name, text in files if text]
     identity = "\n\n".join(identity_parts)
@@ -89,12 +112,28 @@ def build_system_prompt(
         sections.append(("identity", identity))
 
     sections.append(("rules", BASE_RULES))
+    parts.append(
+        PromptPart(
+            source="builtin:rules",
+            label="基本规则",
+            kind="builtin",
+            text=BASE_RULES,
+        )
+    )
 
     realm_parts = []
     for realm_id, fragment in realm_fragments:
         fragment = (fragment or "").strip()
         if fragment:
             realm_parts.append(f"<!-- realm:{realm_id} -->\n{fragment}")
+            parts.append(
+                PromptPart(
+                    source=f"realm:{realm_id}",
+                    label=realm_id,
+                    kind="realm",
+                    text=fragment,
+                )
+            )
     if realm_parts:
         sections.append(("realms", "\n\n".join(realm_parts)))
 
@@ -102,16 +141,35 @@ def build_system_prompt(
     if skill_list:
         listing = "## 技能清单\n\n" + "\n".join(f"- {s}" for s in skill_list)
         sections.append(("skills", listing))
+        parts.append(
+            PromptPart(
+                source="builtin:skills",
+                label="技能清单",
+                kind="builtin",
+                text=listing,
+            )
+        )
 
-    sections.append(("tail", tail if tail is not None else TAIL_NOTE))
+    tail_text = tail if tail is not None else TAIL_NOTE
+    sections.append(("tail", tail_text))
+    if tail_text.strip():
+        parts.append(
+            PromptPart(
+                source="builtin:tail",
+                label="尾注",
+                kind="builtin",
+                text=tail_text,
+            )
+        )
 
     text = "\n\n".join(part for _name, part in sections if part.strip())
-    return SystemPrompt(text=text, sections=tuple(sections))
+    return SystemPrompt(text=text, sections=tuple(sections), parts=tuple(parts))
 
 
 __all__ = [
     "BASE_RULES",
     "TAIL_NOTE",
+    "PromptPart",
     "SystemPrompt",
     "build_system_prompt",
     "load_prompt_sources",

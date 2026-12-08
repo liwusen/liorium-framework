@@ -1,6 +1,6 @@
-"""校验发布用的 wheel 里真的装了全部 23 个模块（CI / 本地都能跑）。
+"""校验发布用的 wheel 里真的装了全部 25 个模块（CI / 本地都能跑）。
 
-发布单元只有一个 ``liorium``，23 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
+发布单元只有一个 ``liorium``，25 个模块靠 ``[tool.hatch.build.targets.wheel].force-include``
 从各自的 ``packages/<包>/src/liorium/<子包>`` 注入。少写一条映射不会让构建失败，
 只会让 wheel 里悄无声息地缺一个模块 —— 所以用一个断言把它钉住。
 
@@ -33,7 +33,10 @@ EXPECTED_SCRIPTS = (
 )
 
 #: 必须随包分发的构建产物（相对 wheel 根）。
-EXPECTED_PACKAGE_DATA = ("liorium/avatar_interact/web/index.html",)
+EXPECTED_PACKAGE_DATA = (
+    "liorium/avatar_interact/web/index.html",
+    "liorium/monitor/web/index.html",
+)
 
 #: 不许进 wheel 的文件名片段（专有许可 / 用户资产）。
 FORBIDDEN_PACKAGE_DATA = (
@@ -88,8 +91,8 @@ def main(argv: list[str] | None = None) -> int:
         if name not in files:
             problems.append(
                 f"wheel 里缺包数据 {name}"
-                "（先 npm run build -w liorium-avatar-web，再把 web/dist 复制到 "
-                "packages/liorium-avatar-interact/src/liorium/avatar_interact/web/）"
+                "（先 npm run build -w <web 包>，再把 web/dist 复制到对应的 "
+                "packages/<包>/src/liorium/<模块>/web/）"
             )
 
     forbidden = [

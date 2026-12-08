@@ -37,6 +37,31 @@ def test_section_order(tmp_path: Path) -> None:
     assert prompt.text.endswith(TAIL_NOTE)
 
 
+def test_parts_keep_each_source(tmp_path: Path) -> None:
+    spec = spec_for(tmp_path, ("AGENT.md", "ROLE.md"))
+    prompt = build_system_prompt(
+        spec, realm_fragments=[("weather", "先查天气。")], skills=["pdf"]
+    )
+    assert [part.source for part in prompt.parts] == [
+        "prompt:AGENT.md",
+        "prompt:ROLE.md",
+        "builtin:rules",
+        "realm:weather",
+        "builtin:skills",
+        "builtin:tail",
+    ]
+    assert prompt.parts[0].text == "身份：测试角色"
+    assert prompt.parts[3].text == "先查天气。"
+    # 展示分段不改变 section 指纹口径。
+    assert [name for name, _ in prompt.sections] == [
+        "identity",
+        "rules",
+        "realms",
+        "skills",
+        "tail",
+    ]
+
+
 def test_missing_prompt_file_raises(tmp_path: Path) -> None:
     spec = AgentSpec(id="a", inbox_dir=tmp_path, model="m", prompt_sources=("NOPE.md",))
     with pytest.raises(SpecError):

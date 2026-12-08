@@ -80,6 +80,11 @@ class _TurnEmitter:
 
     def __init__(self) -> None:
         self._fn: Callable[[Event], Any] | None = None
+        self._fallback: Callable[[Event], Any] | None = None
+
+    def set_fallback(self, fn: Callable[[Event], Any] | None) -> None:
+        """没有回合绑定时（如 ``/compact`` 维护任务）的出口。"""
+        self._fallback = fn
 
     def bind(self, fn: Callable[[Event], Any] | None) -> None:
         if fn is not None and self._fn is not None and not _same_callable(self._fn, fn):
@@ -92,9 +97,10 @@ class _TurnEmitter:
             self._fn = None
 
     async def __call__(self, event: Event) -> None:
-        if self._fn is None:
+        fn = self._fn if self._fn is not None else self._fallback
+        if fn is None:
             return
-        result = self._fn(event)
+        result = fn(event)
         if asyncio.iscoroutine(result):
             await result
 
@@ -230,6 +236,7 @@ class LioriumAgent:
         # ``env_interval``：``ENVIRONMENT`` 回合中途投递的最小间隔（秒，<=0 表示每次安全点都投）。
         self._inbox = Inbox(batch_window=batch_window, env_interval=env_interval)
         self._hub = EventHub()
+        self._emitter.set_fallback(self._hub.publish)
         self._worker = TurnWorker(self, inbox=self._inbox, hub=self._hub)
         # 入站闸门 / 队列来源（2026-12-04）：Agile 的 onPush 与 equeue 都挂在这里。
         self._push_gateway: PushGateway | None = None
@@ -660,11 +667,19 @@ class LioriumAgent:
         from .runtime.prompt import build_system_prompt
 
         if self.system_prompt_override is not None:
-            from .runtime.prompt import SystemPrompt
+            from .runtime.prompt import PromptPart, SystemPrompt
 
             return SystemPrompt(
                 text=self.system_prompt_override,
                 sections=(("identity", self.system_prompt_override),),
+                parts=(
+                    PromptPart(
+                        source="override:system_prompt",
+                        label="system_prompt_override",
+                        kind="override",
+                        text=self.system_prompt_override,
+                    ),
+                ),
             )
         return build_system_prompt(
             target,

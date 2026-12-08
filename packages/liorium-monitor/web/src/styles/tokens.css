@@ -1,0 +1,36 @@
+:root {
+  --bg: #f6f9fd;
+  --panel: #f7fafe;
+  --panel-strong: #ffffff;
+  --border: #d9e2ed;
+  --border-strong: #c5d1e0;
+  --fg: #17212f;
+  --muted: #5e6e85;
+  --accent: #d63a3e;
+  --accent-soft: #fdefef;
+  --blue: #3a63d8;
+  --blue-soft: #eef3ff;
+  --ok: #237a4b;
+  --ok-soft: #e9f7ef;
+  --warn: #96631a;
+  --danger: #c2343a;
+  --focus: rgba(58, 99, 216, 0.42);
+  --shadow: 0 18px 40px -24px rgba(20, 33, 53, 0.35);
+  --shadow-soft: 0 8px 20px -14px rgba(20, 33, 53, 0.28);
+  --radius-xl: 14px;
+  --radius-lg: 12px;
+  --radius-md: 10px;
+  --radius-sm: 8px;
+  --font-ui: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", sans-serif;
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, "Courier New", monospace;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; min-height: 100%; font-family: var(--font-ui); color: var(--fg); background: var(--bg); -webkit-font-smoothing: antialiased; }
+body { overflow: hidden; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+svg { display: block; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

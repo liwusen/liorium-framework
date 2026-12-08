@@ -26,6 +26,8 @@ from liorium.agent import (
     LioriumAgent,
     RealmSpec,
 )
+from liorium.agent.agent import _TurnEmitter
+from liorium.core.types import Event
 from liorium_testkit import make_scripted_factory
 
 TERMINAL = ("done", "interrupted", "error")
@@ -194,6 +196,63 @@ def human_texts(model: Any) -> list[str]:
 # ---------------------------------------------------------------------------
 # 基本回合 / 终态帧
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_compact_now_emits_compact_frames_without_turn(agent_workspace: Path) -> None:
+    """WeChat ``/compact`` 在回合外执行：compact_* 仍要进 EventHub，Monitor 才看得到。"""
+    agent = make_agent(agent_workspace, make_scripted_factory(["ignored"]).model)
+    await agent.start()
+    original = (agent._graph, agent.checkpoint, agent._compact)
+
+    class _Graph:
+        async def aupdate_state(self, *args: Any, **kwargs: Any) -> None:
+            return None
+
+    class _Checkpoint:
+        async def messages(self, *args: Any, **kwargs: Any) -> list[Any]:
+            return [HumanMessage(content="old")]
+
+    class _Compact:
+        async def force_compact(self, messages: list[Any]) -> dict[str, Any]:
+            await agent._emitter(Event("compact_start", {}))
+            await agent._emitter(Event("compact_delta", {"content": "summary"}))
+            await agent._emitter(Event("compact_done", {"ok": True}))
+            return {"messages": []}
+
+    try:
+        agent._graph = _Graph()
+        agent.checkpoint = _Checkpoint()
+        agent._compact = _Compact()
+        subscription = agent.stream()
+        iterator = subscription.__aiter__()
+        assert await agent.compact_now() is True
+        seen: list[str] = []
+        while "compact_done" not in seen:
+            event = await asyncio.wait_for(iterator.__anext__(), timeout=2.0)
+            seen.append(event.type)
+        assert seen == ["compact_start", "compact_delta", "compact_done"]
+    finally:
+        agent._graph, agent.checkpoint, agent._compact = original
+        await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_turn_emitter_falls_back_without_bound_turn() -> None:
+    """维护任务（如手动 /compact）没有回合出口时，事件仍要进 EventHub。"""
+    seen: list[Event] = []
+    emitter = _TurnEmitter()
+    emitter.set_fallback(seen.append)
+
+    await emitter(Event("compact_start", {}))
+    await emitter(Event("compact_delta", {"content": "summary"}))
+    await emitter(Event("compact_done", {"ok": True}))
+
+    assert [event.type for event in seen] == [
+        "compact_start",
+        "compact_delta",
+        "compact_done",
+    ]
 
 
 @pytest.mark.asyncio

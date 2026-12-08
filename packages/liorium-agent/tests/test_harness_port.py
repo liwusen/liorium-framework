@@ -85,8 +85,12 @@ async def test_invoke_tool_and_recursion() -> None:
         "name": "echo",
         "args": {"x": 1},
     }
+    agent._raw_tools["execute"] = _Tool("execute")
     with pytest.raises(HarnessError, match="递归"):
         await port.invoke_tool("execute", {"command": "x"})
+    assert await port.invoke_tool(
+        "execute", {"command": "x"}, allow_execute=True
+    ) == {"name": "execute", "args": {"command": "x"}}
     with pytest.raises(HarnessError, match="不存在"):
         await port.invoke_tool("nope", {})
 

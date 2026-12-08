@@ -26,6 +26,7 @@ graph TD
     proc["liorium-processor<br/>Processor / worker / manager"]
     speech["liorium-speech<br/>TTS/ASR provider / GPT-SoVITS"]
     avatar["liorium-avatar-interact<br/>AvatarRealm / VadProcessor / AvatarFrontend"]
+    monitor["liorium-monitor<br/>MonitorRealm / MonitorFrontend / web/"]
     agent["liorium-agent<br/>LioriumAgent / runtime / realm / scheduler"]
     cli["liorium-cli<br/>REPL / 斜杠命令 / 子代理事件"]
 
@@ -70,6 +71,11 @@ graph TD
     avatar --> frontend
     avatar --> pool
     avatar --> agent
+    monitor --> core
+    monitor --> vfs
+    monitor --> realmbase
+    monitor --> frontend
+    monitor --> agent
     cli --> agent
     cli --> provider
     cli --> profile
@@ -123,9 +129,19 @@ realm 类并校验其 `Config`，然后把一份声明编译成 `AgentSpec` + re
 - `liorium.frontend.http`（`liorium-frontend-base` 内的子模块）：进程级挂载表与常驻 ASGI
   分发器。gateway 根应用启动期冻结，前端在运行期挂/卸自己的子应用；顶层不 import fastapi。
 
+2026-12-06 新增 `liorium-monitor`（第 21 个包）：单 Agent 调试控制台。
+
+- `MonitorRealm`（realm id `monitor`）只提供 harness / tools / vfs 的 RPC：不注册工具、
+  不挂 VFS、不写 prompt 片段；长工具调用走 `ctx.spawn` job，VFS 操作即时执行。
+- `MonitorFrontend` 在 Gateway 下挂载 `/api/rpc` 与 `/ws`，直接订阅 `handle.events()`，
+  维护有界环形缓冲（默认 2000 帧 / 64 MiB）；页面用 Vue 3 + `liorium-msg-render`
+  增量渲染回合，另提供原始 JSON 帧、工具 job 与 VFS 文件管理器。
+- token 强制（cookie / Bearer / query），Origin 默认同源；cookie 按 `http_prefix` 收窄，
+  多会话不会互相覆盖。Monitor 不默认启用，必须显式写进 profile 的 realms + frontends。
+
 浏览器侧是四个独立发布的 npm 库（`liorium-chat-ui` / `liorium-avatar-render` /
-`liorium-speech-web` / `liorium-msg-render`）与一个默认 live 页面
-（`packages/liorium-avatar-interact/web/`），构建产物作为 Python 包数据分发。
+`liorium-speech-web` / `liorium-msg-render`）与两个页面（`packages/liorium-avatar-interact/web/`、
+`packages/liorium-monitor/web/`），构建产物作为 Python 包数据分发。
 
 `tests/test_architecture.py` 用 AST 守这条线：core 只依赖标准库；任何包不许 import
 旧后端模块或旧插件系统；能力包之间互不依赖；裸 `asyncio.create_task` 只允许在白名单文件

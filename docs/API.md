@@ -7,11 +7,11 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 
 约定：
 
-- 24 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 24 个目录
+- 25 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 25 个目录
   各自是可编辑安装的命名空间包；发布版把它们打进同一个 wheel，`liorium/__init__.py` 提供
   `__version__`。两种情况下的导入路径完全一致；
 - 浏览器端四个 npm 库（`liorium-chat-ui` / `liorium-avatar-render` / `liorium-speech-web` /
-  `liorium-msg-render`）不在这 24 个模块里，见 [§19](#19-npm-四个包浏览器端)；
+  `liorium-msg-render`）不在这 25 个模块里，见 [§20](#20-npm-四个包浏览器端)；
 - 所有 dataclass 都是 frozen（除 `RealmContext`、`RealmRecord`、`ToolRuntime` 等运行期对象）；
 - 「不变量」是本仓库用测试钉住的行为（`tests/test_architecture.py`、`tests/test_event_contract.py` 等）。
 
@@ -109,7 +109,7 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 | 名字 | 方法 | 语义 |
 |---|---|---|
 | `ArtifactStore` | `put(text, *, tool_name="", metadata=None) -> str`、`put_multimodal(payload, *, tool_name="") -> str`、`get(artifact_id)`、`summary(artifact_id) -> str`、`exists(artifact_id) -> bool` | 工具输出完整内容存储；`OutputStore` 是内置实现 |
-| `HarnessPort` | `info()`、`list_tools()`、`async invoke_tool(name, args)`、`emit`、`log`、`async usage()`、`status()` | 桥回调当前 Agent 的只读能力面；`AgentHarnessPort` 是内置实现 |
+| `HarnessPort` | `info()`、`list_tools()`、`async invoke_tool(name, args, *, allow_execute=False)`、`emit`、`log`、`async usage()`、`status()` | 桥回调当前 Agent 的只读能力面；`AgentHarnessPort` 是内置实现 |
 | `ToolDescriptor` | frozen dataclass：`name` / `description` / `schema` | `HarnessPort.list_tools()` 的条目 |
 | `Clock` | `now() -> float` | 时间戳；播放/时限判断都在宿主侧 |
 
@@ -1523,9 +1523,29 @@ class Frontend(Protocol):
 ```
 
 `FrontendBase`（`liorium.frontend.base`）是可选的骨架：`spawn(coro)` 托管后台任务，
-异常写进 `state="failed"` / `error`，池的 `status()` 直接读这两个字段。
+异常写进 `state="failed"` / `error`，池的 `status()` 直接读这两个字段。子类可覆盖
+`describe() -> Mapping` 提供自己的只读详情；`start` / `stop` 会把存活实例登记到
+`liorium.frontend.catalog`，Monitor 通过 `list_frontends(conversation)` /
+`get_frontend(conversation, id)` 读取（config 中的 token/password 等字段自动遮罩）。
 
-### 13.2 `ConversationHandle`
+`FrontendBase.add_index_link(title, url, *, description="", order=0)` 把页面登记到 Gateway
+主索引；`url` 支持 `http(s)://` 或 `/` 开头的站内路径，停止 / 启动失败时自动移除。
+
+### 13.2 主索引链接
+
+`liorium.frontend` 同时导出进程内链接登记表，供 Gateway 根页面只读：
+
+```python
+IndexLink(conversation, frontend_id, title, url, description="", order=0)
+register_index_link(*, conversation, frontend_id, title, url, description="", order=0)
+unregister_index_links(conversation, frontend_id)
+list_index_links() -> list[IndexLink]
+```
+
+`FrontendBase` 的生命周期自动清理本前端链接；内置页面（Avatar / Monitor / Nimble 窗口）
+登记的是**带各自 token 的地址**，主索引登录后点击即可访问。
+
+### 13.3 `ConversationHandle`
 
 | 成员 | 签名 | 语义 |
 |---|---|---|
@@ -1546,7 +1566,7 @@ class Frontend(Protocol):
 | `workspace` | `workspace -> Path` | Agent 工作区根（裸路径相对它解析；前端做 outbox 等文件约定用） |
 | `status` | `status() -> AgentStatus` | 转发 `agent.status()` |
 
-### 13.3 `Inbound` / `Outbound` / `Attachment`
+### 13.4 `Inbound` / `Outbound` / `Attachment`
 
 ```python
 Inbound(conversation, message_id, sender, text="", data={}, attachments=(), meta={})
@@ -1561,7 +1581,7 @@ Attachment(kind: "image"|"file"|"audio"|"video", name=None, mime=None,
 `source="realm"` 的帧**原样透传**（`realm`/`name`/`data` 不改），`id` 形如
 `realm:<realm_id>:<seq>`；终态帧每回合最多一条产物。
 
-### 13.4 配置条目与工厂
+### 13.5 配置条目与工厂
 
 ```python
 FrontendEntry(id, source, config={})          # profile.frontends[]
@@ -1576,7 +1596,7 @@ resolve_entries(entries, *, source, resolve_source, validate_config)
 `conversation`，用户 `vars` 不许覆盖它；同一份 profile 的多条路由必须解析出不同
 `inbox_dir`（加载期校验）。
 
-### 13.5 `ProfileBuild.frontends`
+### 13.6 `ProfileBuild.frontends`
 
 `build.frontends: tuple[FrontendBinding, ...]` 按 profile 声明序给出；森林装配由
 `liorium.pool` 在启动期按会话实例化。
@@ -1589,10 +1609,13 @@ resolve_entries(entries, *, source, resolve_source, validate_config)
 { "version": 1,
   "routes": [ { "conversation": "wxid_a", "profile": "personas/a.json",
                 "vars": { "inbox": "agents/a" } } ],
-  "limits": { "max_sessions": 8, "start_timeout": 30 } }
+  "limits": { "max_sessions": 8, "start_timeout": 30 },
+  "index": { "password": "change-me" } }
 ```
 
-`PoolFile` / `PoolRoute` / `PoolLimits` 是 pydantic（`frozen`、`extra="forbid"`）。
+`index.password` 是 Gateway 主索引密码；空字符串表示关闭索引。`reload()` 会同时更新
+密码，已登录会话随密码变化失效。
+`PoolFile` / `PoolRoute` / `PoolLimits` / `PoolIndex` 是 pydantic（`frozen`、`extra="forbid"`）。
 加载期：profile 加载（含 `frontends` 导入与 `Config` 校验）、变量展开、`conversation`
 唯一、`inbox_dir` 两两不同、路由数 ≤ `max_sessions`。
 
@@ -1609,6 +1632,7 @@ resolve_entries(entries, *, source, resolve_source, validate_config)
 | `status` | `status() -> PoolStatus` | 每会话 `ConversationStatus(agent_id, running, frontends, realms, error)` |
 | `conversations` | `conversations() -> tuple[str, ...]` | 配置里声明的会话 |
 | `routes` / `limits` | 属性 | 当前配置 |
+| `index` / `index_password` | 属性 | 主索引配置与密码；`reload()` 后同步 |
 
 `StartReport(started, failed)`；`ReloadReport(applied, failed)`；失败项是
 `(conversation, "类名: 消息")`。`reload()` 的前端对账：条目增/删/改才停/起对应前端，
@@ -1620,6 +1644,8 @@ resolve_entries(entries, *, source, resolve_source, validate_config)
 | 命令 | 说明 |
 |---|---|
 | `liorium-gateway [--pool PATH] [--log-level LEVEL] [--check]` | 起停一片森林；`--check` 只校验。退出码 `0` 正常 / `1` 配置失败 / `2` 部分 route 启动失败 |
+| `GET /` | Gateway 主索引：密码来自 `pool.json` 的 `index.password`；空密码返回 404 |
+| `POST /index/login` | 表单密码登录，设置 HttpOnly 会话 Cookie；`POST /index/logout` 退出 |
 | `liorium-wechat login\|recognize\|status\|logout --account ...` | 微信 iLink Bot 凭证（`~/.liorium/wechat/<account>.json` + `<account>/cursor.json`）；`recognize` 打印第一条入站消息的 wxid 且不推进游标 |
 
 微信前端配置：`WechatConfig{account, base_url, peer, max_chars, typing, outbox, replay_backlog,
@@ -1645,7 +1671,7 @@ request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/po
 | `get_registry` / `bind_loop` / `reset_registry` | `get_registry() -> HttpMountRegistry`；`bind_loop(loop)`；`reset_registry()`（测试） | 进程单例；跨线程挂载依赖 `bind_loop` 登记 uvicorn 的 loop，未登记抛 `RuntimeError` |
 
 前缀规则：`/` 开头、非空、无尾斜杠、无 `..` 段。gateway 的固定路由
-`/healthz` / `/gateway/status` / `/gateway/mounts` 与 `/f` 分发器见
+`/`（主索引）/ `/healthz` / `/gateway/status` / `/gateway/mounts` 与 `/f` 分发器见
 `liorium-gateway/http_host.py`。
 
 ## 16. `liorium.processor`（2026-11-24，第 18 个包）
@@ -1808,7 +1834,90 @@ liorium-avatar --profile PATH [--conversation NAME] [--host 127.0.0.1] [--port 8
 运行态自建 `HttpMountRegistry` + 根 FastAPI（`/healthz` + `/f` 分发器）+ uvicorn
 （`workers=1`），不依赖 `liorium.gateway`。
 
-## 19. npm 四个包（浏览器端）
+## 19. `liorium.monitor`（2026-12-06，第 21 个包）
+
+单 Agent 的调试控制台：Realm 提供 RPC，Frontend 在 Gateway 下托管页面与事件 WS。
+完整设计见 [`plans/2026-12-06-agent-monitor.md`](plans/2026-12-06-agent-monitor.md)。
+
+### 19.1 公开面
+
+```python
+from liorium.monitor import (
+    ACTIONS, MonitorConfig, MonitorFrontend, MonitorRealm, MonitorRealmConfig,
+)
+```
+
+`MonitorRealm`：`id="monitor"`、`instance_scope="agent"`、`state_scope="agent"`；
+不实现 `tools()` / `mounts()` / `prompt_fragment()`。`on_message(RealmMessage)` 按
+`message.name` 分派，未知 action 抛 `RealmError`。
+
+`MonitorRealmConfig`（`extra="forbid"`）：`max_jobs=200`、`max_concurrent_jobs=8`、
+`job_result_max_chars=2_000_000`、`max_read_bytes=8MiB`、`max_write_bytes=8MiB`。
+
+`MonitorConfig`（frontend，`extra="forbid"`）：`http_prefix="/monitor/${conversation}"`、
+`public_url=""`、`token=""`、`realm_id="monitor"`、`allowed_origins=[]`、
+`event_buffer=2000`、`event_buffer_bytes=64MiB`、`client_queue=256`、
+`max_body_bytes=16MiB`、`rpc_timeout=30.0`、`job_poll_ms=500`。
+
+### 19.2 RPC action 表
+
+`POST /api/rpc` body：`{"action": "...", "params": {...}}`；成功
+`{"ok":true,"result":...}`，realm 错误 `{"ok":false,"error":{"type","message"}}`（HTTP 200）。
+
+| action | params | result |
+|---|---|---|
+| `harness.info` | `{}` | `harness.info()` + `inbox_dir` / `conversation` |
+| `harness.status` | `{}` | `AgentStatus` 的 JSON 形态 |
+| `harness.usage` | `{}` | `UsageSnapshot` |
+| `harness.realms` | `{}` | `{realms: RealmStatus[]}` |
+| `harness.realm` | `{id}` | `{realm: RealmDetail}`：配置（遮罩 token/password）、工具、挂载、钩子、prompt fragment |
+| `harness.queues` | `{}` | `{queue_depth,pending_context,buckets,items,queue_max,env_interval,env_remaining,batch_window}`；items 带 `age_seconds` / `deadline_in_seconds` |
+| `harness.prompts` | `{}` | `{text,fingerprint,parts:[{source,label,kind,text}]}`；按 prompt 文件 / realm / 内置段拆分 |
+| `harness.frontends` | `{}` | `{frontends: FrontendInfo[]}`；由 MonitorFrontend 直接返回，不经 realm |
+| `harness.frontend` | `{id}` | `{frontend: FrontendInfo}`；配置遮罩、`describe()` 详情、HTTP 挂载 |
+| `tools.list` | `{}` | `{tools:[{name,description,schema,invokable}]}`；Monitor 是受信 realm，`execute` 也可调用 |
+| `tools.invoke` | `{name,args}` | `{job_id}`；后台 job；受信 realm 以 `allow_execute=True` 调用 `execute`；未知工具 / 并发上限直接报错 |
+| `tools.job` | `{id}` | `{job:Job}` |
+| `tools.jobs` | `{limit?}` | `{jobs:Job[]}`，最近优先 |
+| `vfs.mounts` | `{}` | `{mounts:[{prefix,readonly,description,owner_id}]}` |
+| `vfs.list` | `{path?}` | `{path,nodes:Node[]}` |
+| `vfs.stat` | `{path}` | `{node}` |
+| `vfs.read` | `{path}` | `ReadResult`（text / image / binary；超限只给元数据） |
+| `vfs.write` | `{path,text}` | `{path,bytes,ack?}`；全量写入，last-write-wins |
+| `vfs.mkdir` | `{path}` | `{path}` |
+| `vfs.remove` | `{path,recursive?}` | `{ok,message}` |
+| `vfs.find` | `{pattern,root?}` | `{paths[]}` |
+
+`Node`：`name/path/is_directory/is_symbolic/is_lazy/is_mount_point/writable/removable/
+readonly/description/meta/content_kind/size`；`content_kind` / `size` 只对已物化内容给出。
+
+`RealmDetail`：`id/state/error/shared/class/module/config/requires/state_scope/instance_scope/
+context_every/context_due/context_injections/context_first/started_at/tools/mounts/hooks/
+prompt_fragment`。`FrontendInfo`：`id/conversation/state/error/type/source/requires/config/
+details/http`；`config` 与 `details` 中的 token/password/api_key 等字段显示为 `"***"`。
+
+### 19.3 页面与 WS
+
+| 路由 | 认证 | 说明 |
+|---|---|---|
+| `GET /` | token | `index.html`；写 cookie `liorium_monitor_token`，`Path=<挂载前缀>` |
+| `GET /assets/{path}` | 无 | 构建产物；路径逃逸拒绝 |
+| `POST /api/rpc` | token + Origin | 上面的 action 表；body 上限 `max_body_bytes` |
+| `GET /api/health` | token | `{ok,agent_id,realm_id}` |
+| `WS /ws` | token + Origin | 首帧 `hello{seq,conversation,agent_id,job_poll_ms,events}`，之后 `{type:"event",seq,ts,event}`；客户端只发 `ping`，服务端回 `pong` |
+
+token 候选：cookie / `Authorization: Bearer` / `?token=`。`allowed_origins` 为空时要求
+Origin 的 `host:port` 与请求 Host 一致；没有 Origin 放行。frontend 启动时确认
+`handle.status().realms` 里 `realm_id` 为 `running`，否则前端启动失败（池状态可见）。
+
+### 19.4 构建
+
+页面源码在 `packages/liorium-monitor/web`（npm workspace `liorium-monitor-web`），
+`npm run build -w liorium-monitor-web` 后把 `web/dist` 复制到
+`packages/liorium-monitor/src/liorium/monitor/web/`，随 wheel 分发。开发期可设置
+`LIORIUM_MONITOR_WEB_DIST` 指向 `web/dist`。
+
+## 20. npm 四个包（浏览器端）
 
 | 包 | 导出 | 说明 |
 |---|---|---|

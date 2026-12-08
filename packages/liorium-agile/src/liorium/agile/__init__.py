@@ -41,23 +41,6 @@ from .models import (
     PushEntry,
 )
 from .protocol import ProtocolError
-from .push import AgilePushGateway
-from .realm import (
-    AGILE_REALM_ID,
-    DOCS_PREFIX,
-    DOC_URI,
-    AgileAdmin,
-    AgileRealm,
-    format_digest,
-)
-from .runtime import (
-    AgileError,
-    AgileRuntime,
-    AgileTimeout,
-    AgileWorker,
-    AgileWorkerCrashed,
-    validate_module_name,
-)
 
 _AGILE_BASE_EXPORTS = (
     "AgileContext",
@@ -129,5 +112,36 @@ __all__ = [
 ]
 
 
-def __getattr__(name: str) -> Any:  # pragma: no cover - 兼容旧属性访问
-    raise AttributeError(f"module 'liorium.agile' has no attribute {name!r}")
+_LAZY_EXPORTS = {
+    "AgilePushGateway": "push",
+    "AGILE_REALM_ID": "realm",
+    "DOCS_PREFIX": "realm",
+    "DOC_URI": "realm",
+    "AgileAdmin": "realm",
+    "AgileRealm": "realm",
+    "format_digest": "realm",
+    "AgileError": "runtime",
+    "AgileRuntime": "runtime",
+    "AgileTimeout": "runtime",
+    "AgileWorker": "runtime",
+    "AgileWorkerCrashed": "runtime",
+    "validate_module_name": "runtime",
+}
+"""realm / runtime / push 的惰性导出表。"""
+
+
+def __getattr__(name: str) -> Any:
+    """惰性导出 realm / runtime / push。
+
+    worker 用 ``python -m liorium.agile.worker`` 启动时会先执行本包；不能让本包
+    eager import ``.push`` / ``.realm``——它们会拉起 ``liorium.agent`` 与 langchain，
+    让每个 worker 多花约 1.3s、50MB+ 常驻内存。
+    """
+    module_name = _LAZY_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
+
+    value = getattr(import_module(f"{__name__}.{module_name}"), name)
+    globals()[name] = value
+    return value

@@ -53,6 +53,8 @@ TPM_WINDOW_SECONDS = 60.0
 DEFAULT_MAX_INFLIGHT = 8
 DEFAULT_MAX_RESTARTS = 3
 DEFAULT_RESTART_BACKOFF = 0.5
+DEFAULT_LOAD_CONCURRENCY = 4
+"""启动时自动加载已安装模块的并发上限：避免串行等待，也避免一次拉起过多解释器。"""
 EVENT_QUEUE_MAX = 4096
 """每个 onEvent 模块的有界队列；满时丢最旧（监听不阻塞 Agent）。"""
 EVENT_CALL_TIMEOUT = 10.0
@@ -601,12 +603,16 @@ class AgileRuntime:
             raise AgileError("Agile 控制通道启动失败（没有监听 socket）")
         self._port = int(sockets[0].getsockname()[1])
         self._mount_overview()
-        for name in self.installed_names():
-            if self.is_disabled(name):
-                continue
-            result = await self.load(name)
+        names = [name for name in self.installed_names() if not self.is_disabled(name)]
+        semaphore = asyncio.Semaphore(DEFAULT_LOAD_CONCURRENCY)
+
+        async def autoload(name: str) -> None:
+            async with semaphore:
+                result = await self.load(name)
             if not result.get("ok"):
                 log.warning("agile 模块自动加载失败: %s", result.get("message"))
+
+        await asyncio.gather(*(autoload(name) for name in names))
 
     async def close(self) -> None:
         self._closing = True

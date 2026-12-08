@@ -25,7 +25,8 @@ _DISPLAY_ORDER = {"processing": 0, "pending": 1, "blocked": 2, "finished": 3}
 
 CONTEXT_REMINDER = (
     "请按实际进度更新 `todo://todo.md` 里的状态：开始做 → processing；"
-    "卡住 → blocked；做完 → finished。"
+    "卡住 → blocked；做完立即 → finished；同一时刻最多一条 processing。"
+    "不要为了刷新清单中断当前任务。"
 )
 """注入正文末尾的提醒句（固定的行为约束，别让模型只看不动）。"""
 

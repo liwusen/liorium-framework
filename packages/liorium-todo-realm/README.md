@@ -88,6 +88,15 @@ await agent.send_to_realm("todo", "todo.list", {"include_finished": False})
 
 文档里的状态大小写都收（`PROCESSING` / `processing` 等价）；状态文件里统一小写。
 
+## Prompt 片段的行为纪律
+
+`prompt_fragment()` 除了文档格式，还要求模型：
+
+- 3 步以上 / 用户明确列出的多项任务先建清单，每项单独一行，不合并、不遗漏；
+- 不要为了更新待办单独开一轮，和当前操作放在同一批工具调用里；
+- 同一时刻最多一条 `processing`，完成立即 `finished`，不重新打开已完成项；
+- 丢失原文先 `read`，不凭记忆猜 `tN` 或重写整份清单。
+
 ## 每 50 回合注入一次：只在真的有活时
 
 ```python
@@ -117,7 +126,7 @@ user:      <context source="realm:todo" at="18:20">待办提醒：2 条未完成
            - [processing] t1 写周报
            - [pending] t2 回邮件
 
-           请按实际进度更新 `todo://todo.md` 里的状态：开始做 → processing；卡住 → blocked；做完 → finished。</context>
+           请按实际进度更新 `todo://todo.md` 里的状态：开始做 → processing；卡住 → blocked；做完立即 → finished；同一时刻最多一条 processing。不要为了刷新清单中断当前任务。</context>
 assistant: …
 ```
 

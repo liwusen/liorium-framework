@@ -175,7 +175,7 @@ async def test_agent_with_todo_realm_injects_context(agent_workspace: Path) -> N
         assert len(blocks) == 1
         assert "待办提醒：1 条未完成" in blocks[0]
         assert "- [pending] t1 写周报" in blocks[0]
-        assert "做完 → finished" in blocks[0]
+        assert "做完立即 → finished" in blocks[0]
 
         # 相位已从成功注入起算（50）并落盘；审计记录挂在第 2 回合
         payload = json.loads(

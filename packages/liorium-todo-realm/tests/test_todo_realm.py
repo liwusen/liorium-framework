@@ -274,7 +274,7 @@ async def test_context_injects_open_items_with_reminder(tmp_path: Path) -> None:
     assert "- [pending] t1 写周报" in item.text
     assert "- [blocked] t3 等审批" in item.text
     assert "t4" not in item.text
-    assert "做完 → finished" in item.text  # 提醒 AI 按状态更新
+    assert "做完立即 → finished" in item.text  # 提醒 AI 按状态更新
 
 
 async def test_context_rendering_is_stable(tmp_path: Path) -> None:

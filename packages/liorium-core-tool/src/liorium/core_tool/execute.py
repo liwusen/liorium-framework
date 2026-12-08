@@ -88,6 +88,7 @@ def make_execute_tool(runtime: ToolRuntime):
 
         适合：跑测试、构建、git、装好的命令行工具；Python 里做多步计算 / 导入一次反复用。
         不适合：需要交互输入的命令（stdin 恒为 NUL/EOF）；长期驻留的服务。
+        不要用它绕开专用工具：读文件用 read，写文件用 write / edit，找内容用 search / find。
 
         Shell：
         - 默认常驻：变量、`export`、`cd` 跨调用保留；`cwd` 参数会在本命令前永久切换目录。

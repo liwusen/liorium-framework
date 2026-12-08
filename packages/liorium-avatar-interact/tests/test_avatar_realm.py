@@ -493,19 +493,14 @@ async def test_vfs_nodes_readable_readonly_and_out_of_search(tmp_path: Path) -> 
     assert "只读投影" in await docs.vfs.read_text("/README.md")
 
 
-async def test_prompt_fragment_mentions_tools_tokens_and_capability_state(tmp_path: Path) -> None:
+async def test_prompt_fragment_mentions_tools_tokens_and_interaction(tmp_path: Path) -> None:
     realm, _ctx, _host, _sink = await started(tmp_path)
-    empty = realm.prompt_fragment()
-    assert "listAvatarCapabilities" in empty
-    assert "<{MotionName}>" in empty
-    assert "<{EXPRESSION:Name}>" in empty
-    assert "轻度" in empty and "重度" in empty
-    assert "尚未收到前端的能力上报" in empty
+    fragment = realm.prompt_fragment()
+    assert "listAvatarCapabilities" in fragment
+    assert "<{MotionName}>" in fragment
+    assert "<{EXPRESSION:Name}>" in fragment
+    assert "轻度" in fragment and "重度" in fragment
+    assert "图片模型" in fragment
 
     await report(realm)
-    filled = realm.prompt_fragment()
-    assert "当前模型：live2d" in filled
-    assert "情绪 2 个" in filled
-    assert "表情 1 个" in filled
-    assert "动作组 2 个" in filled
-    assert "可用 FACS 键 2 个" in filled
+    assert realm.prompt_fragment() == fragment

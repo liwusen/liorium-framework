@@ -95,38 +95,30 @@ class CoreToolRealm(BaseRealm):
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        """工具调用规则；只描述本实例实际挂上的工具（空子集 / 已停用 ⇒ 空串）。"""
+        """只保留工具之间的选择规则；工具用法在各自 docstring。"""
         names = [getattr(tool, "name", "") for tool in self._tools]
-        if not names and self.ctx is None:  # 还没 start：按"六个全给"描述
+        if not names and self.ctx is None:  # 还没 start：按全部核心工具描述
             names = list(CORE_TOOL_NAMES)
         if not names:
             return ""
-        lines = [
-            f"工具调用规则（本 realm 提供：{' / '.join(names)}）：",
-            "- 裸路径相对工作区根（workspace root）；`file://` 是绝对路径；"
-            "`<scheme>://` 是 VFS 挂载点（`agent://` = Agent 自身根）。",
+        present = set(names)
+        parts: list[str] = []
+        file_tools = [
+            name for name in ("read", "write", "edit", "search", "find") if name in present
         ]
-        if "read" in names:
-            lines.append(
-                "- `read` 支持行选择器：`path:50-100`、`path:raw`；大文件先看结构再取片段。"
-            )
-        if "write" in names or "edit" in names:
-            lines.append("- 写文件用 `write` / `edit`，别用 `execute` 绕道；VFS 挂载点也支持写。")
-        if "search" in names or "find" in names:
-            lines.append("- `search` 按内容找、`find` 按名字找；都在目录树上递归。")
-        if "execute" in names:
-            lines.append("- `execute` 只做前台执行；破坏性操作前先说清楚要做什么。")
-            lines.append(
-                "- execute 的完整说明见 `agent://docs/core/EXECUTE.md`；"
-                "桥 API 见 `agent://docs/core/BRIDGE.md`。"
-            )
-        if "job" in names:
-            lines.append("- `job` 创建独立后台任务；用 `wait_for_job` 或 `jobs://` 取结果。")
-            lines.append("- job 的完整说明见 `agent://docs/core/JOBS.md`。")
-        if "remove" in names:
-            lines.append("- `remove` 删除真实文件/VFS 节点；非空目录需 `recursive=True`。")
-        lines.append("- 长输出会被截断成 `artifact://<id>` 引用；需要全文时用行选择器读那个引用。")
-        return "\n".join(lines)
+        if file_tools:
+            listing = " / ".join(f"`{name}`" for name in file_tools)
+            if "execute" in present:
+                parts.append(f"文件读写与搜索用 {listing}，不要用 `execute` 或 Shell 绕开。")
+            else:
+                parts.append(f"文件读写与搜索用 {listing}。")
+        if "execute" in present and "job" in present:
+            parts.append("`execute` 只做前台执行；需要后台继续跑的命令用 `job`。")
+        elif "execute" in present:
+            parts.append("`execute` 只做前台执行。")
+        elif "job" in present:
+            parts.append("需要后台继续跑的命令用 `job`。")
+        return " ".join(parts)
 
     # ------------------------------------------------------------------
     # 内部

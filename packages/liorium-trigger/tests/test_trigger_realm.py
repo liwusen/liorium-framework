@@ -19,7 +19,6 @@ from liorium.core.errors import RealmError
 from liorium.realm_base import JsonStateStore, RealmContext, RealmMessage, TurnInfo
 from liorium.trigger_realm import (
     DOCS_PREFIX,
-    DOC_URI,
     PRIORITIES,
     TRIGGER_TYPES,
     EventTrigger,
@@ -98,8 +97,10 @@ async def test_class_contract_and_tool_names(tmp_path: Path) -> None:
         "trigger_add",
         "trigger_remove",
     }
-    assert DOC_URI in realm.prompt_fragment()
-    assert "IMMEDIATE" in realm.prompt_fragment()
+    fragment = realm.prompt_fragment()
+    assert "trigger_list" in fragment
+    assert "immediate" in fragment
+    assert "IMMEDIATE" not in fragment
     assert PRIORITIES == ("immediate", "major", "batched", "environment")
     assert TRIGGER_TYPES == ("datetime", "interval", "py-eval", "event")
 

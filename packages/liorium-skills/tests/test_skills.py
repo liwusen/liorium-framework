@@ -144,7 +144,8 @@ async def test_prompt_fragment_and_skill_listing(tmp_path: Path) -> None:
     await realm.start(make_ctx(tmp_path))
 
     fragment = realm.prompt_fragment()
-    assert "skills://" in fragment and "SKILL.md" in fragment
+    assert "SKILL.md" in fragment
+    assert "技能清单是入口" in fragment
     listing = realm.skills()
     assert listing == ["weather：查天气（`skills://weather/SKILL.md`）"]
 

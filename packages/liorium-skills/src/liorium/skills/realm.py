@@ -117,12 +117,7 @@ class SkillsRealm:
         self._ensure_catalog()
         if not self._catalog:
             return ""
-        return (
-            "技能库（`skills://`，只读）：\n"
-            "- `read skills://` 列出全部技能；`read skills://<slug>/SKILL.md` 读技能说明。\n"
-            "- 需要某项能力前先读对应 SKILL.md，按里面的步骤/工具调用，不要凭技能名猜用法。\n"
-            "- 安装/卸载技能由宿主负责（会触发缓存世代 +1）。"
-        )
+        return "技能清单是入口：用到某项技能时先 `read` 它的 `SKILL.md`，按其中流程执行，不要凭名字猜。"
 
     def mounts(self) -> dict[str, VfsMount]:
         self._ensure_catalog()

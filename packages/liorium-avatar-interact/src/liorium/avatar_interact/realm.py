@@ -319,40 +319,16 @@ class AvatarRealm(BaseRealm):
         }
 
     def prompt_fragment(self) -> str:
-        lines = [
-            "[Avatar 表演]",
-            "你可以直接控制当前模型（Live2D / 图片）的表演，工具调用立即生效（早于该轮文本）：",
-            "- listAvatarCapabilities()：先查当前模型可用的情绪/表情/动作组/FACS 键，不要凭记忆猜名字。",
-            "- setAvatarEmotion(emotion, intensity)：切换情绪（驱动引擎的 VAD 表演层，连续过渡）。",
-            "- setAvatarExpression(name, hold_seconds)：切换原生表情（exp3；图片模型下是情绪图组）。",
-            "- playAvatarMotion(name, hold_seconds)：播放原生动作（motion3 组名；图片模型不可用）。",
-            '- setAvatarParameters(facs, hold_seconds)：按语义 FACS 键（模型无关）做参数级控制，'
-            '例如 {"headZ": 0.4} 歪头。',
-            "- clearAvatarPerformance(scope)：提前把表演控制权交还引擎。",
-            "使用条件：想“现在立刻”改变情绪/表情/动作/姿态时用这些工具；想让动作穿插在语音中间、"
-            "跟着某句话出现时，在输出里写 <{MotionName}> / <{EXPRESSION:Name}>"
-            "（该 token 在所属句子被播到时生效）。",
-            "两者同属 agent 表演层，共用同一个原生覆盖槽：后写覆盖前写，hold_seconds 到期后自动交还引擎。",
-            "用户对模型的交互会分级回传给你：轻度（单击、鼠标在你身上停留）不打断你，"
-            "会在下一轮消息里以“（刚才用户与你互动：…）”出现；"
-            "重度（连续戳、长按、来回抚摸）会立即打断并触发你回应。"
-            "注意：用户拖动模型只是在挪位置，不算互动，也不会回传——不要把它当成被抚摸。",
-            "需要主动查阅最近交互时读 avatar://interactions.json。",
-        ]
-        if self._capabilities:
-            lines.append(
-                f"当前模型：{self._capabilities.get('model_type')}；"
-                f"情绪 {len(self._capabilities.get('emotions') or [])} 个、"
-                f"表情 {len(self._capabilities.get('expressions') or [])} 个、"
-                f"动作组 {len(self._capabilities.get('motions') or [])} 个、"
-                f"可用 FACS 键 {len(self._capabilities.get('facs_keys') or [])} 个。"
-            )
-        else:
-            lines.append(
-                "当前尚未收到前端的能力上报（模型未加载完成？）：这些工具会明确报错，并自动请求前端"
-                "重新上报；稍等片刻重试即可（也可先 listAvatarCapabilities() 确认）。"
-            )
-        return "\n".join(lines)
+        return (
+            "Avatar：\n"
+            "- 要立刻改变情绪/表情/动作/姿态时用工具；让动作跟着某句话出现时用 "
+            "`<{MotionName}>` / `<{EXPRESSION:Name}>`。\n"
+            "- 这些控制会互相覆盖：后写覆盖前写，`hold_seconds` 到期后交还引擎。\n"
+            "- 调用前先 `listAvatarCapabilities()`；图片模型没有动作组和参数层，"
+            "只能用 `setAvatarExpression`。\n"
+            "- 轻度交互（单击、停留）下一轮提示；重度（连戳、长按、抚摸）立即打断。"
+            "拖动只是挪位置，不算互动。"
+        )
 
     # ------------------------------------------------------------------
     # 宿主消息：能力上报 / 交互 / 状态

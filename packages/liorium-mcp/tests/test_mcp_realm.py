@@ -131,15 +131,14 @@ async def test_start_discovers_prefixed_tools(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_prompt_fragment_lists_servers(tmp_path: Path) -> None:
+async def test_prompt_fragment_is_empty(tmp_path: Path) -> None:
     factory = FakeFactory({"web": WEB_TOOLS})
     realm = make_realm(factory)
     assert realm.prompt_fragment() == ""
     await realm.start(make_ctx(tmp_path))
     try:
-        fragment = realm.prompt_fragment()
-        assert "web" in fragment and "open" in fragment
-        assert "不要假装调用" in fragment
+        assert realm.tool_names() == ["web_close", "web_open"]
+        assert realm.prompt_fragment() == ""
         assert realm.skills() == []
     finally:
         await realm.stop(make_ctx(tmp_path))

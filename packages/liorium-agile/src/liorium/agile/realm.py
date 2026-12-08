@@ -216,17 +216,12 @@ class AgileRealm(BaseRealm):
 
     def prompt_fragment(self) -> str:
         return (
-            "Agile 模块（每个已加载模块一个常驻子进程；可编程扩展 VFS / 定时 / 事件）：\n"
-            f"- 完整作者 API：`{DOC_URI}`（VFS 只读）。\n"
-            f"- 管理：`agileOperate(action=...)`，action = list / load / reload / unload / "
-            "enable / disable / status / limit。\n"
-            "- execute 里可编程管理：`await agile.install(name, source)` / `await agile.list()` / "
-            "`await agile.status(name)` / `await agile.reload(name)` 等。\n"
-            "- 队列：`await equeue.list()` 看所有 pending（含 Inbox / AUTO / Agile）；"
-            "`await equeue.mute(id, reason=..., group=...)` 撤回尚未物化的条目。\n"
-            "- 状态镜像：`agile://status`、`agile://{name}/status`、"
-            "`agile://{name}/log/all`、`agile://{name}/log/errors`、"
-            "`agile://muted/...`、`agile://digests/...`。"
+            "Agile：\n"
+            "- 长期运行、可 reload 的小功能用 Agile；一次性脚本用 `execute`，后台命令用 `job`。\n"
+            "- 先 `agileOperate(action=\"list\")` 看现状；改源码后必须 reload。"
+            f"写模块前先读 `{DOC_URI}`。\n"
+            "- 不是沙箱：只加载可信源码。每 Agent 最多一个 `onPush` 模块；"
+            "`onPush`/`onEvent` 内不要 `push`/`event_fire`。"
         )
 
     @realm_tool

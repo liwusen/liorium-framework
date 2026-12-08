@@ -402,20 +402,11 @@ class MemoryRealm:
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        semantic = "支持语义检索（同义改写也能召回）" if self.vectors_enabled else "按关键词检索"
         return (
-            "记忆库（`memories://`，可写）：\n"
-            "- `read memories://` 列一层目录（文件带 `MM/DD, N lines, #tag` 元数据），"
-            "`read memories://<path>` 读全文；目录很大时分页用 `memory_list`。\n"
-            "- 新记忆用 `write memories://<path>` 写入（路径当标题，正文写事实本身）；"
-            "改已有内容用 `edit`；`memory_search` 检索全部记忆"
-            f"（{semantic}）。\n"
-            "- 维护：`memory_tag` 打标签、`memory_score` 调检索权重（-0.15~+0.15）、"
-            "`remove memories://<path>` 删除（删目录必须显式 `recursive=True`）。\n"
-            "- 记忆里会抽实体与关系（人/地点/事件/概念）：`memory_graph` 可以按实体"
-            "看邻居与详情（action=search 先找 id，再 neighbors/detail）。\n"
-            "- 记忆是长期事实（偏好、人物、结论、待办），不是本轮临时上下文；"
-            "回答涉及过往事实时先检索，不要凭印象编造。"
+            "记忆（`memories://`）：\n"
+            "- 写入前先 `memory_search` 同主题，避免重复；同一事实改已有条目，不要新建近似路径。\n"
+            "- 只存长期事实；本轮临时上下文、工具输出、可从文件重读的内容不要写入。\n"
+            "- 查实体关系时先用 `memory_graph` 搜索实体，再查邻居或详情。"
         )
 
     def mounts(self) -> dict[str, VfsMount]:

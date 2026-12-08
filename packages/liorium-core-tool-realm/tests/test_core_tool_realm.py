@@ -202,7 +202,7 @@ async def test_prompt_fragment_lists_present_tools(tmp_path: Path) -> None:
     assert "read" in fragment
     assert "write" not in fragment
     assert "execute" not in fragment  # 没装就不吹
-    assert "artifact://" in fragment
+    assert "文件读写与搜索用" in fragment
 
 
 async def test_prompt_fragment_mentions_execute_when_present(tmp_path: Path) -> None:
@@ -210,10 +210,10 @@ async def test_prompt_fragment_mentions_execute_when_present(tmp_path: Path) -> 
     assert "execute" in realm.prompt_fragment()
 
 
-async def test_prompt_fragment_before_start_assumes_all(tmp_path: Path) -> None:
+async def test_prompt_fragment_before_start_uses_full_workflow(tmp_path: Path) -> None:
     realm = CoreToolRealm(SimpleNamespace(params={}))
     fragment = realm.prompt_fragment()
-    for name in CORE_TOOL_NAMES:
+    for name in ("read", "write", "search", "execute", "job"):
         assert name in fragment
 
 

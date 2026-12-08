@@ -98,15 +98,17 @@ async def test_prompt_documents_complete_vfs_usage(agent_workspace: Path) -> Non
         fragment = realm.prompt_fragment()
         for needle in (
             "subagents://<name>/TASK.md",
-            "subagents://<name>/input.md",
-            "subagents://<name>/toolsets.md",
-            "看不到你的对话历史",
+            "write input.md",
+            "toolsets.md",
+            "任务必须自包含",
+            "启动是异步的",
         ):
             assert needle in fragment
-        assert "看不到你的 `agent://` 节点" in fragment
-        assert "运行中写这两个、或再写 `input.md`，都会被拒绝" in fragment
-        assert "字母数字开头，≤32 字符" in fragment
-        assert "进程重启后仍在" in fragment
+        assert "终态会自动收到 context 提醒" in fragment
+        assert "运行中写 `TASK.md` / `toolsets.md` / `input.md` 会被拒绝" in fragment
+        assert "子代理看不到你的 `agent://`" in fragment
+        assert "多个子代理可并行" in fragment
+        assert "失败或被叫停" in fragment
     finally:
         await agent.close()
 

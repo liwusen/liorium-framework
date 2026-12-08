@@ -220,29 +220,18 @@ class SubagentRealm(BaseRealm):
 
     def prompt_fragment(self) -> str:
         return (
-            "## 子代理\n\n"
-            "- 建子代理：`write subagents://<name>/TASK.md`，内容是它的完整任务说明"
-            "（它看不到你的对话历史，任务必须自包含）。`name` 只能含字母、数字、`_`、`-`，"
-            "字母数字开头，≤32 字符。\n"
-            "- 启动：`write subagents://<name>/input.md`（内容即一条消息），异步返回；之后可以用 "
-            "`wait_for_subagent(name)` 等一个，或 `wait_for_subagents(names, mode=\"all\"|\"any\")` "
-            "一次等多个，也可以先干别的。\n"
-            "- 查看：`read subagents://` 列全部；`read subagents://<name>/overview.md` 看状态与工具集，"
-            "`output.md` 是逐字转录（运行中会增长），`finalResult.md` 是结论（跑完才完整）。\n"
-            "- 改工具集：写 `subagents://<name>/toolsets.md`（逗号分隔，例如 "
-            "`read,search,find,write,edit`）；改任务说明：再写 `TASK.md`。"
-            "**运行中写这两个、或再写 `input.md`，都会被拒绝**（先等结束或 `stopSubagent`），"
-            "改动下次启动生效。\n"
-            "- 子代理有自己的 VFS：看不到你的 `agent://` 节点、`/subagents` 和你的 `todo://`；"
-            "工作区文件、`/memories`、`/skills` 是共享的。要让它读某份内容，就写进 "
-            "`TASK.md`/`input.md`，或先落到工作区文件。\n"
-            "- 多个子代理可以同时运行（没有数量上限）；给它们互不依赖的任务才能真并行。\n"
-            "- `stopSubagent(name)` 叫停（已产生的输出保留）；"
-            "`remove subagents://<name>` 删除（不可恢复）。\n"
-            "- 任务 / 转录 / 结果都在 `subagents://<name>/` 下，**进程重启后仍在**；"
-            "同名子代理再次写 `input.md` 会接着它上次的对话继续。\n"
-            "- 子代理跑完（完成 / 失败 / 被叫停）会自动给你一条 `context` 提示，不用反复查进度。\n"
-            "- 适用条件：任务能独立完成、且过程不需要你逐句看到；简单的读文件/搜索别开子代理。"
+            "子代理（`subagents://`）：\n"
+            "- 任务能独立完成、过程不需要逐句观察时才开；简单读写/搜索不要开。\n"
+            "- `write subagents://<name>/TASK.md` 建（任务必须自包含），"
+            "再 `write input.md` 启动；启动是异步的。\n"
+            "- 用 `wait_for_subagent` / `wait_for_subagents` 等结果，或先做别的；"
+            "终态会自动收到 context 提醒，不要轮询。\n"
+            "- 结论看 `finalResult.md`，过程看 `output.md`；不要用转录代替结论。\n"
+            "- 运行中写 `TASK.md` / `toolsets.md` / `input.md` 会被拒绝；先停或等结束。\n"
+            "- 子代理看不到你的 `agent://`、`/subagents`、`todo://`；"
+            "共享工作区、`/memories`、`/skills`。要传内容就写进 TASK/input 或工作区。\n"
+            "- 多个子代理可并行；只给互不依赖的任务。\n"
+            "- 失败或被叫停时读 `output.md` / `finalResult.md` 确认已有结果。"
         )
 
     def context_items(self, turn: TurnInfo) -> list[ContextItem]:
@@ -644,7 +633,7 @@ class SubagentRealm(BaseRealm):
         node.add_child(
             VfsNode(
                 name="TASK.md",
-                description="任务说明：写它 = 改任务（空闲时重建 Agent）",
+                description="任务说明（必须自包含）：写它 = 建/改任务；运行中不可写",
                 provider=lambda _n, r=record: Text(r.system_prompt),
                 write_handler=functools.partial(self._write_task, record),
             )
@@ -652,7 +641,7 @@ class SubagentRealm(BaseRealm):
         node.add_child(
             VfsNode(
                 name="input.md",
-                description="写它 = 启动一回合（内容即消息）",
+                description="写它 = 启动一回合（内容即消息）；运行中不可写",
                 provider=lambda _n, r=record: Text(r.last_input or "（尚未启动）"),
                 write_handler=functools.partial(self._write_input, record),
             )
@@ -660,7 +649,7 @@ class SubagentRealm(BaseRealm):
         node.add_child(
             VfsNode(
                 name="toolsets.md",
-                description="工具集（逗号分隔）：写它 = 改工具集",
+                description="工具集（逗号分隔）：写它 = 改工具集；运行中不可写",
                 provider=lambda _n, r=record: Text(", ".join(r.toolsets)),
                 write_handler=functools.partial(self._write_toolsets, record),
             )

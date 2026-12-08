@@ -155,14 +155,14 @@ class TriggerRealm(BaseRealm):
 
     def prompt_fragment(self) -> str:
         return (
-            f"触发器（`{DOC_URI}`，只读；详细用法先读它）：\n"
-            "- `trigger_list` 列出现有触发器；`trigger_add` 接收一条触发器 JSON（同 id 覆盖）；"
-            "`trigger_remove` 按 id 删除。\n"
-            "- 四种类型：`datetime`（到点一次）、`interval`（固定间隔）、"
-            "`py-eval`（表达式为真就触发）、`event`（下一次轮询触发一次后删除）。\n"
-            "- 四档优先级：`IMMEDIATE` 抢当前回合；`MAJOR` 排队等本轮结束（默认）；"
-            "`BATCHED` 按合批窗口合并；`ENVIRONMENT` 永不开回合，只作为上下文搭车。\n"
-            "- 触发器到点只会唤醒你，不会替你做决定；删除触发器不会撤回已经投递的唤醒。"
+            "触发器：\n"
+            "- 未来/周期/条件唤醒用触发器；一次性命令用 `execute`，后台命令用 `job`。\n"
+            "- 先 `trigger_list` 再 `trigger_add`；同 id 覆盖。`datetime`/`event` 触发后自动删除，"
+            "`interval`/`py-eval` 持续到删除或 `lifespan` 到期。\n"
+            "- 优先级按影响选：`immediate` 打断当前回合，`major` 本轮后开新回合，"
+            "`batched` 合批，`environment` 只做上下文。\n"
+            "- `py-eval` 是进程内任意 Python，不是沙箱；只放可信代码。\n"
+            "- 删除触发器不会撤回已投递的唤醒；停机期间错过的触发不补发。"
         )
 
     @realm_tool

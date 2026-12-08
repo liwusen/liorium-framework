@@ -124,14 +124,8 @@ class McpRealm:
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        if not self._clients:
-            return ""
-        lines = ["MCP 外部工具（名字形如 `<server>_<tool>`）："]
-        for server_id in sorted(self._clients):
-            names = ", ".join(spec.name for spec in self._specs.get(server_id, []))
-            lines.append(f"- {server_id}：{names or '（没有工具）'}")
-        lines.append("调用前先读工具描述，参数按描述给；server 没连上就如实说明，不要假装调用。")
-        return "\n".join(lines)
+        """MCP 工具的描述随工具走；prompt 不重复 server/tool 清单。"""
+        return ""
 
     def middleware(self) -> list[Any]:
         """MCP 不追加中间件（工具本身即能力面）。"""

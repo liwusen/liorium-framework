@@ -342,13 +342,15 @@ async def test_prompt_fragment_mentions_document_and_states(tmp_path: Path) -> N
     realm, _ctx = await started(tmp_path)
     fragment = realm.prompt_fragment()
     assert "`todo://todo.md`" in fragment
-    assert "`edit`" in fragment and "`write`" in fragment
-    # 完整用法：格式、整份覆盖、拒绝语义、id 规则、删行
-    assert "必须唯一" in fragment
-    assert "整份覆盖" in fragment
+    assert "3 步以上" in fragment
+    assert "每项单独一行" in fragment
+    assert "不要为刷新清单单独开一轮" in fragment
+    assert "条目格式沿用文件里的现有写法" in fragment
     assert "整份拒绝" in fragment
-    assert "自动分配" in fragment
-    assert "没写进去的条目会被删除" in fragment
+    assert "同时最多一条 `processing`" in fragment
+    assert "`<context source=\"realm:todo\">`" in fragment
+    assert "已完成不要重开" in fragment
+    assert "格式错、未知 id、重复 id" in fragment
     for state in STATES:
         assert state in fragment
     assert "realm:todo" in fragment

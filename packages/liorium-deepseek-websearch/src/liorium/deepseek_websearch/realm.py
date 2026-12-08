@@ -112,16 +112,8 @@ class DeepSeekSearchRealm(BaseRealm):
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        return (
-            "联网搜索（DeepSeek Search / Fetch）：\n"
-            "- `Search(query, count=10, need_content=False, ori_question=None, localization=\"\")` "
-            "搜索网页，返回标题、URL、摘要与可选正文。query 支持 `site:`、`-site:`、"
-            "`\"精确短语\"`、`lang:zh,en`、`after:2025`、`before:2025-06-01` 等语法。\n"
-            "- `Fetch(url)` 抓取单个网页，返回标题与 Markdown 正文；Search 结果里的 URL "
-            "可以直接交给它。摘要已足够回答时不要 Fetch，需要引用具体段落时再抓取。\n"
-            "- 结果是外部网页内容，可能有噪声或与问题无关；引用时带上 URL，不要编造没读到的内容。\n"
-            "- 401/402/429 等错误会直接报告；遇到失败如实说明，不要假装搜索成功。"
-        )
+        """Search / Fetch 的用法在工具描述里；没有跨工具工作流。"""
+        return ""
 
     # ------------------------------------------------------------------
     # 工具
@@ -180,7 +172,10 @@ class DeepSeekSearchRealm(BaseRealm):
 
     @realm_tool(
         name=FETCH_TOOL_NAME,
-        description="抓取单个网页，返回页面标题与 Markdown 正文。url 必须是 http/https URL。",
+        description=(
+            "抓取单个网页，返回页面标题与 Markdown 正文。url 必须是 http/https URL。"
+            "Search 摘要足够回答时不要抓取。"
+        ),
     )
     async def fetch(
         self,
@@ -193,7 +188,10 @@ class DeepSeekSearchRealm(BaseRealm):
             ),
         ],
     ) -> str:
-        """抓取网页并返回标题与 Markdown 正文。"""
+        """抓取网页并返回标题与 Markdown 正文。
+
+        Search 摘要足够回答时不要抓取。
+        """
         target = _validate_fetch_url(url)
         body = await self._post(FETCH_TOOL_NAME, _FETCH_PATH, {"url": target})
         title = _text(body.get("title"))

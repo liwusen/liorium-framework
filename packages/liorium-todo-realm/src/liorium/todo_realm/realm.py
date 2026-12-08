@@ -65,7 +65,7 @@ class TodoRealm(BaseRealm):
         self._vfs.root.description = "待办命名空间"
         self._doc = VfsNode(
             name=DOC_NAME,
-            description="待办清单：read 看 / write 覆盖 / edit 改一行",
+            description="待办清单：read 看 / write 覆盖 / edit 改一行；每行 `- [状态] [tN] 文本`，新条目省略 tN",
             provider=lambda _node: Text(render_document(self._items)),
             write_handler=self._write_document,
             edit_handler=self._edit_document,
@@ -148,16 +148,15 @@ class TodoRealm(BaseRealm):
 
     def prompt_fragment(self) -> str:
         return (
-            "待办（`todo://todo.md`，可读写；状态 pending / processing / blocked / finished）：\n"
-            "- `read todo://todo.md` 看清单（规范格式：`# 待办` + 每行 `- [状态] tN 文本`）；"
-            "改状态/正文用 `edit`（要替换的原文必须唯一，可先整行复制）；`write` 是整份覆盖。\n"
-            "- 新条目可以不写 id（自动分配 `tN`），已有条目必须保留正确的 `tN`；"
-            "写错/重复的 id 或格式不对会**整份拒绝**，清单保持原样。\n"
-            "- 整份覆盖 = 没写进去的条目会被删除（写空清单就是清空）；删掉某行就是删那条待办。\n"
-            "- 开始做某条时置 processing，卡在外部条件上置 blocked，做完置 finished —— "
-            "别让状态停在 pending 骗自己。\n"
-            "- 未完成的待办会**定期**出现在上下文的 `<context source=\"realm:todo\">` 里；"
-            "那只是提醒，不是新任务，也不需要回复它。"
+            "待办（`todo://todo.md`）：\n"
+            "- 3 步以上、用户列了多项、或收到新任务集时，先 `read` 再建/追加；每项单独一行。\n"
+            "- 与当前工作同一批调用里读写，不要为刷新清单单独开一轮。\n"
+            "- 条目格式沿用文件里的现有写法；新条目省略 `tN`，已有条目保留原 `tN`。"
+            "格式错、未知 id、重复 id 会整份拒绝。\n"
+            "- 开始做置 `processing`，卡外部条件置 `blocked`，完成立即置 `finished`；"
+            "同时最多一条 `processing`，已完成不要重开。\n"
+            "- 有 pending/processing 时，`<context source=\"realm:todo\">` 会提醒；"
+            "那是提醒，不是新任务。"
         )
 
     # ------------------------------------------------------------------

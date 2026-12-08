@@ -272,15 +272,12 @@ class NimbleRealm(BaseRealm):
 
     def prompt_fragment(self) -> str:
         return (
-            "灵动窗口（`nimble://`，HTTP 托管）：\n"
-            "- 需要表单 / 确认 / 小游戏时用 `show_nimble_window` 创建；工具结果里的链接"
-            "必须原样告诉用户，用户用浏览器打开。\n"
-            "- 窗口 `nimble://<id>/console` 是双向通道：`Frontend>` 是用户消息，"
-            "`write` 该路径即 `You>` 并实时送达页面；`summary` 可写，`code-readonly` 只读。\n"
-            "- 页面 `sendMessage(true, payload)` 才会唤醒你；`false` 只记录。"
-            "你主动关窗不会再唤醒自己，用户点 × 会唤醒一次。\n"
-            f"- 完整协议、JS API、模板与配色：`read {DOC_URI}`；"
-            "不要凭记忆猜页面 API。"
+            "灵动窗口：\n"
+            "- 需要用户填写、确认、点击或看可视化时创建；把返回的链接原样给用户。\n"
+            "- 收到唤醒后先 `read nimble://<id>/console` 再回复，不要假设用户还没操作。\n"
+            "- `sendMessage(true)` 才唤醒；`false` 只记录。你主动关窗不唤醒，"
+            "用户关闭或到期唤醒一次。\n"
+            "- 窗口只活在当前进程；进程退出后链接失效。"
         )
 
     def mounts(self) -> dict[str, VfsMount]:

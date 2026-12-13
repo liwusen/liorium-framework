@@ -174,23 +174,6 @@ Agent 通过 `read` 读取 manifest 或文件，`read` 返回 `video_refs` / `au
 就是前一段 end，不再留 250ms 的空洞。离线 `frames.max_total` / `frames.per_minute`
 限制整次 process 的总帧预算：静止段 1 帧，动态段最多 4 帧。
 
-游戏打字机/动画可以在创建 watch 时由 Agent 显式控制：
-
-```python
-await modules.stream.watch(
-    "screen://process/1234",
-    profile="screen",
-    options={"segment": {
-        "settle_ms": 800,
-        "cut_on_activity_start": False,
-        "typewriter": True,   # False = 纯文字变化不重置 settle
-    }},
-)
-```
-
-`typewriter=true` 需要 OCR 可用；OCR 失败时只依靠像素变化 settle。配置创建后不可变，
-改参必须先 `unwatch`。
-
 选帧会先裁掉底部 `frames.subtitle_band`（默认 22%）再比较画面：只换字幕的帧归并为
 一张代表帧，不再因为 OCR 文本变化各占一帧。归并同时检查低分辨率灰度的平均差、
 灰度 p99 与饱和度 p99；`frames.near_duplicate_distance` / `near_duplicate_peak` /

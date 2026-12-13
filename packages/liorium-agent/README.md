@@ -128,6 +128,20 @@ agent.push("在线人数 42", id="viewers", bucket=Bucket.ENVIRONMENT, timeout=1
 发 `input.dropped`）。完整语义、四相位表与 bucket 使用指南见
 [`docs/design/event-stream.md`](../../docs/design/event-stream.md)。
 
+## 多模态入站
+
+`push(..., images=[], videos=[], audios=[])`、`Entry` 与 `ContextItem` 只携带 URI：图片落成
+私有 `image_ref` 块，视频/音频落成 `video_ref` / `audio_ref` 块。`read` 的图片与音视频结果
+分别返回 `image_refs` / `video_refs` / `audio_refs`，不内联 base64。`mm_bridge` 在每次模型
+请求发出前读取 VFS 并解析成 provider 原生块，media bytes 不写入 checkpoint、OutputStore 或
+事件帧；ToolMessage 需要额外消息时，该消息只存在于本次请求。
+
+能力边界是显式的：Gemini 原生视频+音频（优先 Files API，失败回退 inline），OpenAI 原生音频
+（WAV/MP3）但不支持视频；其它或未知 provider 默认降级为“不支持原生视频/音频”的文本。
+自定义兼容模型用 `ImageOptions.native_video` / `native_audio` 显式开启；没有 Files API 时受
+`max_request_bytes` 请求体上限约束。文件过期、删除、格式不支持、超出预算或 provider 不支持时，
+保留原文本并插入明确替代提示，回合继续。
+
 ## 依赖方向
 
 ```mermaid

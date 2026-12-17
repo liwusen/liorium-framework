@@ -22,6 +22,11 @@ akaSys/
 3d/
 # 本地计划 / 草稿
 __dev__/
+# 本地视频分析 / 调试产物（抽帧、切片、临时工作区）
+/_tmp_abyss/
+/agents/
+/work/
+/workspace/
 
 # 本地配置（含密钥）：.env / .env.local 不入库，只提交 .env.example
 .env

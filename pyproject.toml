@@ -1,7 +1,7 @@
 [project]
 name = "liorium"
 version = "0.3.1"
-description = "Liorium：可嵌入的 LLM Agent 框架 —— 一个发行版内含 core / vfs / realm_base / core_tool / core_tool_realm / agent / memory / skills / mcp / todo_realm / trigger_realm / provider / profile / cli / frontend / pool / frontend_wechat / gateway / nimble / processor / speech / avatar_interact / monitor 全部 25 个模块"
+description = "Liorium：可嵌入的 LLM Agent 框架 —— 一个发行版内含 core / vfs / realm_base / core_tool / core_tool_realm / agent / memory / skills / mcp / todo_realm / trigger_realm / provider / profile / cli / frontend / pool / frontend_wechat / gateway / nimble / processor / speech / video / avatar_interact / monitor 全部 26 个模块"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { text = "MIT" }
@@ -66,6 +66,23 @@ wechat = ["cryptography>=42", "qrcode>=7"]
 nimble = ["aiohttp>=3.10,<4"]
 # 语音能力（liorium.speech）：GPT-SoVITS 安装器要 py7zr，Edge TTS / 本地 ASR 要各自的库。
 speech = ["py7zr>=0.21,<2", "edge-tts>=6.1,<8", "soundfile>=0.12,<1", "librosa>=0.10,<1"]
+# 视频理解（liorium.video）：核心拼图/差异算法要 numpy + pillow；采集与 OCR 是可选能力。
+video = ["numpy>=2", "pillow>=10"]
+video-capture = [
+    "opencv-python-headless>=4.9,<5",
+    "pytesseract>=0.3.10,<1",
+    "psutil>=5.9",
+    "winrt-runtime>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture.Interop>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11.Interop>=4.1,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=4!10.0.28000.2957; sys_platform == 'win32'",
+]
 # Live2D 语音交互（liorium.avatar_interact）：HTTP 前端 + 子进程 Processor 监控。
 avatar = ["python-multipart>=0.0.9", "psutil>=5.9"]
 # VAD（silero-vad）要 torch + torchaudio；体积大，单独一个 extra，默认不随 all 安装。
@@ -85,8 +102,20 @@ all = [
     "py7zr>=0.21,<2",
     "edge-tts>=6.1,<8",
     "soundfile>=0.12,<1",
-    "python-multipart>=0.0.9",
+    "opencv-python-headless>=4.9,<5",
+    "pytesseract>=0.3.10,<1",
     "psutil>=5.9",
+    "winrt-runtime>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture.Interop>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11.Interop>=4.1,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "python-multipart>=0.0.9",
 ]
 
 [project.scripts]
@@ -104,7 +133,7 @@ Changelog = "https://github.com/liwusen/liorium-framework/releases"
 Issues = "https://github.com/liwusen/liorium-framework/issues"
 
 # ---------------------------------------------------------------------------
-# 构建：一个发行版，25 个包的源码树全部打进同一个 wheel。
+# 构建：一个发行版，26 个包的源码树全部打进同一个 wheel。
 # 源码仍按 packages/<包名>/src/liorium/<子包> 分目录维护（便于约束依赖方向、单测隔离），
 # 但**只发布**根项目 liorium，不再单独发布 liorium-*。
 # ---------------------------------------------------------------------------
@@ -114,14 +143,14 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 # wheel 的「自有」内容只有这一个：liorium/__init__.py（版本号与包文档）。
-# 25 个模块由下面的 force-include 注入（每个包自己的 src/liorium/<子包> → liorium/<子包>），
+# 26 个模块由下面的 force-include 注入（每个包自己的 src/liorium/<子包> → liorium/<子包>），
 # 所以 wheel 内是 liorium/{core,vfs,agent,...}，import 路径与开发时完全一致。
 #
 # force-include 只挂在 wheel 上：sdist 保留 packages/* 的原始目录结构，
 # 这样「sdist → wheel」二次构建时这些路径依然存在（否则会报 Forced include not found）。
 only-include = ["src/liorium"]
 sources = ["src"]
-force-include = { "packages/liorium-core/src/liorium/core" = "liorium/core", "packages/liorium-vfs/src/liorium/vfs" = "liorium/vfs", "packages/liorium-realm-base/src/liorium/realm_base" = "liorium/realm_base", "packages/liorium-core-tool/src/liorium/core_tool" = "liorium/core_tool", "packages/liorium-core-tool-realm/src/liorium/core_tool_realm" = "liorium/core_tool_realm", "packages/liorium-memory/src/liorium/memory" = "liorium/memory", "packages/liorium-skills/src/liorium/skills" = "liorium/skills", "packages/liorium-mcp/src/liorium/mcp" = "liorium/mcp", "packages/liorium-todo-realm/src/liorium/todo_realm" = "liorium/todo_realm", "packages/liorium-provider-manager/src/liorium/provider" = "liorium/provider", "packages/liorium-agent/src/liorium/agent" = "liorium/agent", "packages/liorium-cli/src/liorium/cli" = "liorium/cli", "packages/liorium-profile/src/liorium/profile" = "liorium/profile", "packages/liorium-frontend-base/src/liorium/frontend" = "liorium/frontend", "packages/liorium-pool/src/liorium/pool" = "liorium/pool", "packages/liorium-frontend-wechat/src/liorium/frontend_wechat" = "liorium/frontend_wechat", "packages/liorium-gateway/src/liorium/gateway" = "liorium/gateway", "packages/liorium-deepseek-websearch/src/liorium/deepseek_websearch" = "liorium/deepseek_websearch", "packages/liorium-trigger/src/liorium/trigger_realm" = "liorium/trigger_realm", "packages/liorium-nimble/src/liorium/nimble" = "liorium/nimble", "packages/liorium-processor/src/liorium/processor" = "liorium/processor", "packages/liorium-speech/src/liorium/speech" = "liorium/speech", "packages/liorium-avatar-interact/src/liorium/avatar_interact" = "liorium/avatar_interact", "packages/liorium-agile/src/liorium/agile" = "liorium/agile", "packages/liorium-monitor/src/liorium/monitor" = "liorium/monitor" }
+force-include = { "packages/liorium-core/src/liorium/core" = "liorium/core", "packages/liorium-vfs/src/liorium/vfs" = "liorium/vfs", "packages/liorium-realm-base/src/liorium/realm_base" = "liorium/realm_base", "packages/liorium-core-tool/src/liorium/core_tool" = "liorium/core_tool", "packages/liorium-core-tool-realm/src/liorium/core_tool_realm" = "liorium/core_tool_realm", "packages/liorium-memory/src/liorium/memory" = "liorium/memory", "packages/liorium-skills/src/liorium/skills" = "liorium/skills", "packages/liorium-mcp/src/liorium/mcp" = "liorium/mcp", "packages/liorium-todo-realm/src/liorium/todo_realm" = "liorium/todo_realm", "packages/liorium-provider-manager/src/liorium/provider" = "liorium/provider", "packages/liorium-agent/src/liorium/agent" = "liorium/agent", "packages/liorium-cli/src/liorium/cli" = "liorium/cli", "packages/liorium-profile/src/liorium/profile" = "liorium/profile", "packages/liorium-frontend-base/src/liorium/frontend" = "liorium/frontend", "packages/liorium-pool/src/liorium/pool" = "liorium/pool", "packages/liorium-frontend-wechat/src/liorium/frontend_wechat" = "liorium/frontend_wechat", "packages/liorium-gateway/src/liorium/gateway" = "liorium/gateway", "packages/liorium-deepseek-websearch/src/liorium/deepseek_websearch" = "liorium/deepseek_websearch", "packages/liorium-trigger/src/liorium/trigger_realm" = "liorium/trigger_realm", "packages/liorium-nimble/src/liorium/nimble" = "liorium/nimble", "packages/liorium-processor/src/liorium/processor" = "liorium/processor", "packages/liorium-speech/src/liorium/speech" = "liorium/speech", "packages/liorium-video/src/liorium/video" = "liorium/video", "packages/liorium-avatar-interact/src/liorium/avatar_interact" = "liorium/avatar_interact", "packages/liorium-agile/src/liorium/agile" = "liorium/agile", "packages/liorium-monitor/src/liorium/monitor" = "liorium/monitor" }
 
 [tool.hatch.build.targets.sdist]
 include = [
@@ -135,11 +164,17 @@ include = [
 exclude = ["**/__pycache__", "**/*.pyc"]
 
 # ---------------------------------------------------------------------------
-# 工作区：25 个 Python 包仍然是 workspace 成员（npm 库在 [tool.uv.workspace].exclude），只为开发期各自 editable 安装 / 各自依赖解析。
+# 工作区：26 个 Python 包仍然是 workspace 成员（npm 库在 [tool.uv.workspace].exclude），只为开发期各自 editable 安装 / 各自依赖解析。
 # 根项目本身不在开发环境里安装（package = false），避免与成员包的 liorium.* 重复。
 # ---------------------------------------------------------------------------
 [tool.uv]
 package = false
+
+# PyPI 默认走清华镜像；PyTorch CPU 仍走下面的显式源。
+[[tool.uv.index]]
+name = "tsinghua"
+url = "https://pypi.tuna.tsinghua.edu.cn/simple"
+default = true
 
 [[tool.uv.index]]
 name = "pytorch-cpu"
@@ -161,7 +196,8 @@ exclude = [
 dev = [
     "pytest>=8.3",
     "pytest-asyncio>=1.0",
-    # 把 20 个成员包放进 dev 组：`uv sync --all-packages` 才会真的装进 .venv，
+    "ruff>=0.17,<1",
+    # 把 26 个成员包放进 dev 组：`uv sync --all-packages` 才会真的装进 .venv，
     # 与从 PyPI 安装走同一条解析路径（而不是只靠 conftest 注入 sys.path）。
     "liorium-core",
     "liorium-vfs",
@@ -188,6 +224,7 @@ dev = [
     "liorium-nimble",
     "liorium-processor",
     "liorium-speech[edge]",
+    "liorium-video",
     "liorium-avatar-interact",
     "liorium-monitor",
 ]
@@ -218,13 +255,14 @@ liorium-deepseek-websearch = { workspace = true }
 liorium-nimble = { workspace = true }
 liorium-processor = { workspace = true }
 liorium-speech = { workspace = true }
+liorium-video = { workspace = true }
 liorium-avatar-interact = { workspace = true }
 liorium-monitor = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["packages", "tests"]
-# live 标记的用例要真实网络 / 真实模型 key，默认不跑（`pytest -m live` 显式打开）。
-addopts = "-m 'not live'"
+# live/native 标记的用例要真实网络、模型 key 或采集设备，默认不跑（显式 -m live / -m native）。
+addopts = "-m 'not live and not native'"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 filterwarnings = [
@@ -232,6 +270,7 @@ filterwarnings = [
 ]
 markers = [
     "live: 需要真实模型 API（默认跳过，必须显式 -m live 运行）",
+    "native: 需要 Windows 原生采集/音频设备与可选依赖（默认跳过，必须显式 -m native 运行）",
 ]
 
 [tool.ruff]

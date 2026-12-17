@@ -1,0 +1,86 @@
+[project]
+name = "liorium-video"
+version = "0.3.1"
+description = "Liorium Video：实时视频流 / 有限视频理解、磁盘 SegmentStore 与 StreamRealm"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "liwusen" }]
+keywords = ["video", "stream", "segment", "webp", "collage", "asr"]
+classifiers = [
+    "Development Status :: 3 - Alpha",
+    "Intended Audience :: Developers",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+# P3 只落地纯算法与磁盘存储；processor / speech / realm 依赖是 P4 的接线目标。
+dependencies = [
+    "liorium-core",
+    "liorium-vfs",
+    "liorium-realm-base",
+    "liorium-core-tool",
+    "liorium-processor",
+    "liorium-speech",
+    "numpy>=2",
+    "pillow>=10",
+    "pydantic>=2.7,<3",
+]
+
+[project.optional-dependencies]
+# 可选能力必须惰性导入：没装时明确降级，而不是 import liorium.video 就失败。
+ocr = ["pytesseract>=0.3.10,<1"]
+cv = ["opencv-python-headless>=4.9,<5"]
+# Windows WGC + WASAPI 进程环回；marker 让 Ubuntu 的 --all-extras 仍能解析。
+capture = [
+    "psutil>=5.9",
+    "winrt-runtime>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture.Interop>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11.Interop>=4.1,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=4!10.0.28000.2957; sys_platform == 'win32'",
+]
+all = [
+    "pytesseract>=0.3.10,<1",
+    "opencv-python-headless>=4.9,<5",
+    "psutil>=5.9",
+    "winrt-runtime>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Foundation>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Capture.Interop>=4.0,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.DirectX.Direct3D11.Interop>=4.1,<5; sys_platform == 'win32'",
+    "winrt-Windows.Graphics.Imaging>=4!10.0.28000.2957; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=4!10.0.28000.2957; sys_platform == 'win32'",
+]
+
+[tool.uv.sources]
+liorium-core = { workspace = true }
+liorium-vfs = { workspace = true }
+liorium-realm-base = { workspace = true }
+liorium-core-tool = { workspace = true }
+liorium-processor = { workspace = true }
+liorium-speech = { workspace = true }
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+only-include = ["src/liorium"]
+sources = ["src"]
+
+[project.urls]
+Homepage = "https://github.com/liwusen/liorium-framework"
+Repository = "https://github.com/liwusen/liorium-framework"
+Documentation = "https://github.com/liwusen/liorium-framework/tree/main/docs"
+Issues = "https://github.com/liwusen/liorium-framework/issues"

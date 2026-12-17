@@ -100,7 +100,7 @@ jobs:
         run: uv run pytest -q -p no:cacheprovider
 
   windows-smoke:
-    name: Windows smoke (execute / jobs / remove / realms)
+    name: Windows smoke (execute / jobs / remove / realms / video)
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +124,7 @@ jobs:
           packages/liorium-agent/tests/test_harness_port.py
           packages/liorium-agent/tests/test_subagent_realm.py
           packages/liorium-agent/tests/test_subagent_state.py
+          packages/liorium-video/tests
 
   build:
     name: build the distribution

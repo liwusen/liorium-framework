@@ -141,7 +141,7 @@ asyncio.run(main())
 
 ## 核心架构
 
-Liorium 发布为单个 PyPI 包 `liorium`，内部由 25 个职责边界清晰的模块组成：
+Liorium 发布为单个 PyPI 包 `liorium`，内部由 26 个职责边界清晰的模块组成：
 
 | 层级 | 核心职责 | 对应模块 |
 |---|---|---|
@@ -166,6 +166,7 @@ Liorium 发布为单个 PyPI 包 `liorium`，内部由 25 个职责边界清晰�
 | **Agile 模块** (`liorium.agile`) | Realm | Agent 运行期为自己编写的单文件模块：VFS 内容 / 写 / 编辑节点、定时任务、事件、日志、模块级 KV 与 Processor；**每模块一个常驻子进程**，可编程 `agent.push()` 裁决（`Continue` / `Mute` / `Escalate`）与 `equeue` 队列撤回。见 [`docs/AGILE.md`](docs/AGILE.md)。 |
 | **子进程计算** (`liorium.processor`) | 运行时 | 把模型加载、重计算等放进受管子进程：握手、lease 引用计数、setup marker 与配置指纹、超时/崩溃隔离、闲置回收；**不带任何内置 Processor**。 |
 | **语音** (`liorium.speech`) | 库 / CLI | TTS（GPT-SoVITS / Edge / OpenAI 兼容 / MiMo / DeepSeek / FaustBot Cloud）与 ASR（FunASR / Whisper 子进程，或云端 HTTP）统一接口；`liorium-speech` 负责配置、自检与 GPT-SoVITS 安装/升级/服务管理。 |
+| **视频理解** (`liorium.video`) | Realm | `execute` 的 `stream` 模块提供实时 `watch` 与离线 `process`：内容自适应分段、多信号代表帧、规则拼图、声学事件与可选 ASR 时间戳；结果经只读 `stream://` 查看，重计算在独立 `VIDEO` Processor，图片按需解析、不常驻 OutputStore。见 [`docs/STREAM.md`](docs/STREAM.md)。 |
 | **Agent Monitor** (`liorium.monitor`) | Realm + Frontend | 单 Agent 调试控制台：14 类事件流的回合 / 原始帧视图、工具 schema 与后台调用 job、VFS 目录树 / 文本编辑 / 删除 / 查找 / 下载，以及 Overview / Realms / Usage / Mounts / CacheEpoch 面板；token + 同源校验，不改变 Agent 能力面。 |
 | **Live2D 交互** (`liorium.avatar_interact`) | Realm + Frontend | 六个表演工具（情绪 / 表情 / 动作 / FACS / 能力查询 / 清除）、交互分级回传、VAD Processor，以及带 token 认证的 live Web 页面（Faust 同款 Composer / 快捷栏 / 单气泡 / 状态栏）、`/ws` `/tts` `/asr` `/vad` 与 `/api/quick` `/api/commands` `/api/usage` `/api/attachments` 端点。 |
 
@@ -176,7 +177,8 @@ Liorium 发布为单个 PyPI 包 `liorium`，内部由 25 个职责边界清晰�
 | 文档 | 内容索引 |
 |---|---|
 | [`docs/GUIDE.md`](docs/GUIDE.md) | 从零上手：安装、最小 Agent、事件表、中断与注入、上下文压缩与多 Agent 并发 |
-| [`docs/API.md`](docs/API.md) | 25 个模块全部公开接口的签名、参数默认值与行为约束 |
+| [`docs/API.md`](docs/API.md) | 26 个模块全部公开接口的签名、参数默认值与行为约束 |
+| [`docs/STREAM.md`](docs/STREAM.md) | 视频理解：实时 `watch` / 离线 `process`、`stream://`、拼图/原帧、ASR、Windows 捕获与过期清理 |
 | [`docs/AGILE.md`](docs/AGILE.md) | Agile 模块入口；完整作者文档随包发布（运行时 `agent://docs/agile/AGILE.md`） |
 | [`docs/EXTENDING.md`](docs/EXTENDING.md) | 扩展开发指南：编写自定义 Realm、主动事件推送、生命周期钩子、中间件与入站调度 |
 | [`docs/MEMORY.md`](docs/MEMORY.md) | 记忆子系统：磁盘布局、三路检索流水线、后台抽取机制与内存预算 |

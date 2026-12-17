@@ -9,7 +9,7 @@
 ```powershell
 git clone https://github.com/liwusen/liorium-framework.git
 cd liorium-framework
-# 建 .venv 并安装 25 个模块（可编辑模式）+ 全部 extra
+# 建 .venv 并安装 26 个模块（可编辑模式）+ 全部 extra
 uv sync --all-packages --all-extras
 
 # 本机 PyPI 慢时用离线模式（依赖已缓存过才行）
@@ -19,7 +19,7 @@ uv sync --all-packages --all-extras --offline
 .\.venv\Scripts\python.exe -m pytest -q -p no:cacheprovider
 ```
 
-Python 3.11+。开发期 25 个模块各自是可编辑安装的**命名空间包**：每个模块只有
+Python 3.11+。开发期 26 个模块各自是可编辑安装的**命名空间包**：每个模块只有
 `packages/<包>/src/liorium/<sub>/__init__.py`，那些 `src/liorium/` 下没有 `__init__.py`
 （`tests/test_architecture.py` 会检查）；发布版则合并成**一个** `liorium` 发行版
 （`pip install "liorium[all]"`），导入前缀与下表完全一致。
@@ -48,6 +48,7 @@ liorium-cli --help
 | `liorium-cli` | `liorium.cli` | 官方命令行 Agent（`liorium-cli` / `python -m liorium.cli`） |
 | `liorium-processor` | `liorium.processor` | 子进程计算框架：worker 握手 / lease / setup marker / 闲置回收（无内置 Processor） |
 | `liorium-speech` | `liorium.speech` | TTS/ASR 统一接口（GPT-SoVITS / Edge / OpenAI / MiMo / DeepSeek / Cloud，FunASR / Whisper）+ `liorium-speech` CLI |
+| `liorium-video` | `liorium.video` | 实时 `watch` / 离线 `process`、内容自适应分段与拼图、声学/ASR、只读 `stream://` 与受管 `VIDEO` Processor |
 | `liorium-avatar-interact` | `liorium.avatar_interact` | Live2D 表演 realm + VAD Processor + live 页面前端（`liorium-avatar` CLI） |
 
 想先要一个能对话的成品，直接跑 CLI（真实模型、core 工具、记忆、技能、待办、子代理 ——
@@ -208,6 +209,7 @@ if __name__ == "__main__":
 | `realms` | `tuple[RealmSpec, ...] = ()` | realm 声明（见 [EXTENDING](EXTENDING.md)） |
 | `toolsets` | `Mapping[str, tuple[str, ...]] = {}` | 由 `core` realm 读取：`"default"` 键筛核心工具名；未知名字抛 `ValueError`（Agent 自己不解释它） |
 | `limits` | `Limits()` | 阈值，见第 9 节 |
+| `images` | `ImageOptions()` | 图片入站策略：Files API 开关、OpenAI detail；有 Files API 时不做图片预算，无 Files API 时按 provider `max_request_bytes`（默认 64MB）兜底 |
 | `boot` | `BootSpec \| None = None` | 首次引导语；**库不自动执行**，宿主自己决定要不要 `push(boot.message, id="boot")` |
 | `workspace_root` | `Path \| None = None` | 裸路径的基准；`None` 时等于 `inbox_dir` |
 
@@ -741,10 +743,11 @@ asyncio.run(main())
 ```
 
 - `apply(new_spec)`：`id` / `inbox_dir` 是身份，改了直接 `SpecError`；其余按
-  `part_fingerprints()`（`model` / `prompt` / `realms` / `toolsets` / `limits`）差量重建，
+  `part_fingerprints()`（`model` / `prompt` / `realms` / `toolsets` / `limits` / `images`）差量重建，
   失败保留旧部件并写进 `ApplyResult.failed`（`ok` 为 `False`）。
-- `CacheEpoch` **只**在工具 schema 集合或 system prompt 变化时 +1：`limits` 改 `max_turns`
-  不改变工具与 prompt，所以 epoch 不变（上面输出 `epoch: 1`）。
+- `CacheEpoch` 在工具 schema 集合或 system prompt 变化时 +1：`limits` 改 `max_turns`
+  不改变工具与 prompt，所以 epoch 不变（上面输出 `epoch: 1`）。没有 Files API 且图片因
+  请求体上限被删掉时也会强制 +1（前缀已变）。
 - `refresh_realms(force=True)`：宿主**知道**真相源变了（刚装了技能、别的进程写了记忆库）时
   主动触发，不必等下一个回合边界；`force=False` 只刷新自报 `dirty()` 的 realm。
 - `status()` 是快照：`agent_id` / `running` / `turn_id` / `queue_depth`（Inbox 深度）/

@@ -7,11 +7,11 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 
 约定：
 
-- 25 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 25 个目录
+- 26 个模块共用同一个顶层包名：`from liorium.agent import LioriumAgent`。开发期这 26 个目录
   各自是可编辑安装的命名空间包；发布版把它们打进同一个 wheel，`liorium/__init__.py` 提供
   `__version__`。两种情况下的导入路径完全一致；
 - 浏览器端四个 npm 库（`liorium-chat-ui` / `liorium-avatar-render` / `liorium-speech-web` /
-  `liorium-msg-render`）不在这 25 个模块里，见 [§20](#20-npm-四个包浏览器端)；
+  `liorium-msg-render`）不在这 26 个模块里，见 [§21](#21-npm-四个包浏览器端)；
 - 所有 dataclass 都是 frozen（除 `RealmContext`、`RealmRecord`、`ToolRuntime` 等运行期对象）；
 - 「不变量」是本仓库用测试钉住的行为（`tests/test_architecture.py`、`tests/test_event_contract.py` 等）。
 
@@ -26,13 +26,13 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 | 名字 | 签名 / 字段 | 语义与不变量 |
 |---|---|---|
 | `Text` | `Text(text: str)` | 文本节点内容；`text` 必须是 `str`，否则 `TypeError` |
-| `Image` | `Image(data: bytes, mime: str)` | 图片节点内容；`read` 走多模态路径，**绝不**把 base64 内联进文本 |
+| `Image` | `Image(data: bytes, mime: str)` | 图片节点内容；VFS `read` 返回 `image_refs` 引用，**绝不**把 base64 内联进文本；请求期由 `mm_bridge` 解析 |
 | `Binary` | `Binary(data: bytes, mime: str)` | 非图片二进制；`read` 只给「类型 + 大小 + artifact 引用」 |
 | `VfsContent` | `Union[Text, Image, Binary]` | 封闭三元联合；新增成员是破坏性变更 |
 | `content_to_text` | `content_to_text(content: VfsContent) -> str \| None` | 投影成可搜索文本；非 `Text` 返回 `None`（`search`/`find` 跳过） |
 | `content_size` | `content_size(content: VfsContent) -> int` | 字节体积（`Text` 按 UTF-8 编码计） |
 | `content_kind` | `content_kind(content: VfsContent) -> Literal["text", "image", "binary"]` | 稳定标签，日志/审计用，勿改 |
-| `ContextItem` | `ContextItem(source: str, text: str, meta: dict = {}, interrupt: bool = False)` | 一条注入上下文；`source` 不能为空、`text` 必须是 `str`；`interrupt` 当前只被记录、不生效 |
+| `ContextItem` | `ContextItem(source: str, text: str, meta: dict = {}, interrupt: bool = False, images: tuple[str, ...] = ())` | 一条注入上下文；`source` 不能为空、`text` 必须是 `str`；`images` 只放 URI 引用（不是 bytes），物化为私有 `image_ref` 块；`interrupt` 当前只被记录、不生效 |
 | `render_context_block` | `render_context_block(items: list[ContextItem], at: str) -> str` | 渲染成可并入 user 消息的文本块；`at` 是宿主时钟的 `HH:MM` |
 | `Event` | `Event(type: str, payload: dict = {})` | 一条事件；未知 `type` 抛 `ValueError`。`to_dict()` 返回 `{"type": ..., **payload}` 扁平形态；支持 `event["k"]` / `event.get("k")` |
 | `AGENT_EVENT_TYPES` | `("start", "delta", "reasoning_delta", "tool_start", "tool_result", "compact_start", "compact_delta", "compact_done", "done", "round_aborted", "interrupted", "error", "input", "realm")` | 事件流原生后共 14 种（`tests/test_event_contract.py` 冻结）；前 13 种顺序不变，`realm` 2026-11-14 只在尾部追加 |
@@ -271,7 +271,7 @@ property `scheme`。
 | `edit` | `async edit(path: str, old_str: str, new_str: str) -> str` | 恰好 1 处才写回；0 处/多处返回可操作错误文本且文件不动；成功 `已编辑 {label} (1 处替换)` |
 | `search` | `async search(pattern: str, path: str = "", root: str = "", max_results: int = 50) -> str` | `路径:行号: 命中行`；只搜文本（二进制/图片/投影节点跳过），隐藏文件跳过；上限 1000 |
 | `find` | `async find(pattern: str, root: str = "", max_results: int = 50) -> str` | glob 匹配文件与目录；**目录结果带 `/` 后缀**；上限 1000 |
-| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 只做前台常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；完整行为见 `docs/design/execute-runner.md` |
+| `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 只做前台常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；Python 里 `toolMMOutput.put(base64)` 会把校验后的图片并入返回的多模态 JSON；完整行为见 `docs/design/execute-runner.md` |
 | `remove` | `async remove(path: str, recursive: bool = False, force: bool = False) -> str` | 真实文件/VFS 删除；默认只允许 workspace 内，越界需 `force=True`；VFS 的 `force` 报错；非空目录需 `recursive=True`；handler 的 ACK 追加 `\n↳ ...` |
 | `job` | `async job(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", reminder: str = "auto_major") -> str` | 创建独立后台任务；`reminder=auto_major` → `MAJOR + Flag.AUTO`，`environment` → 永不开回合；完整说明见 `agent://docs/core/JOBS.md` |
 | `wait_for_job` | `async wait_for_job(job_id: str, timeout: float \| None = None) -> str` | 非消费式等待；默认 300s，`0` 只取快照；超时返回 running 快照 |
@@ -356,6 +356,7 @@ AgentSpec(
     realms: tuple[RealmSpec, ...] = (),
     toolsets: Mapping[str, tuple[str, ...]] = {},
     limits: Limits = Limits(),
+    images: ImageOptions = ImageOptions(),
     boot: BootSpec | None = None,
     workspace_root: Path | None = None,
 )
@@ -367,7 +368,7 @@ AgentSpec(
 | `realm_ids` | `-> tuple[str, ...]`（property） | 声明的 realm id 顺序 |
 | `realm` | `realm(realm_id: str) -> RealmSpec` | 取一条声明；没有则 `SpecError` |
 | `fingerprint` | `fingerprint() -> str` | 结构指纹，**排除** `id` / `inbox_dir` / `boot` |
-| `part_fingerprints` | `part_fingerprints() -> dict[str, str]` | 键固定为 `model` / `prompt` / `realms` / `toolsets` / `limits`，`apply()` 按它做差量 |
+| `part_fingerprints` | `part_fingerprints() -> dict[str, str]` | 键固定为 `model` / `prompt` / `realms` / `toolsets` / `limits` / `images`，`apply()` 按它做差量 |
 | `with_realms` | `with_realms(realms: tuple[RealmSpec, ...]) -> AgentSpec` | 不可变变换 |
 | `with_toolsets` | `with_toolsets(toolsets: Mapping[str, tuple[str, ...]]) -> AgentSpec` | |
 | `with_limits` | `with_limits(limits: Limits) -> AgentSpec` | |
@@ -413,7 +414,7 @@ LioriumAgent(
 | `graph` / `model` / `tools` / `epoch` / `started` | property | 运行时快照，`tools` 返回副本。**工具全部来自 realm**：没装配任何 realm ⇒ `tools == []`（零工具合法，`start()` 只记一条 INFO） |
 | `start` | `async start() -> None` | 起 realm / 开 checkpoint / 建图 / **拉起常驻 worker**；**不调模型**；幂等；已 close 再 start 抛 `TurnError` |
 | `close` | `async close() -> None` | 幂等；取消当前回合（发 `interrupted(close)`）+ 丢弃 pending（**不发帧**）+ 停 worker + 停 realm + 关 checkpoint |
-| `push` | `push(text: str, *, id: str, bucket: Bucket = Bucket.MAJOR, flags: Flag = Flag.NONE, origin: str = "user", timeout: float \| None = None, context: Sequence[ContextItem] = ()) -> None` | **同步、无返回值、入队即返回**；`id` 必填（流的关联键）；未 `start()` / 已 `close()` 抛 `TurnError`；`Flag.AUTO` + `Bucket.IMMEDIATE` 抛 `ValueError`。「何时开口」不归 Core：节奏控制由适配器在 `push` 之前完成 |
+| `push` | `push(text: str, *, id: str, bucket: Bucket = Bucket.MAJOR, flags: Flag = Flag.NONE, origin: str = "user", timeout: float \| None = None, context: Sequence[ContextItem] = (), images: Sequence[str] = ()) -> None` | **同步、无返回值、入队即返回**；`id` 必填（流的关联键）；`images` 是 URI 引用；未 `start()` / 已 `close()` 抛 `TurnError`；`Flag.AUTO` + `Bucket.IMMEDIATE` 抛 `ValueError`。「何时开口」不归 Core：节奏控制由适配器在 `push` 之前完成 |
 | `stream` | `stream(*, ids: Sequence[str] \| None = None) -> AsyncIterator[Event]` | **同步**返回订阅对象；可开多个、**不回放**；注册发生在 `__aiter__`；`ids` 只放行相关回合的帧与这些 id 的 `input` 帧 |
 | `inject` | `inject(items: Sequence[ContextItem] \| ContextItem) -> None` | **同步**；直写 `ContextChannel`，不经 Inbox、不发 `input` 帧、永不打断 |
 | `interrupt` | `async interrupt(*, reason: str = "user") -> bool` | 取消当前回合（模型流 / 工具 / 本回合托管任务），**队列保留**；空闲返回 `False` |
@@ -441,8 +442,10 @@ CacheEpoch(value: int = 0, tool_schema_fp: str = "", prompt_fp: str = "", reason
 | 成员 | 签名 | 语义 |
 |---|---|---|
 | `bumped` | `bumped(*, tool_schema_fp: str, prompt_fp: str, reason: str) -> CacheEpoch` | 两个指纹都没变返回自身；否则 `value + 1` |
+| `invalidated` | `invalidated(*, reason: str) -> CacheEpoch` | 不做指纹比较，强制 `value + 1`；用于无 Files API 时请求期删图 |
 
-只有「工具 schema 集合」或「system prompt」变化才 +1（`limits` 变化不算）。
+工具 schema / system prompt 变化走 `bumped`；`limits` 变化不算。没有 Files API 且图片因
+`max_request_bytes` 被删掉时走 `invalidated`，因为模型请求前缀已经改变。
 
 #### `ApplyResult`
 
@@ -673,7 +676,8 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
              conversation_id: str = "main",
              tasks: RealmTaskScope = RealmTaskScope(), context: ContextSink | None = None,
              host: RealmHost | None = None,
-             model_factory: Callable[[], Any] | None = None)
+             model_factory: Callable[[], Any] | None = None,
+             chat_model_factory: Callable[[], Any] | None = None)
 ```
 
 | 成员 | 签名 | 语义 |
@@ -684,6 +688,7 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
 | `config` | `dict[str, Any]` | 本条 realm 的配置（canonical；`RealmSpec.config` 的拷贝） |
 | `params` | property `-> dict[str, Any]` | `config` 的只读别名（旧 realm 兼容，2026-11-14） |
 | `model` | property `-> Any \| None` | 宿主的 aux 模型（`compact_model_factory`：不思考、无工具）；**每次访问都新建**，归工厂关，realm 不缓存；没注入工厂时为 `None`（2026-11-14） |
+| `chat_model` | property `-> Any \| None` | 当前 Agent 的主模型（可思考、可 `bind_tools`）；每次访问都走 `chat_model_factory`；`LioriumAgent.apply()` 换模型后自动刷新；realm 不得 close；独立使用为 `None` |
 | `inbox_dir` | `Path \| None` | Agent 根目录（能力包定位自己的数据） |
 | `workspace_root` | `Path \| None` | 裸路径基准（`AgentSpec.effective_workspace_root`），可能与 `inbox_dir` 不同 |
 | `artifacts` | `Any` | `ArtifactStore` 端口（Agent 的 `OutputStore`）；独立使用可为 `None` |
@@ -694,7 +699,7 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
 | `inject` | `inject(text, *, source=None, meta=None) -> None` | 推一条 Context 到下一个安全点；同步、永不打断；无通道或空文本抛 `RealmError` |
 | `inject_items` | `inject_items(items: Sequence[ContextItem]) -> None` | 推一批现成的（空序列是空操作） |
 | `emit` | `emit(name: str, data: Mapping \| None = None) -> None` | 往事件流推一帧 `realm`（2026-11-14）：同步、不开回合、非终态；**无宿主时是空操作**；空事件名抛 `RealmError` |
-| `push` | `push(text, *, bucket="environment", auto=False, origin=None, timeout=None) -> str` | 投入站条目（完全复用 `LioriumAgent.push`）；默认 `ENVIRONMENT` 永不开回合，显式 `"major"` 才开；`auto=True` 只允许 `"major"`（空闲开回合/忙碌注入）；返回 `realm:<realm_id>:<n>`；无宿主抛 `RealmError` |
+| `push` | `push(text, *, bucket="environment", auto=False, origin=None, timeout=None, images=(), key="") -> str` | 投入站条目（完全复用 `LioriumAgent.push`）；默认 `ENVIRONMENT` 永不开回合，显式 `"major"` 才开；`auto=True` 只允许 `"major"`（空闲开回合/忙碌注入）；`images` 为 URI 引用；`key` 产生稳定 id `realm:<realm_id>:<key>`；无宿主抛 `RealmError` |
 | `interrupt` | `interrupt(reason="realm") -> bool` | 叫停当前回合（同步）；从工具里调用会连带取消工具自身；无宿主抛 `RealmError` |
 | `turn` | property `-> TurnInfo \| None` | 当前回合身份；没有回合（或没有宿主）为 `None` |
 
@@ -987,9 +992,10 @@ MemoryRealm(
 )
 ```
 
-`id="memory"`、`requires=()`、`state_scope="agent"`。`RealmSpec.config` 由
+`id="memory"`、`requires=("core",)`、`state_scope="agent"`。`RealmSpec.config` 由
 `MemoryRealm.Config = MemoryConfig` 校验（见 [MEMORY §8](MEMORY.md)）：`dir` / `db_path` /
-`content_dir` / `list_limit` / `keyword_index` / `vectors` / `extraction` / `embed`。
+`content_dir` / `list_limit` / `keyword_index` / `vectors` / `extraction` / `embed` /
+`maintenance_enabled`（严格布尔，默认 `false`）。
 2026-11-14 起 realm **自组装**：`config.embed` 有值时自己造 embedding 后端与分块/实体向量库
 （需要 `liorium[vector]`），`config.extraction` 打开时用 `ctx.model` 造 `LlmExtractor`；
 自己造的服务由 `stop()` 关闭。宿主仍可显式注入服务（工厂闭包），注入的优先且不由 realm 关闭。
@@ -1017,7 +1023,48 @@ MemoryRealm(
 | `write_attachment` | `write_attachment(path, data, *, content_type="image/png", description="") -> dict` | 写二进制并索引描述 |
 
 状态文件 `realm_state/memory.json` 的键：`db`、`content_dir`、`entries`（文件数）、`top_level`、
-`entities`（实体数）、`vectors`（向量条数，未启用为 0）、`index`（`keyword_index_status()`）。
+`entities`（实体数）、`vectors`（向量条数，未启用为 0）、`index`（`keyword_index_status()`）、
+`maintenance`（Araya 维护状态）。
+
+**Araya 记忆自动维护（可选，默认关闭）**：`MemoryRealm` 通过 `ctx.capability("core.execute")`
+注册 `araya` execute 模块（关闭时仍注册，`status().enabled=false`；`trigger()` 拒绝并报
+`maintenance disabled in profile`）。方法白名单：
+
+| 方法 | 说明 |
+|---|---|
+| `async status()` | `enabled` / `running` / `run_id` / `idle_minutes` / `idle_seconds` / `watermark_ts` / `pending_trigger` / `last_run` / `last_error` |
+| `async changes(since_ts=None, scope="/", tags="", include_entities=False, limit=50, offset=0)` | 查变更节点；默认排除 `/araya/`，返回 `{since_ts, count, truncated, items}` |
+| `async runs(limit=10)` / `async log(run_id=None)` | 列出 / 读取 `/araya/log/<run_id>.md` |
+| `async trigger(reason="manual")` | 未运行→`scheduled`；运行中→合并为 `queued_after_current`；不阻塞 execute |
+| `async configure(idle_minutes=...)` | 只改 realm state 的空闲阈值；未知参数（含 `enabled`）报错 |
+
+其余配置 / 状态在 `maintenance` 状态键（`idle_minutes=30`、`last_user_activity_ts`、
+`last_trigger_ts`、`watermark_ts`、`last_run_status`、`last_error`、`last_run`、`pending_trigger`、
+`run_seq`）。维护使用 `ctx.chat_model`（当前主模型，可思考），单轮上限 80 步 / 15 分钟；
+每轮维护创建一个隔离的临时 `LioriumAgent`（内部 `ArayaToolRealm`，运行结束关闭并清理临时目录），
+不再由 Araya 直接维护 `bind_tools` 消息循环。工具输出走正常 `OutputStore` / `ArtifactStore`
+包装（默认 `max_tool_output_chars=120`，不调高阈值绕过），子 Agent 正常挂载 `/artifacts` 并与父
+Context 的 `ctx.artifacts` 共享（父为空时为每轮临时目录创建正常 `OutputStore`）；关闭子 Agent
+不会调用 `reset()` / 清空父 artifact。
+内部工具 `artifact(artifact_id, begin_line, end_line)` 按 1-indexed 闭区间读取 artifact 文本
+（支持裸 id / `artifact://` / `artifacts://`、负行号、越界 clamp、起止交换，非法输入返回
+`{"status":"error","error":"..."}`）；图片 / 多模态 artifact 只返回 `content_type`、描述与
+`image_count` 等元数据，不返回 base64 或二进制。
+
+多模态记忆读取：`ArayaToolRealm` 把父 `MemoryRealm` 的 `/memories` 投影以只读挂载到子 Agent
+私有 VFS。`araya_read_file` 对文本记忆保持原 JSON；对图片 / 音频 / 视频附件返回标准
+`multimodal_tool_result`，分别带 `image_refs` / `audio_refs` / `video_refs`（值为
+`memories://<path>`），不内联 base64；其他二进制只返回 `content_type` / `description` / `bytes`
+等元数据。`mm_bridge` 只在模型请求期通过只读 `/memories` 解析引用，临时注入图片 / 音视频块，
+不写回 ToolMessage、checkpoint、artifact store 或日志；子 Agent 继承父 `AgentSpec.images`
+的图片 / Files API / `native_audio` / `native_video` 选项（`api_format` 取父上下文可用值）。
+`araya_list_tree` 的条目包含 `content_type`。
+
+`/auto_index.md` 正常建索引，`/araya/log/*` 与 `/araya/private_data/*` 强制 `index=False`
+（不建分块 / 向量，仍可用 VFS 读）；内部 `araya_*` 与 `artifact` 工具不进入
+`MemoryRealm.tools()`。保留 `run_tool_loop(...)` 兼容入口，但内部同样通过临时 `LioriumAgent`
+运行；`liorium-memory` 不在模块顶层导入 `LioriumAgent` / `OutputStore`，关闭维护时不创建子
+Agent。
 
 ### 5.6 模型工具（6 个，`build_memory_tools(realm)`，顺序稳定）
 
@@ -1047,6 +1094,7 @@ MemoryRealm(
 | `graph` | `EntityGraph`、`Entity`、`Relation`、`ENTITY_TYPES`、`RELATION_TYPES`、`FROM_EDGE` | 实体/关系（递归 CTE，无投影） |
 | `extract` | `EntityExtractor`、`LlmExtractor`、`MemoryExtractor`、`ExtractionResult`、`parse_extraction_json`、`EXTRACTION_PROMPT` | 抽取流水线（单飞 + 上下文隔离） |
 | `migrate` | `migrate_legacy_json`、`needs_migration`、`MigrationReport`、`MigrationError` | 旧 JSON 库 → SQLite |
+| `araya` | `ArayaMaintainer`、`ArayaAPI`、`MaintenanceState`、`ArayaToolRealm`、`ArayaToolContext`、`build_araya_tools`、`run_araya_agent`、`run_tool_loop` | 自动维护子系统：状态 / 空闲触发 / 内部工具（含 `artifact`）/ 每轮临时 `LioriumAgent` 封装（共享 Artifact、只读 `/memories` 多模态引用）/ execute API |
 
 ---
 
@@ -1231,7 +1279,7 @@ models.dev：`--models-dev off|cache|refresh`（默认 `cache`）、`--models-de
 
 | 名字 | 签名 / 语义 |
 |---|---|
-| `ModelProvider` | Pydantic 模型；字段与 `providers.json` 同 schema（`key`、`models`、`model_context_lengths`、`thinking_type`、`model_api_formats`、`format_base_urls`、`model_*_caps`、`model_catalog_routes`、`catalog_provider_id`、`opencode_go`、`stream_usage` …）；`api_key` 只读属性；`context_window(model, fallback)` / `max_output_tokens(model, fallback)` |
+| `ModelProvider` | Pydantic 模型；字段与 `providers.json` 同 schema（`key`、`models`、`model_context_lengths`、`max_request_bytes`、`thinking_type`、`model_api_formats`、`format_base_urls`、`model_*_caps`、`model_catalog_routes`、`catalog_provider_id`、`opencode_go`、`stream_usage` …）；`api_key` 只读属性；`context_window(model, fallback)` / `max_output_tokens(model, fallback)` |
 | `ModelProviders` | `providers`、`main_model`、`subagent_models`；`find(name)` |
 | `loads(path)` / `dumps(providers, path)` | 读/原子写配置（0600）；未知字段保留 |
 | `ProviderRegistry` | `providers`（有序 dict）、`main_model`、`source`、`model_providers`；`load/from_dict/from_env`、`resolve(label, *, fallback_window=128_000, api_format=None)`、`labels/default_label/to_dict/save`、`make_chat_model`、`refresh_models`、`enrich` |
@@ -1465,6 +1513,7 @@ AgentProfile(
     prompt: list[str] = [],
     boot: BootConfig = BootConfig(message=None),
     limits: LimitsConfig = LimitsConfig(),
+    images: ImageConfig = ImageConfig(),
     toolsets: dict[str, list[str]] = {},
     realms: list[RealmEntry] = [],
 )
@@ -1474,6 +1523,7 @@ AgentProfile(
 |---|---|---|
 | `load` | classmethod `load(path, *, env=None) -> AgentProfile` | 读文件 + 全量校验（含导入 realm） |
 | `from_dict` | classmethod `from_dict(raw, *, base_dir=None, env=None, default_id=None, source="<dict>")` | 已解析的 JSON；`default_id` 缺失且没写 `id` ⇒ 报错 |
+| `images` | `dict` | 图片入站策略：`file_api` / `detail`；`max_per_request` / `max_inline_bytes` 为兼容字段，不再参与裁剪。没有 Files API 时的请求体上限在 provider 的 `max_request_bytes`（默认 64MB） |
 | `build` | `build(*, registry=None, model=None) -> ProfileBuild` | 编译；`model` > `profile.model` > `registry.default_label()` |
 | `build_agent` | `build_agent(**ports) -> LioriumAgent` | `build().create_agent()` 的快捷方式 |
 | `base_dir` | `-> Path` | 相对路径的基准（profile 文件所在目录） |
@@ -1552,7 +1602,7 @@ list_index_links() -> list[IndexLink]
 | `conversation` | `str` | 池注入的会话键（不透明） |
 | `events` | `events(*, ids=None) -> AsyncIterator[Event]` | `agent.stream()` 直通：零转换、不回放、可多订阅 |
 | `outbound` | `outbound(*, sources=None, kinds=("reply","error","notice"), realms=None, streaming=False, max_chars=0, steps=False) -> AsyncIterator[Outbound]` | 带来源的信封 + 订阅期过滤；`realms=` 非空时自动允许 `kind="realm"` |
-| `deliver` | `async deliver(inbound, *, origin=None) -> str` | 图片写 VFS（`/uploads/<id>/...`）；非图片文件直接写磁盘 `<inbox>/uploads/<id>/...` → `push()` 入队；**不等回合结束** |
+| `deliver` | `async deliver(inbound, *, origin=None) -> str` | 附件写磁盘 `<inbox>/uploads/<id>/...`；图片以 `agent://uploads/<id>/...` 传 `push(images=...)`，启动时投影到 VFS `/uploads`；**不等回合结束** |
 | `send_to_realm` | `async send_to_realm(realm_id, name, data=None) -> Any` | 宿主 → realm 直达（不进历史/事件流） |
 | `interrupt` | `async interrupt(*, reason="user") -> bool` | 转发 `agent.interrupt()` |
 | `reset_dialog` | `async reset_dialog() -> None` | 清空对话（保留 system prompt）；转发 `agent.reset_dialog()` |
@@ -1682,13 +1732,13 @@ request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/po
 
 | 名字 | 签名 | 语义 |
 |---|---|---|
-| `Processor` | 类属性 `NAME` / `DATA_DIR` / `SETUP_VERSION` / `SETUP_TIMEOUT=1800` / `START_TIMEOUT=300` / `STOP_TIMEOUT=15` / `INVOKE_TIMEOUT=None` / `LOG_BUFFER=500` | 一类计算的类定义；`start`/`invoke` 必须实现 |
-| | `setup(ctx)` / `start(ctx)` / `invoke(ctx, data)` / `stop(ctx)` / `setup_fingerprint(config)` | `setup` 一次性（下载/量化），指纹变化会重跑；`invoke` 在 worker 内串行执行 |
-| `ProcessorContext` | `name` / `data_dir` / `config`；`log(msg, level="INFO")` / `read_marker()` / `write_marker(fp)` | 子进程内上下文；日志变成 `LogMsg` 帧回流父进程 |
+| `Processor` | 类属性 `NAME` / `DATA_DIR` / `SETUP_VERSION` / `SETUP_TIMEOUT=1800` / `START_TIMEOUT=300` / `STOP_TIMEOUT=15` / `INVOKE_TIMEOUT=None` / `LOG_BUFFER=500` / `STREAM_QUEUE_SIZE=8` / `STREAM_CANCEL_TIMEOUT=5.0` | 一类计算的类定义；`start`/`invoke` 必须实现 |
+| | `setup(ctx)` / `start(ctx)` / `invoke(ctx, data)` / `invoke_stream(ctx, data, cancel)` / `stop(ctx)` / `setup_fingerprint(config)` | `setup` 一次性（下载/量化），指纹变化会重跑；`invoke` 在 worker 内串行执行；`invoke_stream` 是同步生成器，必须在帧/块边界检查 `cancel: threading.Event` |
+| `ProcessorContext` | `name` / `data_dir` / `config`；`log(msg, level="INFO")` / `read_marker()` / `write_marker(fp)` | 子进程内上下文；`data_dir` 是该 setup 指纹专属目录；日志变成 `LogMsg` 帧回流父进程 |
 | `register_processor` | `register_processor(cls, name=None, *, owner="builtin", loader=None, source_file=None) -> str` | 名字重复/类不合法立即抛 `ProcessorError`；`owner` 用于 `unregister_owner` |
 | `processor` | `@processor("VAD")` | 装饰器形式 |
 | `get_processor` / `list_processors` / `registered_names` / `unregister` / `unregister_owner` | — | 注册表查询与摘除（父/子进程共用） |
-| `resolve_data_dir` / `read_setup_marker` / `write_setup_marker` / `SETUP_MARKER_NAME` | `resolve_data_dir(name, override)`；marker 文件 `setup.json` | 数据目录默认 `<data_root>/processors/<NAME>` |
+| `resolve_data_dir` / `resolve_setup_dir` / `safe_setup_name` / `read_setup_marker` / `write_setup_marker` / `SETUP_MARKER_NAME` / `SETUPS_DIRNAME` | `resolve_data_dir(name, override)`；`resolve_setup_dir(name, override, fingerprint)`；marker 文件 `setup.json` | 根目录默认 `<data_root>/processors/<NAME>`；setup 实际目录是 `<root>/setups/<safe fingerprint>/`，同指纹并发启动串行并在锁内重验 marker |
 
 ### 16.2 调用
 
@@ -1697,9 +1747,9 @@ request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/po
 | `invoke_processor` | `await invoke_processor(name, data, *, requirer, config=None, timeout=None, wait_timeout=None)` | 借 lease → 等就绪 → `invoke` → 归还；配置冲突抛 `ProcessorConfigMismatchError` |
 | `processor_status` | `processor_status(name) -> dict` | 未注册抛 `ProcessorNotFoundError` |
 | `get_processor_manager` | `get_processor_manager() -> ProcessorManager` | 进程单例；`bind_loop(loop)` 决定 worker 所在 loop（未登记时退回首次调用者的 loop） |
-| `ProcessorManager` | `handle(name)` / `require(name, requirer, *, config=None)` / `status()` / `await prune(timeout=37.0, whitelist=None)` / `await prune_loop()` / `await shutdown()` | 按名字单例管理 worker；`prune` 回收闲置 handle |
-| `ProcessorLease` | `await acquire()` / `release()` / `await wait_until_ready(timeout=None)` / `await invoke(data, timeout=None)` / `await get_log(...)`；支持 `async with` | 一次引用；重复 acquire/release 抛 `ProcessorLeaseError` |
-| `ProcessorHandle` | `await wait_until_ready()` / `await invoke()` / `status()` / `await get_log()` | 状态机：`starting` → `ACTIVE` → `stopping`；崩溃后下一次 `invoke` 抛 `ProcessorCrashedError` |
+| `ProcessorManager` | `handle(name, instance_id="shared")` / `require(name, requirer, *, config=None, instance_id="shared")` / `startRequire(...)` / `endRequire(...)` / `status()` / `await prune(timeout=37.0, whitelist=None)` / `await prune_loop()` / `await stop(name, instance_id=None)` / `await shutdown()` | 按 `(name, instance_id)` 管理独立 worker；不传实例沿用 shared；`status()` 返回每个实例一行 |
+| `ProcessorLease` | `await acquire()` / `release()` / `await wait_until_ready(timeout=None)` / `await invoke(data, timeout=None)` / `invoke_stream(data, *, cancel_timeout=None)` / `await get_log(...)`；支持 `async with` | `invoke_stream` 返回异步迭代器，item 保序；提前关闭会发取消，超时才强制 kill 该实例。重复 acquire/release 抛 `ProcessorLeaseError` |
+| `ProcessorHandle` | `await wait_until_ready()` / `await invoke()` / `status()` / `await get_log()` | 状态机：`starting` → `ACTIVE` → `stopping`；状态含 `instance_id`、流计数与 `setup_dir`；崩溃后下一次 `invoke` 抛 `ProcessorCrashedError` |
 | `PruneReport` | `timeout` / `items` / `as_dict()` | 一次回收的结果 |
 
 ### 16.3 配置与错误
@@ -1723,10 +1773,11 @@ request_timeout, token_check_interval}`；行为见 [`design/pool.md`](design/po
 | 名字 | 签名 | 语义 |
 |---|---|---|
 | `AudioResult` | `tuple[bytes, str]` | `(音频字节, MIME)` |
-| `Transcript` | `Transcript(text, language=None, raw=None)` | ASR 结果；无语音时 `text=""` |
+| `Transcript` | `Transcript(text, language=None, raw=None, *, segments=None)` | ASR 结果；无语音时 `text=""`。`segments=None` 表示 Provider 无时间能力，`()` 表示有能力但本次无片段 |
+| `TranscriptSegment` | `TranscriptSegment(start_ms, end_ms, text)` | 不可变句段时间；校验 `0 <= start_ms <= end_ms` 且 `text: str`，时间相对本次输入音频 |
 | `load_config` / `save_config` / `config_path` | `load_config(path=None) -> SpeechConfig`；`save_config(cfg, path=None)`；`config_path() -> Path` | 默认 `$LIORIUM_HOME/speech.json`（`LIORIUM_SPEECH_CONFIG` 覆盖）；保存是原子写 + 0600 |
 | `synthesize` | `await synthesize(text, lang=None, *, config=None) -> AudioResult` | 按 `config.tts.provider` 分派；`lang` 缺省回落 `tts.gpt_sovits.prompt_language` |
-| `transcribe` | `await transcribe(audio, *, filename, mime, config=None) -> Transcript` | 空音频抛 `SpeechConfigError`；本地引擎走 `ASR` Processor |
+| `transcribe` | `await transcribe(audio, *, filename, mime, config=None, provider=None) -> Transcript` | 空音频抛 `SpeechConfigError`；本地引擎走 `ASR` Processor；显式 `provider` 覆盖配置且不改写配置。无可靠时间的 Provider 返回 `segments=None` |
 | `get_tts` | `get_tts(name, config=None) -> TTSProvider` | `TTSProvider` 只需 `name` + `await synthesize(text, lang)` |
 | `register_asr_processor` | `register_asr_processor()` | 幂等注册 `ASRProcessor`（`NAME="ASR"`） |
 
@@ -1766,7 +1817,8 @@ light（`tap`/`hover`）只 `ctx.inject`，heavy（`multi_tap`/`long_press`/`str
 
 `NAME="VAD"`；`invoke({"audio": bytes})` → `{"probability": float, "is_speech": bool}`；
 帧长 512 samples @16k（小端 float32）；threshold 默认 0.5，`config["threshold"]` 可覆盖；
-数据目录默认 `<data_root>/processors/VAD`，`config["data_dir"]` 可覆盖。
+模型缓存位于 Manager 传入的 `<ProcessorData>/VAD/setups/<fingerprint>/`（`ctx.data_dir`）；
+`DATA_DIR` / `LIORIUM_PROCESSOR_DATA` 可重定位 ProcessorData 根。运行参数不参与 setup 指纹。
 `register_vad_processor() -> str` 幂等注册；缺 torch/torchaudio 时 `setup`/`start` 报
 `pip install 'liorium[vad]'`。VAD 不可用时 WS 连接保持，逐帧回
 `{"probability":0,"is_speech":false,"error":...}`，每 30s 退避重试（与 Faust 一致）。
@@ -1887,6 +1939,9 @@ from liorium.monitor import (
 | `vfs.mkdir` | `{path}` | `{path}` |
 | `vfs.remove` | `{path,recursive?}` | `{ok,message}` |
 | `vfs.find` | `{pattern,root?}` | `{paths[]}` |
+| `stream.overview` | `{}` | `{available,root,watches,results,profiles,counts}`；读取 `stream://` 投影，未挂载时 `available=false` |
+| `stream.detail` | `{kind,id,limit?}` | 轻量时间轴：`{available,kind,id,status?/manifest?,segments:[{segment_id,vfs,metadata_uri,start_ms,end_ms,duration_ms,frame_count,full_resolution_count,degraded,missing}],segment_total,config,profiles,summary}`；watch 用 VFS `list().meta`、result 直接用 `manifest.segments`，不逐个读 metadata，不返回帧 / ASR 正文 |
+| `stream.segment` | `{kind,id,segment_id}` | `{segment}`：按需读取单个 `metadata.json`，补 `contact_sheet_uri/summary_uri/frames[].uri/frames[].full_resolution_uri` |
 
 `Node`：`name/path/is_directory/is_symbolic/is_lazy/is_mount_point/writable/removable/
 readonly/description/meta/content_kind/size`；`content_kind` / `size` 只对已物化内容给出。
@@ -1917,7 +1972,75 @@ Origin 的 `host:port` 与请求 Host 一致；没有 Origin 放行。frontend �
 `packages/liorium-monitor/src/liorium/monitor/web/`，随 wheel 分发。开发期可设置
 `LIORIUM_MONITOR_WEB_DIST` 指向 `web/dist`。
 
-## 20. npm 四个包（浏览器端）
+## 20. `liorium.video`（2026-12-09）
+
+实时视频流与有限视频文件理解。Realm id 为 `stream`，依赖 `core.execute` 能力；重计算全部在
+受管 `VIDEO` Processor 中，本包不依赖 `liorium.agent`。
+
+### 20.1 `StreamRealm` 与 execute 模块
+
+| 名字 | 签名 / 字段 | 语义 |
+|---|---|---|
+| `StreamRealm` | `id="stream"` / `requires=["core"]` / `Config=HostPolicy` / `state_scope="agent"` / `instance_scope="agent"` | 注册 execute 模块 `stream`，挂载只读 `stream://`（VFS `/stream`） |
+| `HostPolicy` | `allowed_schemes=("file","camera","screen")` / `allowed_asr_providers` / `max_active_watches=4` / `max_analysis_fps=16` / `max_collage_pixels=4_000_000` / `max_frame_budget=16` / `max_queue_items=64` / `max_retention_seconds=7200` / `max_segments_per_operation=500` / `disk_quota_bytes=2 GiB` / `start_timeout_s=30` / `cancel_timeout_s=10` / `allowed_process_root_pids=None` | 宿主硬上限与旁路策略；Agent 只能往下调 |
+| `StreamAPI` | `methods()` | execute 模块方法白名单，不提供 `configure` / `read` |
+| | `await watch(uri, profile="generic", options=None) -> dict` | 持续性源；校验、启动独立 `VIDEO` 实例并等 Source ready 后返回，不等首段。有限文件返回用法错误 |
+| | `await process(uri, profile="generic", options=None) -> dict` | 本地有限可 seek 文件；等待全部处理与已调度 ASR，返回 `process_id` / `manifest_uri` / `segment_count` / `manifest` / `result`；不调用 `push` |
+| | `await unwatch(watch_id) -> dict` | 停止采集、取消流式调用、回收该实例；已发布片段保留到过期 |
+| | `await status(watch_id) -> dict` | 活动或已停止 watch 的状态；高频进度只在 `status.json` / metadata |
+| | `await list() -> list[dict]` | 本 Agent 的活动 watch |
+| | `await profiles() -> dict` | 内置 Profile 默认树、宿主上限与合并/不可变规则 |
+
+同一 Agent、同一标准化源已有活动 watch 时，`watch` 整次拒绝并返回现有 `watch_id`；配置在创建后
+不可变，改参必须先 `unwatch`。实时通知固定走内部 `MAJOR + AUTO`，不经过 Agile 裁决。
+
+### 20.2 `stream://` 只读投影
+
+```text
+stream://profiles/{screen,generic}.json
+stream://watches/<watch_id>/status.json
+stream://watches/<watch_id>/segments/<segment_id>/{contact_sheet.webp,metadata.json,summary.md,frames/*.webp,full_resolution/*.png}
+stream://results/<process_id>/manifest.json
+stream://results/<process_id>/summary.md
+stream://results/<process_id>/segments/<segment_id>/...
+```
+
+总摘要按 60 秒聚合成章节，列出代表帧与 ASR 文本，`manifest.summary_uri` 指向它。
+离线片段首尾相接；视觉活动稳定开始/结束时切段，静止段 1 帧，动态段最多 4 帧。
+选帧先裁掉 `frames.subtitle_band` 再比较灰度/饱和度；只换字幕的帧归并，真实运动
+使用更严格的 `frames.near_duplicate_motion_distance` 保留。拼图最多 4 格并尽量接近 1:1。
+`full_resolution/*.png` 与拼图每格一一对应，是解码帧的无损原图；`manifest.segments[].full_resolution`
+给出各原图的 URI，`metadata.frames[].full_resolution` 给出相对路径。Monitor 只在用户切换
+“原图”时按需读取当前帧，离开视图立即从内存释放。
+`asr.concurrency` 控制单次 process / watch 并发；process 所有片段共享同一并发池，
+不逐段串行。未显式设置时 DeepSeek 为 40，其它 Provider 为 4。ASR 日志输出开始、
+10% 节流进度和最终完成/失败数。
+
+目录由磁盘 SegmentStore 惰性读取；`manifest.json` 只引用拼图、summary、原帧与时间范围，不内联
+图片。图片 `read` 返回 `image_refs`，由 `mm_bridge` 在模型请求期解析，不进 OutputStore /
+checkpoint。TTL、段数与配额清理只删除已发布的旧 segment，staging 不暴露。
+
+### 20.3 Profile、配置与公开算法面
+
+`profiles()` 内置 `screen`（2 fps、OCR 开、光流关、最多 9 帧）与 `generic`（4 fps、光流开、
+OCR 关、最多 6 帧）。`options` 与 Profile 深合并：字典逐层合并，数组与标量整体替换；未知字段、
+越界或超过宿主上限整次拒绝。`ResolvedConfig` 是不可变快照，含稳定指纹。
+
+P3 纯算法/存储还公开：`VideoFrame` / `AudioBlock` / `StageStats` / `AnalysisRecord` /
+`MotionEstimate` / `QualityScore` / `FrameAnalyzer` / `SparseOpticalFlow` / `TesseractOcr` /
+`VideoPipeline` / `OfflineVideoPipeline` / `plan_collage_layout` / `select_candidates`；
+`SegmentStore` / `StoredSegment` / `CleanupReport` / `Timeline` / `SegmentMetadata` /
+`ProcessManifest` / `WatchStatus`。所有 metadata 与 manifest 可序列化，不含图片或音频 bytes。
+
+### 20.4 错误
+
+`VideoConfigError`（配置/pydantic 校验）、`StreamRealmError` / `StreamUsageError` /
+`StreamDuplicateWatchError(watch_id)` / `StreamNotFoundError`、`StoreError` /
+`UnsafePathError` / `SegmentNotFoundError` / `SegmentExistsError` / `InvalidMetadataError`、
+`PipelineError` / `PipelineInputError` / `PipelineCoreError` / `CollageLayoutError` /
+`FlowUnavailableError`。可选阶段缺失时显式降级并记录，不用全屏截图/静音成功冒充支持。
+
+## 21. npm 四个包（浏览器端）
 
 | 包 | 导出 | 说明 |
 |---|---|---|

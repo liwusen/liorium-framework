@@ -45,6 +45,9 @@ stderr...
 - `[exit code: N]` 只在非零时出现；Python 异常视为 1。
 - 全空输出显示 `(无输出)`。
 - 超时只输出 `命令超时 (Ns)`，不输出 124/130。
+- Python cell 调过 `toolMMOutput.put` 时，返回
+  `{"kind":"multimodal_tool_result","text":<上面的文本>,"image_refs":[artifact://...]}`；
+  refs 只属于本次 cell，由 mm_bridge 在请求期还原。
 
 ## 3. Runner 抽象
 
@@ -55,7 +58,7 @@ RunnerSpec(language, shell, cwd, workspace_root, env,
            persistent, initial_state, bridge_env, python)
 ExecRequest(code, cwd, timeout, env)
 ExecResult(returncode, stdout, stderr, duration,
-           session_state, timed_out, label)
+           session_state, timed_out, tool_mm_refs, label)
 
 Execution: await wait(timeout=None); await cancel(reason)
 Runner:    label; alive; submit(req) -> Execution; reset(); aclose()
@@ -89,8 +92,12 @@ RunnerPool: 每个 language 至多一个常驻 Runner
 - PowerShell 多行 / 引号：命令以 JSON 帧发给 `ps_agent.ps1`，在同一个 runspace
   `Invoke-Expression`；启动时补 `&` 调用符。
 - cmd 提示符设成随机 token，读取时剔除，避免混进 stdout。
-- 启动时统一 UTF-8：cmd `chcp 65001`；PowerShell 设置
+- 启动时统一 UTF-8：所有子进程强制 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`；
+  cmd 持久会话 `chcp 65001`；一次性 cmd 不注入 chcp（避免切换代码页后命令行解析异常）。
+  PowerShell 设置
   `Console.OutputEncoding` / `$OutputEncoding`，InputEncoding 用 `try/catch`。
+  `decode_output` 只按 UTF-8 解码（非法字节替换），不再回退系统代码页；jobs 也复用
+  同一环境与解码。
 - 超时：杀整棵进程树，会话标记 `lost`；下一次调用重建。
 - 后台子进程继续写 stdout 的内容可能串到下一条结果；文档明确不要用 execute 起服务。
 
@@ -118,6 +125,8 @@ RunnerPool: 每个 language 至多一个常驻 Runner
 
 ## 6. 环回桥
 
+- Python 内核额外注入 `toolMMOutput`：`put` 调 `artifacts.put_image`，把 `artifact://`
+  引用记在本 cell；cell 结束时随 `done` 帧回传，绝不把图片字节塞进 graph state。
 - `ToolRuntime` 懒启动 `ThreadingHTTPServer`，绑 `127.0.0.1:0`。
 - token：`secrets.token_urlsafe(32)`，只经环境变量交给子进程。
 - 注入：
@@ -126,11 +135,11 @@ RunnerPool: 每个 language 至多一个常驻 Runner
   - `PATH=<launcher_dir>:...`
 - 线协议：`POST /rpc`，`Authorization: Bearer <token>`，
   `{"method","params"}` → `{"ok":true,"result"}` / `{"ok":false,"error":{code,message}}`。
-  请求/响应各 16 MiB，单次 RPC 300s。
+  请求/响应各 16 MiB，单次 RPC 默认 3600s（可用 LIORIUM_BRIDGE_TIMEOUT 调整）。
 - 方法：
   - `tool.list` / `tool.call`（`execute` 递归拒绝）
   - `vfs.stat|exists|list|find|tree|read_text|read_bytes|write_text|write_bytes|edit_text|mkdir|remove`
-  - `artifacts.get|summary|exists|put`
+  - `artifacts.get|summary|exists|put|put_image`（`put_image` 校验 base64/大小/签名/MIME）
   - `harness.info|log|emit|usage|status`
 - VFS 路径只接受 `scheme://`；`file://` / 裸路径报错。
 - 客户端 `liorium_bridge.py` 纯标准库；启动器 `liorium-bridge` 由 `ToolRuntime` 生成到
@@ -178,6 +187,7 @@ HarnessPort:
   Python 状态与 await / 异常保活 / cwd / 超时 / 多行 / Shell 披露。
 - `test_runner.py`：RunnerPool、会话复用、shell 切换、解释器解析。
 - `test_bridge.py`：Python 预置对象、Shell CLI、token、路径边界、递归拒绝、关闭端口。
+- `test_execute.py`：`toolMMOutput` 文本+图片合并、跨 cell 清空、非法图片 / MIME 拒绝。
 - `test_runtime.py`：RunnerFactory 注入、harness 协议校验。
 - `packages/liorium-core-tool-realm/tests`：docs 挂载、harness 注入、on_stop 关闭 runtime。
 - `packages/liorium-agent/tests/test_harness_port.py`：过滤后的工具表、递归拒绝、事件、

@@ -873,9 +873,10 @@ make.Config = Config                 # 加载期校验，工厂只在启动期�
   框架不提供缓存原语；
 - 工厂每个会话必须返回**新实例**（池会检查实例重复）；
 - 入站去重（游标 / message_id）是前端的责任；`deliver()` 只提供 Inbox 的“同 id 原位替换”；
-- `handle.deliver()` 对图片写 VFS 的 `/uploads/...`，文本里留 `[附件] <uri>` 指针；
-  模型用 `read` 工具读它时由 `mm_bridge` 还原成多模态块。**非图片**（文件 / 音频 / 视频）
-  不进 VFS，直接写磁盘 `<inbox_dir>/uploads/...`，文本里给绝对路径；
+- `handle.deliver()` 把所有附件写到磁盘 `<inbox_dir>/uploads/...`；图片以
+  `agent://uploads/...` 传给 `push(images=...)`，由 `mm_bridge` 还原成多模态块，文本里留
+  同一路径指针。Agent 启动时把 `uploads/` 投影到 VFS `/uploads`，跨重启仍可读；**非图片**
+  （文件 / 音频 / 视频）文本里给绝对磁盘路径；
 - 用 `agent.send_to_realm(...)` 的等价物（`handle.send_to_realm`）做“结构化输入直达 realm”，
   不要让所有输入都变成回合。
 

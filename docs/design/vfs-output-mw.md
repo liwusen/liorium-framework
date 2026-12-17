@@ -1,22 +1,57 @@
 # VFS / 输出存储 / 请求改写中间件语义规格（Liorium 实现基线）
 
-> 状态：行为规格（2026-11-04 冻结）。冻结 VFS、工具输出存储与四个中间件的精确语义。
+> 状态：行为规格（2026-11-04 冻结；2026-12-10 增补一等图片引用与 execute 图片输出）。冻结 VFS、工具输出存储与四个中间件的精确语义。
 > 目标读者：在 Liorium 中重写 VFS、工具输出存储与这四个中间件的工程师。
 > 依据测试：`tests/{test_mm_bridge,test_tool_call_repair,test_server_tools,test_model_retry_middleware}.py`，另见 `tests/test_vfs_handler_ack.py`、`tests/test_harness.py`。
-> 计划锚点：`docs/plans/2026-11-04-liorium-agent-core.md` 的 C8 / D1 / D3 / D4 / D8 / F6 与 §3.7「数据格式冻结」。
+> 计划锚点：`docs/plans/2026-11-04-liorium-agent-core.md` 的 C8 / D1 / D3 / D4 / D8 / F6 与 §3.7「数据格式冻结」；图片引用见 `docs/plans/2026-12-09-video-understanding.md` §8。
 
-本文所有行内 `代码`、引用块与表格里的字符串都是**逐字契约**；`\n` 表示真实换行，`{...}` 表示 f-string 插值点。重实现必须产出逐字节相同的文本与相同的消息顺序。
+本文所有行内 `代码`、引用块与表格里的字符串都是**逐字契约**；`\n` 表示真实换行，`{...}` 表示 f-string 插值点。重实现必须产出逐字节相同的文本与相同的消息顺序。2026-12-09 之后的图片引用规则见 §0.1，与旧 artifact 桥并存。
 
 ---
 
 ## 0. 六条不可违反的不变量
 
-1. **工具结果文本里永不出现 base64 图片数据。** 图片本体只进 `OutputStore`，文本只留 `artifact://<id>`；`data:` URL 进文本会按文本计 token（历史事故：3.4MB 截图 → 2,550,260 token → 上游 400）。
+1. **工具结果文本里永不出现 base64 图片数据 / `data:` URL。** 旧 `artifact://` 图片仍可存 `OutputStore`，文本只留引用；VFS `Image` 与实时视频只留 `image_refs: [uri]`，由请求期桥解析。
 2. **多模态桥接永不删除历史消息。** 删 `ToolMessage` 会让 `AIMessage(tool_calls)` 悬空，上游立刻 400 `An assistant message with 'tool_calls' must be followed by tool messages`。
 3. **`repair_dangling_tool_calls` 只改本次请求**，不写回 checkpoint；checkpoint 允许存在悬空调用。
 4. **被包装的工具必须在每次调用时现取 `OutputStore` 单例**（`get_output_store()`），不能在包装期捕获，否则用户点「新对话」后写入旧实例。
 5. **VFS 是进程内单例**，路径一律先归一化；插件负责卸载自己挂载的节点，core 不代劳。
 6. **write/edit 不做任何行尾归一化**（无 `\r\n`→`\n` 转换），效果完全依赖 Python 文本模式的隐式转换（§2.5）。
+
+---
+
+## 0.1 一等图片引用（2026-12-09，与旧 artifact 桥并存）
+
+这一节覆盖旧文中“图片本体只进 OutputStore / VFS Image 内联 base64”的路径；旧 `artifact://`
+图片行为继续有效，但不再是新图片入站的唯一方式。
+
+- **入站引用**：`Entry.images`、`ContextItem.images`、`Agent.push(images=...)` /
+  `push_internal(images=...)`、`RealmHost.push(images=..., key=...)` 只接受 URI 字符串。
+  `RealmHost.push_internal` 还接受显式 `bucket` / `flags` / `auto` / `id`，供视频实时通知
+  固定走 `MAJOR + AUTO` 并绕过 Agile 裁决。
+- **消息形态**：有图片的 user 消息 content 是 `text` 块 + 私有
+  `{"type":"image_ref","uri":"<uri>"}` 块；没有图片时仍是纯字符串，历史格式不变。
+  bytes/data URL 不进入 ContextChannel、Inbox、事件帧、checkpoint 或审计记录。
+- **VFS 图片**：`read` 对 VFS `Image` 返回
+  `{"kind":"multimodal_tool_result","text":"...","image_refs":["<scheme>://..."]}`，
+  不返回 `images` data URL。`runtime/tools.py` 对纯 `image_refs` 直接透传，不调用
+  `OutputStore.put_multimodal`。真实磁盘路径的图片读取保持旧行为。
+- **execute 图片**：Python cell 的 `await toolMMOutput.put(base64)` 先经桥校验
+  （base64 / 大小 / 签名 / MIME / Pillow），每张写成内容为空的 image-only artifact；
+  execute 返回 `{"kind":"multimodal_tool_result","text":"<stdout/stderr>","image_refs":
+  ["artifact://<id>"]}`。ToolMessage 不出现 base64；图片与文本在同一请求期合并。
+- **请求期解析**：`MultimodalBridgeMiddleware.wrap_model_call/awrap_model_call` 在每次模型
+  请求前把 `image_ref` 块和 ToolMessage 的 `image_refs` 临时解析成 provider 可消费的
+  `image_url` 块；ToolMessage 所需的补充 HumanMessage 只存在于该次 request。解析使用
+  请求内缓存，不回写源消息/checkpoint，也不写 OutputStore。
+- **降级**：文件过期、删除或解码失败时，引用块替换为
+  `（图片已过期或不可读） <uri>` 文本块，原 segment 文本保留，回合继续。
+- **AUTO 原位更新**：同一 `input_id` 仍在 ContextChannel pending 时，文本与 images 原位替换、
+  队列位置不变；已物化的历史绝不改写，迟到 ASR 走无图片 ENVIRONMENT 补充。
+- **Agile**：普通 `Agent.push(images=...)` 经 gateway 时，`PushEntry`、pending 与 muted
+  摘要都保留 URI；没有图片时 payload 形状保持旧格式。
+- **压缩**：`image_ref` / `image_refs` 计入消息预算；摘要前替换为 `[图片: uri]`，不能被当成
+  未知 provider 块直接发送。
 
 ---
 
@@ -376,7 +411,11 @@ return HumanMessage(content=blocks,
     additional_kwargs={"_mm_bridge_generated": True, "_mm_bridge_source": source_key})
 ```
 
-一张可用图片都没有 → 返回 `None`（不注入；`ToolMessage` 已有描述文本）。统一产出 **OpenAI 风格** `{"type":"image_url"}` 块，Anthropic / Gemini 由各自 SDK 转换（→ `image/source`、→ `inline_data`），**不要手写各格式图片块**。桥接消息是**追加**的 `HumanMessage`（LangGraph `messages` 归约为 add），位于末尾、内部时间序升序。
+一张可用图片都没有 → 返回 `None`（不注入；`ToolMessage` 已有描述文本）。默认产出 **OpenAI 风格** `{"type":"image_url"}` 块，Anthropic / Gemini 由各自 SDK 转换（→ `image/source`、→ `inline_data`）。启用 Files API 时改由 provider transport 产出原生块：OpenAI Responses `input_image.file_id`、Anthropic `image.file_id`、Gemini `file.file_id`；`openai_chat` 没有图片 file_id，继续 inline。
+
+**Files API 时不设图片预算**：历史里的 `file_id` 原样复用，不按图片数量或请求体大小删图，避免无谓破坏 provider 的前缀缓存。只有 Files API 不可用（`file_api=false`、`openai_chat`、探测 404/405/403）时才按 provider 的 `max_request_bytes`（默认 64MB）兜底；每次真正删掉一张图都写 `WARNING`，并由 Agent 的 `CacheEpoch` 强制 +1。探测失败后同一进程后续请求按无 Files API 处理。
+
+桥接消息是**追加**的 `HumanMessage`（LangGraph `messages` 归约为 add），位于末尾、内部时间序升序。
 
 ### 5.5 硬约束
 

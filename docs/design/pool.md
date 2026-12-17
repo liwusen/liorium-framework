@@ -194,7 +194,7 @@ pool.stop()                                 # 反序逐会话
 | 图片 | 下载解密（AES-128-ECB）→ `Attachment(kind="image")`，随 `Inbound` 交给 Agent（`mm_bridge`） |
 | 文件 | 下载解密 → `Attachment(kind="file")`；保留 `file_name` / `len`，MIME 按文件名推断 |
 | 视频 | 下载解密 → `Attachment(kind="video")`；保留 `video_size` 元数据 |
-| 附件落地 | `deliver()`：图片写 Agent VFS `/uploads/...`（`mm_bridge` 用）；文件/音频/视频直接写磁盘 `<inbox_dir>/uploads/...`，**不进 VFS**，提示里给绝对路径 |
+| 附件落地 | `deliver()`：所有附件写磁盘 `<inbox_dir>/uploads/...`；图片以 `agent://uploads/...` 传给 `push(images=...)`（`mm_bridge` 用），文本里给同一路径；文件/音频/视频只给绝对磁盘路径。Agent 启动时把 `uploads/` 投影到 VFS `/uploads`，跨重启可读 |
 | 下载失败 | 单个 item 失败只回 `notice`（缺 `cryptography` 时同样降级），其余 item 继续 |
 | 群聊 | `group_id` 非空 ⇒ 丢弃 + debug 日志（官方类型有字段，插件不保证支持） |
 | 未知发送者 | 不在路由表 ⇒ 丢弃 + debug 日志，**不回任何消息** |

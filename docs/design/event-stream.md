@@ -39,7 +39,7 @@ LioriumAgent(..., batch_window: BatchWindow | None = None)   # None = inbox.py �
 |---|---|---|---|
 | `start()` | async | `None` | 起 realm / 建图 / 拉起 worker；**不调模型**；幂等；`close()` 后再 `start()` 抛 `TurnError` |
 | `close()` | async | `None` | 取消当前回合（发 `interrupted(close)`）/ 丢弃全部 pending（**不发帧**）/ 停 worker / 关 hub；幂等 |
-| `push(text, *, id, bucket=Bucket.MAJOR, flags=Flag.NONE, origin="user", timeout=None, context=())` | **同步** | `None` | 入队即返回；`id` 必填（流上唯一的关联键）；未 `start()` / 已 `close()` 抛 `TurnError`；`Flag.AUTO` + `Bucket.IMMEDIATE` 抛 `ValueError` |
+| `push(text, *, id, bucket=Bucket.MAJOR, flags=Flag.NONE, origin="user", timeout=None, context=(), images=())` | **同步** | `None` | 入队即返回；`id` 必填（流上唯一的关联键）；未 `start()` / 已 `close()` 抛 `TurnError`；`Flag.AUTO` + `Bucket.IMMEDIATE` 抛 `ValueError`；`images` 是 URI 引用，不是字节 |
 | `stream(*, ids=None)` | **同步** | `AsyncIterator[Event]`（实际是 `Subscription`） | 只构造订阅对象，**注册发生在 `__aiter__`**；可开多个、不回放（§6） |
 | `inject(items)` | **同步** | `None` | 直写 `ContextChannel`：不进 Inbox、不参与 bucket/timeout/合批、不发 `input` 帧、**永不打断** |
 | `interrupt(*, reason="user")` | async | `bool` | 取消当前回合，**队列保留**；没有在跑的回合返回 `False` |
@@ -83,7 +83,10 @@ LioriumAgent(..., batch_window: BatchWindow | None = None)   # None = inbox.py �
 | `DROPPABLE` | 2 | Inbox 深度 `>= QUEUE_MAX`（50）时立即丢弃，发 `input.dropped` |
 
 `AUTO` + `MAJOR` + 忙碌这条路径**不入 Inbox**（不占队列、不产生 pending、没有 `expired`），
-只发一条 `input(accepted)`，然后等安全点物化。
+只发一条 `input(accepted)`，然后等安全点物化。同一 `input_id` 仍在 ContextChannel pending 时，
+新的 `text` 与 `images` **原位替换**且不改变队列位置；一旦已物化，历史不可改写，迟到更新应改用
+无图片的 `ENVIRONMENT` 补充。`images` 是 `stream://` / `artifact://` 等 URI，消息里落成私有
+`image_ref` 块，由 `mm_bridge` 在模型请求期解析。
 
 ### 4.3 合批窗口（只对 `BATCHED` 生效）
 
@@ -109,7 +112,8 @@ deliver_at = min(first_at + max_age, max(first_at + min_age, last_at + quiet_gap
 **原位替换**旧条目：占据旧条目的队列位置（不挪队尾）；继承合批锚点 `first_at` / `last_at`
 （**不刷新** `last_at`，高频状态更新不会饿死批次）；`timeout` 从**本次 push 时刻**重新起算；
 bucket / flags 按新条目自己的走。已被消费（已物化）的 `id` 再次 push ⇒ 视为普通新条目，
-**不报错**（`delivered` 去重，不会重复发 `input.delivered`）。
+**不报错**（`delivered` 去重，不会重复发 `input.delivered`）。同 id 替换同时替换文本与
+`images`；若该 id 已进入 ContextChannel 但尚未物化，则原位替换而不追加。
 
 ### 4.5 `timeout` = 消费截止时间（惰性扫描）与 `QUEUE_MAX`
 

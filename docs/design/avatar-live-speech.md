@@ -137,8 +137,10 @@ CLI：`liorium-speech config show|set`、`doctor [--json]`；退出码 0 成功 
 ## 6. `VadProcessor`
 
 `NAME="VAD"`；silero-vad；512 samples @ 16 kHz，threshold 默认 0.5（`config["threshold"]`）。
-`invoke({"audio": bytes})` → `{"probability": float, "is_speech": bool}`。数据目录可用
-`config["data_dir"]` 覆盖。缺 torch/torchaudio 时 `setup`/`start` 抛带
+`invoke({"audio": bytes})` → `{"probability": float, "is_speech": bool}`。模型缓存位于
+Manager 传入的 `<ProcessorData>/VAD/setups/<fingerprint>/`（`ctx.data_dir`）；
+`VadProcessor.DATA_DIR` / `LIORIUM_PROCESSOR_DATA` 可重定位 ProcessorData 根，
+运行期 `threshold` 不参与 setup 指纹。缺 torch/torchaudio 时 `setup`/`start` 抛带
 `pip install 'liorium[vad]'` 的可操作错误；WS 连接保持并回降级帧，30s 退避重试。
 
 ## 7. `AvatarFrontend`

@@ -1,6 +1,6 @@
 # Liorium 文档中心
 
-Liorium 是可独立发布的 Agent 框架：`uv` workspace、25 个模块（`liorium.*`），发布时合并成
+Liorium 是可独立发布的 Agent 框架：`uv` workspace、26 个模块（`liorium.*`），发布时合并成
 **一个** PyPI 发行版 `liorium`。
 核心概念是 **Realm**（工具 + VFS 挂载 + 状态 + prompt 片段四件套）、**CacheEpoch**
 （缓存世代记账）、**`apply()` 差量热重载** 与 **回合边界 reconcile**。
@@ -33,7 +33,8 @@ graph LR
 | [根 README](../README.md) | 模块表、安装、最小 Agent 片段、CLI 用法与 10 条不变量 |
 | [GUIDE](GUIDE.md) | 安装 → 最小 Agent → 事件表 → 中断/注入 → 压缩与成本 → 多 Agent 并发，每段都能直接跑 |
 | [AGILE](AGILE.md) | Agile 模块入口；完整作者文档随包发布（运行时 `agent://docs/agile/AGILE.md`） |
-| [API](API.md) | 25 个模块全部公开名字的签名、默认值、异常与不变量 |
+| [STREAM](STREAM.md) | 视频理解：实时 `watch` / 离线 `process`、`stream://`、拼图/原帧、ASR、Windows 捕获与过期清理 |
+| [API](API.md) | 26 个模块全部公开名字的签名、默认值、异常与不变量 |
 | [MEMORY](MEMORY.md) | 记忆子系统：磁盘布局、旧接口映射、检索流水线、内存预算、偏差登记 |
 | [PUBLISHING](PUBLISHING.md) | Trusted Publishing：一个发行版 `liorium` 如何发到 PyPI（只需 1 条 publisher） |
 | [liorium-cli](../packages/liorium-cli/README.md) | 官方命令行 Agent：core 工具 + 记忆 + 技能 + 待办 + 子代理 + 流式渲染（工具全部来自 realm） |
@@ -82,7 +83,7 @@ graph LR
 | [plans/2026-11-14-agent-profile.md](plans/2026-11-14-agent-profile.md) | Agent Profile：JSON/Pydantic 装配配方、realm 自组装、模型池生命周期、CLI 取代 config（2026-11-14 定稿） |
 | [tests/test_architecture.py](../tests/test_architecture.py) | 架构守卫：依赖方向、禁词、命名空间包约定、禁止裸 `asyncio.create_task` |
 
-| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 25 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
+| [tests/test_distribution.py](../tests/test_distribution.py) | 发布形态守卫：force-include 覆盖 26 个模块、版本一致、根项目声明了成员包用到的全部依赖 |
 
 各模块的职责与最小示例见模块（workspace 包）README：
 [liorium-core](../packages/liorium-core/README.md) ·
@@ -105,6 +106,7 @@ graph LR
 [liorium-gateway](../packages/liorium-gateway/README.md) ·
 [liorium-processor](../packages/liorium-processor/README.md) ·
 [liorium-speech](../packages/liorium-speech/README.md) ·
+[liorium-video](../packages/liorium-video/README.md) ·
 [liorium-avatar-interact](../packages/liorium-avatar-interact/README.md) ·
 [liorium-monitor](../packages/liorium-monitor/README.md)。
 
@@ -122,7 +124,7 @@ graph LR
 | **Realm** | 一个能力的四件套：`tools()` + `mounts()` + 状态 + `prompt_fragment()`；Agent 的唯一扩展机制，能力包之间互不依赖；能力包可以 import `liorium.agent` 或更轻的 `liorium.realm_base`（2026-11-06 起）。契约与写作 API（`@realm_tool` / `save()` / `on_start`）在 `liorium-realm-base`（2026-11-07 从 agent 搬出，agent re-export 旧名字）。 | `packages/liorium-realm-base/src/liorium/realm_base/base.py` |
 | **RealmSpec** | spec 里的一个 realm 声明（`id` / `config` / `requires`）；`config` 进结构指纹，所以必须能被 canonical JSON 化（`params` 是只读别名）。 | `packages/liorium-agent/src/liorium/agent/spec.py` |
 | **CacheEpoch** | 缓存世代：**仅当** 工具 schema 集合或 system prompt 变化时 `+1`；只观测记账，不参与任何决策。 | `packages/liorium-agent/src/liorium/agent/status.py` |
-| **`apply()`** | 差量热重载：按 `part_fingerprints()` 只重建变化的部件（model / prompt / realms / toolsets / limits），失败保留旧部件并写进 `ApplyResult.failed`。 | `packages/liorium-agent/src/liorium/agent/agent.py` |
+| **`apply()`** | 差量热重载：按 `part_fingerprints()` 只重建变化的部件（model / prompt / realms / toolsets / limits / images），失败保留旧部件并写进 `ApplyResult.failed`。 | `packages/liorium-agent/src/liorium/agent/agent.py` |
 | **reconcile** | 回合边界的自动对账：`_reconcile_realms()` 让 realm 自报 `dirty()` 后刷新（重挂载 / 重取工具 / 必要时重建运行时）；失败只记日志，不炸回合（降级但可用）。spec 的变更不在这里做——一律显式 `apply()`（2026-11-08 删掉 `spec_provider()` 拉模式）。 | `packages/liorium-agent/src/liorium/agent/agent.py`（`_reconcile_realms`） |
 | **mount prefix** | VFS 挂载点，与 scheme 同名：`/skills` ⇔ `skills://`、`/memories` ⇔ `memories://`；`<scheme>://a/b` 等价于 `/<scheme>/a/b`，解析器不认识任何具体 scheme。 | `packages/liorium-vfs/src/liorium/vfs/node.py`、`packages/liorium-core/src/liorium/core/uri.py` |
 | **state_scope** | realm 状态的生命周期：`agent` 跨对话保留（`realm_state/<id>.json`），`conversation` 按 thread 分桶（`realm_state/<id>/conversation-<thread>.json`），`reset_dialog()` 清空后者。 | `packages/liorium-agent/src/liorium/agent/realm/manager.py` |

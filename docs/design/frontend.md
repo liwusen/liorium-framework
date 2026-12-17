@@ -147,7 +147,7 @@ class ConversationHandle:
 | 方法 | 实现 |
 |---|---|
 | `events(ids=…)` | `self._agent.stream(ids=ids)`，**不加任何中间层** |
-| `deliver()` | 图片写本 Agent 的 VFS（`/uploads/<message_id>/<name>`）；**非图片**（文件/音频/视频）直接写磁盘 `<inbox_dir>/uploads/<message_id>/<name>`，不进 VFS。文本末尾追加 `[附件] <uri>`（图片为 VFS 路径，其它为绝对磁盘路径），再 `agent.push(text, id=inbound.message_id, origin=...)`；返回该 id。`message_id` 就是事件流关联键（`input` 帧 / `start.inputs`） |
+| `deliver()` | 所有附件都写磁盘 `<inbox_dir>/uploads/<message_id>/<name>`；图片额外以 `agent://uploads/<message_id>/<name>` 传入 `agent.push(..., images=[...])`，由 `mm_bridge` 在请求期还原成图片块，文本里也留同一路径的指针；**非图片**（文件/音频/视频）文本里给绝对磁盘路径。Agent 启动时把 `uploads/` 投影到 VFS 的 `/uploads`，因此进程重启后图片仍可读。返回该 id。`message_id` 就是事件流关联键（`input` 帧 / `start.inputs`） |
 | `send_to_realm()` | `agent.send_to_realm(realm_id, name, data)`（`agent.py:726` 的既有语义：不进历史/事件流，同 realm 串行） |
 | `interrupt()` / `status()` | 直接转发 `agent.interrupt()` / `agent.status()` |
 | `reset_dialog()` / `compact()` | 转发 `agent.reset_dialog()` / `agent.compact_now()`（后者是 2026-11-19 新增的手动压缩入口，与自动压缩共用 `CompactMiddleware.force_compact`） |
@@ -233,11 +233,13 @@ class Attachment:
     meta: Mapping[str, Any] = {}
 ```
 
-图片入站由通道前端解密后随 `Inbound.attachments` 交给 `deliver()`：内容落在本 Agent VFS 的
-`/uploads/...`，回合文本里只留 `[附件] <uri>` 指针；模型用 `read` 工具读它时，`mm_bridge`
-再把图片还原成多模态块。**非图片**（文件 / 音频 / 视频）不进 VFS，直接落到 Agent 的
-`<inbox_dir>/uploads/...`，文本里给绝对路径。出站附件 v1 只由通道前端自己决定怎么发，
-桥原样透传。
+图片入站由通道前端解密后随 `Inbound.attachments` 交给 `deliver()`：内容落到 Agent 的
+`<inbox_dir>/uploads/<message_id>/<name>`（磁盘是真相源），同时以 `agent://uploads/...`
+引用传给 `push(images=...)`；`mm_bridge` 在请求期把引用还原成图片块，回合文本里也留
+`[附件] agent://uploads/...` 指针供模型显式 `read`。Agent 启动时把 `uploads/` 投影到
+VFS 的 `/uploads`，所以同一路径跨进程重启仍可读。**非图片**（文件 / 音频 / 视频）同样落
+`<inbox_dir>/uploads/...`，但不进图片引用，文本里给绝对磁盘路径。出站附件 v1 只由通道
+前端自己决定怎么发，桥原样透传。
 
 ## 6. 组合示例：只渲染小游戏的前端
 

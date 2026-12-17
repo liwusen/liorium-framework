@@ -27,6 +27,7 @@ graph TD
     speech["liorium-speech<br/>TTS/ASR provider / GPT-SoVITS"]
     avatar["liorium-avatar-interact<br/>AvatarRealm / VadProcessor / AvatarFrontend"]
     monitor["liorium-monitor<br/>MonitorRealm / MonitorFrontend / web/"]
+    video["liorium-video<br/>StreamRealm / SegmentStore / VideoProcessor / Screen"]
     agent["liorium-agent<br/>LioriumAgent / runtime / realm / scheduler"]
     cli["liorium-cli<br/>REPL / 斜杠命令 / 子代理事件"]
 
@@ -76,6 +77,12 @@ graph TD
     monitor --> realmbase
     monitor --> frontend
     monitor --> agent
+    video --> core
+    video --> vfs
+    video --> realmbase
+    video --> coretool
+    video --> proc
+    video --> speech
     cli --> agent
     cli --> provider
     cli --> profile
@@ -135,9 +142,22 @@ realm 类并校验其 `Config`，然后把一份声明编译成 `AgentSpec` + re
   不挂 VFS、不写 prompt 片段；长工具调用走 `ctx.spawn` job，VFS 操作即时执行。
 - `MonitorFrontend` 在 Gateway 下挂载 `/api/rpc` 与 `/ws`，直接订阅 `handle.events()`，
   维护有界环形缓冲（默认 2000 帧 / 64 MiB）；页面用 Vue 3 + `liorium-msg-render`
-  增量渲染回合，另提供原始 JSON 帧、工具 job 与 VFS 文件管理器。
+  增量渲染回合，另提供原始 JSON 帧、工具 job、VFS 文件管理器与只读 Stream 面板
+  （`stream.overview` / `stream.detail` 读 `stream://` 投影，展示 watch 状态、拼图、
+  时间轴、ASR / 声学、delivery 事件与 process manifest / summary）。
 - token 强制（cookie / Bearer / query），Origin 默认同源；cookie 按 `http_prefix` 收窄，
   多会话不会互相覆盖。Monitor 不默认启用，必须显式写进 profile 的 realms + frontends。
+
+2026-12-09 新增 `liorium-video`（视频理解能力包，第 26 个发行模块）：
+
+- `StreamRealm` 通过 `core.execute` 注册 `stream` 模块：`watch` 建立持续源、
+  `process` 同步处理有限文件；不提供热改参，改参必须先 `unwatch` 再新建。
+- 重计算都在独立的 `VIDEO` Processor 实例（`watch:<watch_id>`）；实时源单遍处理，
+  有限可 seek 文件离线两遍处理。结果写磁盘 SegmentStore，VFS 只读挂载 `stream://`。
+- 实时结果固定用 `MAJOR + AUTO` 的内部入站推送，图片以一等 `image_ref` 引用随消息入站；
+  模型调用前才解析 VFS 图片，图片字节不进 OutputStore、checkpoint 或事件帧。
+- 依赖方向固定为 `video -> core / vfs / realm_base / core_tool / processor / speech`；
+  `agent` 不认识 video，普通图片入站由 agent/core/realm-base 提供。
 
 浏览器侧是四个独立发布的 npm 库（`liorium-chat-ui` / `liorium-avatar-render` /
 `liorium-speech-web` / `liorium-msg-render`）与两个页面（`packages/liorium-avatar-interact/web/`、

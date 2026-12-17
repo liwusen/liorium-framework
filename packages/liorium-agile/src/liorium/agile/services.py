@@ -8,10 +8,10 @@ from __future__ import annotations
 
 import time
 from collections import deque
-from typing import TYPE_CHECKING, Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from liorium.core.log import get_logger
-from liorium.core.types import Text
 from liorium.vfs import VfsNode
 
 from .models import NodeView, decode_content, encode_content
@@ -91,7 +91,7 @@ def node_view(node: VfsNode, path: str, *, cache_strategy: str = "") -> NodeView
 class AgileServices:
     """worker RPC 的服务实现（一个 realm 一份）。"""
 
-    def __init__(self, runtime: "AgileRuntime") -> None:
+    def __init__(self, runtime: AgileRuntime) -> None:
         self.runtime = runtime
         self.log = get_logger("liorium.agile.services")
 
@@ -195,10 +195,14 @@ class AgileServices:
         name = str(params.get("name") or "").strip()
         if not name:
             raise ValueError("processor 需要非空 name")
+        instance_id = str(params.get("instance_id") or "").strip() or None
+        require_kwargs: dict[str, Any] = {"config": dict(params.get("config") or {}) or None}
+        if instance_id is not None:
+            require_kwargs["instance_id"] = instance_id
         lease = manager.require(
             name,
             requirer=f"agile:{self.runtime.name}",
-            config=dict(params.get("config") or {}) or None,
+            **require_kwargs,
         )
         try:
             await lease.acquire()
@@ -209,13 +213,38 @@ class AgileServices:
                 lease.release()
 
     async def _rpc_processor_status(self, params: dict[str, Any]) -> dict[str, Any]:
+        """查询 Processor 状态；多实例时必须显式/可判定，不再返回"碰巧第一个"。
+
+        - 传 ``instance_id``：只返回该实例（不存在 → ``state=unknown``）；
+        - 未传且只有一个实例：返回它（旧行为）；
+        - 未传但有多个实例：有 shared 时返回 shared（旧默认实例语义），
+          否则返回聚合 ``state=multiple`` + ``instances`` 列表。
+        """
         from liorium.processor import get_processor_manager
 
         name = str(params.get("name") or "").strip()
-        for item in get_processor_manager().status():
-            if str(item.get("name") or "") == name:
-                return dict(item)
-        return {"name": name, "state": "unknown"}
+        instance_id = str(params.get("instance_id") or "").strip() or None
+        rows = [
+            dict(item)
+            for item in get_processor_manager().status()
+            if str(item.get("name") or "") == name
+        ]
+        if not rows:
+            unknown: dict[str, Any] = {"name": name, "state": "unknown"}
+            if instance_id is not None:
+                unknown["instance_id"] = instance_id
+            return unknown
+        if instance_id is not None:
+            for row in rows:
+                if str(row.get("instance_id") or "shared") == instance_id:
+                    return row
+            return {"name": name, "instance_id": instance_id, "state": "unknown"}
+        if len(rows) == 1:
+            return rows[0]
+        for row in rows:
+            if str(row.get("instance_id") or "shared") == "shared":
+                return row
+        return {"name": name, "state": "multiple", "instances": rows}
 
 __all__ = [
     "AgileLogStore",

@@ -188,6 +188,61 @@ class ConfigEchoProcessor(Processor):
         return {"config": dict(ctx.config)}
 
 
+class StreamProcessor(Processor):
+    """流式长任务：有序产出、协作取消、setup 留痕。"""
+
+    NAME = "TEST_STREAM"
+    SETUP_TIMEOUT = 20.0
+    START_TIMEOUT = 20.0
+    STOP_TIMEOUT = 5.0
+    STREAM_QUEUE_SIZE = 4
+    STREAM_CANCEL_TIMEOUT = 5.0
+
+    def setup(self, ctx: ProcessorContext) -> None:
+        with (ctx.data_dir / "setup_runs.txt").open("a", encoding="utf-8") as fh:
+            fh.write("setup\n")
+
+    def start(self, ctx: ProcessorContext) -> None:
+        (ctx.data_dir / "pid.txt").write_text(str(os.getpid()), encoding="utf-8")
+
+    def invoke(self, ctx: ProcessorContext, data):
+        return {"config": dict(ctx.config), "pid": os.getpid()}
+
+    def invoke_stream(self, ctx: ProcessorContext, data, cancel):
+        count = int(data.get("count", 3))
+        delay = float(data.get("sleep", 0.0))
+        for index in range(count):
+            if cancel.is_set():
+                return
+            if delay > 0:
+                time.sleep(delay)
+            yield {"i": index, "tag": ctx.config.get("tag"), "pid": os.getpid()}
+
+
+class StubbornStreamProcessor(Processor):
+    """取消位不理会（模拟原生调用阻塞）：只能靠父进程超时后强制 kill。"""
+
+    NAME = "TEST_STREAM_STUBBORN"
+    SETUP_TIMEOUT = 20.0
+    START_TIMEOUT = 20.0
+    STOP_TIMEOUT = 5.0
+    STREAM_CANCEL_TIMEOUT = 0.3
+
+    def setup(self, ctx: ProcessorContext) -> None:
+        pass
+
+    def start(self, ctx: ProcessorContext) -> None:
+        (ctx.data_dir / "pid.txt").write_text(str(os.getpid()), encoding="utf-8")
+
+    def invoke(self, ctx: ProcessorContext, data):
+        return {"config": dict(ctx.config), "pid": os.getpid()}
+
+    def invoke_stream(self, ctx: ProcessorContext, data, cancel):
+        yield {"i": 0, "tag": ctx.config.get("tag")}
+        time.sleep(float(data.get("hold", 30.0)))  # 故意不看 cancel
+        yield {"i": 1, "tag": ctx.config.get("tag")}
+
+
 _SAMPLE_CLASSES = (
     EchoProcessor,
     FingerprintProcessor,
@@ -198,6 +253,8 @@ _SAMPLE_CLASSES = (
     CrashProcessor,
     SlowProcessor,
     ConfigEchoProcessor,
+    StreamProcessor,
+    StubbornStreamProcessor,
 )
 
 for _cls in _SAMPLE_CLASSES:

@@ -8,18 +8,28 @@ import logging
 import os
 import re
 import secrets
+import shutil
 import sys
 import time
 from collections import Counter, deque
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Awaitable, Callable
+from typing import Any
 
 import psutil
 
 from . import protocol as proto
 from . import settings
-from .base import Processor, read_setup_marker, resolve_data_dir
+from .base import (
+    SETUP_MARKER_NAME,
+    SETUPS_DIRNAME,
+    Processor,
+    read_setup_marker,
+    resolve_data_dir,
+    resolve_setup_dir,
+    write_setup_marker,
+)
 from .errors import (
     ProcessorConfigMismatchError,
     ProcessorCrashedError,
@@ -27,12 +37,17 @@ from .errors import (
     ProcessorFrameError,
     ProcessorInvokeError,
     ProcessorLeaseError,
-    ProcessorNotFoundError,
     ProcessorNotReadyError,
     ProcessorStartError,
     ProcessorTimeoutError,
 )
-from .registry import RegisteredProcessor, get_processor, list_processors, register_processor, unregister
+from .registry import (
+    RegisteredProcessor,
+    get_processor,
+    list_processors,
+    register_processor,
+    unregister,
+)
 from .registry import unregister_owner as registry_unregister_owner
 
 log = logging.getLogger("liorium.processor.manager")
@@ -47,6 +62,12 @@ STATE_STOPPING = "STOPPING"
 HANDSHAKE_TIMEOUT = 30.0
 #: terminate() 后等待退出的宽限期
 KILL_GRACE_SECONDS = 5.0
+#: 关闭握手 listener 后等待其排空的上限。
+#:
+#: 3.12+ 的 ``Server.wait_closed()`` 会等**所有活跃连接**关闭，而握手连接会被
+#: 长期复用为控制通道，同步等待必然挂死启动流程；因此 ``close()`` 之后只在后台
+#: 限时等待（连接结束时自然完成，超时就放弃），绝不阻塞 spawn/teardown。
+SERVER_CLOSE_TIMEOUT = 1.0
 #: worker 入口脚本（本文件同目录）
 WORKER_SCRIPT = Path(__file__).resolve().with_name("worker.py")
 
@@ -54,7 +75,7 @@ _LEVEL_NO = {"DEBUG": 10, "INFO": 20, "WARNING": 30, "WARN": 30, "ERROR": 40, "C
 _LEVEL_LINE_RE = re.compile(r"^(ERROR|WARN|WARNING|INFO|DEBUG|CRITICAL)\b[:：]?\s*", re.IGNORECASE)
 
 
-def _swallow(future: "asyncio.Future[Any]") -> None:
+def _swallow(future: asyncio.Future[Any]) -> None:
     """丢弃无人 await 的 future 异常，避免 "exception was never retrieved" 噪音。"""
     if not future.cancelled():
         future.exception()
@@ -65,10 +86,128 @@ class _InvokeJob:
 
     __slots__ = ("req_id", "data", "future")
 
-    def __init__(self, req_id: int, data: Any, future: "asyncio.Future[Any]") -> None:
+    def __init__(self, req_id: int, data: Any, future: asyncio.Future[Any]) -> None:
         self.req_id = req_id
         self.data = data
         self.future = future
+
+
+class _StreamEnd:
+    """父进程队列里的「流正常结束」哨兵。"""
+
+    __slots__ = ()
+
+
+_STREAM_END = _StreamEnd()
+
+
+class _StreamFailure:
+    """父进程队列里的「流失败」哨兵。"""
+
+    __slots__ = ("error",)
+
+    def __init__(self, error: BaseException) -> None:
+        self.error = error
+
+
+class _StreamState:
+    """一个在途流式请求的父进程侧状态（只在其所属事件循环上访问）。"""
+
+    __slots__ = ("req_id", "queue", "expected_sequence", "done", "aborted")
+
+    def __init__(
+        self,
+        req_id: int,
+        queue: asyncio.Queue[Any],
+        done: asyncio.Future[None],
+        aborted: asyncio.Event,
+    ) -> None:
+        self.req_id = req_id
+        self.queue = queue
+        self.expected_sequence = 0
+        self.done = done
+        self.aborted = aborted
+
+
+class _StreamCall:
+    """``ProcessorLease.invoke_stream()`` 返回的异步迭代器。
+
+    ``aclose()`` / 消费者任务被取消时先发 ``CancelOp`` 等协作退出；超过
+    ``STREAM_CANCEL_TIMEOUT`` 才强制 kill **该实例**的 worker（不影响其它实例）。
+    所有队列操作都在 worker 控制通道所属循环上执行（见 ``_on_own_loop``）。
+    """
+
+    def __init__(
+        self,
+        lease: ProcessorLease,
+        data: Any,
+        *,
+        cancel_timeout: float | None = None,
+    ) -> None:
+        self._lease = lease
+        self._handle = lease.handle
+        self._data = data
+        self._cancel_timeout = cancel_timeout
+        self._state: _StreamState | None = None
+        self._opened = False
+        self._closed = False
+
+    def __aiter__(self) -> _StreamCall:
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._closed:
+            raise StopAsyncIteration
+        self._lease._require_acquired("invoke_stream")
+        if self._state is None:
+            if self._opened:
+                raise StopAsyncIteration
+            self._opened = True
+            try:
+                self._state = await self._handle._on_own_loop(
+                    lambda: self._handle._open_stream(self._data)
+                )
+            except BaseException:
+                self._closed = True
+                raise
+        return await self._handle._on_own_loop(self._next_item)
+
+    async def _next_item(self) -> Any:
+        state = self._state
+        assert state is not None
+        try:
+            item = await state.queue.get()
+        except asyncio.CancelledError:
+            await asyncio.shield(
+                self._handle._cancel_stream(state, timeout=self._cancel_timeout)
+            )
+            self._closed = True
+            raise
+        if item is _STREAM_END:
+            self._closed = True
+            raise StopAsyncIteration
+        if isinstance(item, _StreamFailure):
+            self._closed = True
+            raise item.error
+        return item
+
+    async def aclose(self) -> None:
+        """关闭迭代器；未终结的流先协作取消，超时才 kill 该实例。"""
+        if self._closed:
+            return
+        self._closed = True
+        state = self._state
+        if state is None:
+            return
+        await self._handle._on_own_loop(
+            lambda: self._handle._cancel_stream(state, timeout=self._cancel_timeout)
+        )
+
+    async def __aenter__(self) -> _StreamCall:
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb) -> None:
+        await self.aclose()
 
 
 @dataclass
@@ -86,16 +225,22 @@ class ProcessorLease:
     """一次引用。``requirer`` 持有，支持 ``async with``。"""
 
     def __init__(
-        self, name: str, requirer: str, handle: "ProcessorHandle", config: dict[str, Any] | None
+        self,
+        name: str,
+        requirer: str,
+        handle: ProcessorHandle,
+        config: dict[str, Any] | None,
+        instance_id: str = "shared",
     ) -> None:
         self.name = str(name)
         self.requirer = str(requirer)
+        self.instance_id = str(instance_id)
         self.handle = handle
         self.config = dict(config or {})
         self._acquired = False
         self._released = False
 
-    async def acquire(self) -> "ProcessorLease":
+    async def acquire(self) -> ProcessorLease:
         """登记这次引用（触发启动）。重复 acquire / 已 release 后复用会报错。"""
         if self._released or self._acquired:
             raise ProcessorLeaseError(f"{self.name} 的 lease 只能 acquire 一次（requirer={self.requirer}）")
@@ -114,7 +259,7 @@ class ProcessorLease:
         self.handle.release_lease(self)
         self._released = True
 
-    async def __aenter__(self) -> "ProcessorLease":
+    async def __aenter__(self) -> ProcessorLease:
         return await self.acquire()
 
     async def __aexit__(self, exc_type, exc, tb) -> None:
@@ -129,6 +274,17 @@ class ProcessorLease:
         """一次计算调用（FIFO 串行）。"""
         self._require_acquired("invoke")
         return await self.handle.invoke(data, timeout=timeout)
+
+    def invoke_stream(
+        self, data: Any, *, cancel_timeout: float | None = None
+    ) -> _StreamCall:
+        """一次流式调用；返回的异步迭代器按序产出 item。
+
+        ``async for item in lease.invoke_stream(...)``；提前结束请用 ``aclose()``
+        （或 ``async with``），否则流式任务会继续在 worker 里跑。
+        """
+        self._require_acquired("invoke_stream")
+        return _StreamCall(self, data, cancel_timeout=cancel_timeout)
 
     async def get_log(self, level: str | None = None, limit: int | None = None) -> list[dict[str, Any]]:
         """读该 Processor 的日志（最新在前）。"""
@@ -145,9 +301,14 @@ class ProcessorHandle:
     """某个 Processor 的运行时状态对象（按名字单例，归 ProcessorManager 所有）。"""
 
     def __init__(
-        self, name: str, entry: RegisteredProcessor, manager: "ProcessorManager | None" = None
+        self,
+        name: str,
+        entry: RegisteredProcessor,
+        manager: ProcessorManager | None = None,
+        instance_id: str = "shared",
     ) -> None:
         self.name = str(name)
+        self.instance_id = str(instance_id)
         self.entry = entry
         self._manager = manager  # 用于把跨循环的调用切回 worker 所在循环（见 _on_own_loop）
         self.state = STATE_STOPPED
@@ -156,33 +317,41 @@ class ProcessorHandle:
         self.pid: int | None = None
         self.config: dict[str, Any] = {}
         self.fingerprint: str | None = None
+        self.setup_dir: Path | None = None
         self.started_at: float | None = None
         self.idle_since: float | None = None
         self.invokes_total = 0
         self.invokes_failed = 0
         self.invokes_cancelled = 0
         self.last_invoke_seconds: float | None = None
+        self.streams_total = 0
+        self.streams_failed = 0
+        self.streams_cancelled = 0
         self.leases: list[ProcessorLease] = []
         self.logs: deque[dict[str, Any]] = deque(maxlen=max(1, int(entry.cls.LOG_BUFFER)))
-        self._log = logging.getLogger(f"liorium.processor.{self.name}")
+        self._log = logging.getLogger(f"liorium.processor.{self.name}.{self.instance_id}")
 
         self._proc: asyncio.subprocess.Process | None = None
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._server: asyncio.AbstractServer | None = None
         self._token = ""
-        self._connected: "asyncio.Future[bool] | None" = None
-        self._start_result: "asyncio.Future[None] | None" = None
+        self._connected: asyncio.Future[bool] | None = None
+        self._start_result: asyncio.Future[None] | None = None
         self._start_task: asyncio.Task | None = None
         self._stop_task: asyncio.Task | None = None
         self._cleanup_task: asyncio.Task | None = None
         self._reader_task: asyncio.Task | None = None
         self._stdio_tasks: list[asyncio.Task] = []
+        self._server_wait_tasks: set[asyncio.Task] = set()
         self._pump_task: asyncio.Task | None = None
         self._queue: asyncio.Queue[_InvokeJob] | None = None
-        self._pending: dict[int, "asyncio.Future[Any]"] = {}
+        self._pending: dict[int, asyncio.Future[Any]] = {}
+        self._streams: dict[int, _StreamState] = {}
         self._next_req_id = 1
         self._state_event = asyncio.Event()
+        self._fallback_setup_locks: dict[str, asyncio.Lock] = {}
+
 
     # ── 状态 ──────────────────────────────────────────────
 
@@ -213,8 +382,8 @@ class ProcessorHandle:
 
     @property
     def busy(self) -> bool:
-        """是否有在途或排队的 invoke（prune 空闲判定用）。"""
-        if self._pending:
+        """是否有在途/排队的 invoke 或流式请求（prune 空闲判定用）。"""
+        if self._pending or self._streams:
             return True
         return self._queue is not None and not self._queue.empty()
 
@@ -223,6 +392,7 @@ class ProcessorHandle:
         now = time.time()
         return {
             "name": self.name,
+            "instance_id": self.instance_id,
             "owner": self.entry.owner,
             "state": self.state,
             "phase": self.phase,
@@ -232,9 +402,14 @@ class ProcessorHandle:
             "refcount": self.refcount,
             "holders": self.holders,
             "queue_depth": self._queue.qsize() if self._queue is not None else 0,
+            "streams_active": len(self._streams),
+            "streams_total": self.streams_total,
+            "streams_failed": self.streams_failed,
+            "streams_cancelled": self.streams_cancelled,
             "idle_seconds": (now - self.idle_since) if self.idle_since is not None else None,
             "uptime_seconds": (now - self.started_at) if self.started_at is not None else None,
             "setup_done": self._setup_done(),
+            "setup_dir": str(self._setup_dir()),
             "fingerprint": self.fingerprint,
             "config": dict(self.config),
             "invokes_total": self.invokes_total,
@@ -297,10 +472,58 @@ class ProcessorHandle:
     def _fingerprint(self) -> str:
         return str(self.entry.cls().setup_fingerprint(dict(self.config)))
 
+    def _setup_dir(self) -> Path:
+        """该实例 setup 指纹专属目录（``<ProcessorData>/setups/<safe fingerprint>``）。"""
+        if self.setup_dir is not None and self.fingerprint is not None:
+            return self.setup_dir
+        fingerprint = self.fingerprint or self._fingerprint()
+        return resolve_setup_dir(self.name, self.entry.cls.DATA_DIR, fingerprint)
+
     def _needs_setup(self) -> bool:
-        data_dir = resolve_data_dir(self.name, self.entry.cls.DATA_DIR)
-        marker = read_setup_marker(data_dir)
-        return str(marker.get("fingerprint") or "") != self._fingerprint()
+        marker = read_setup_marker(self._setup_dir())
+        return str(marker.get("fingerprint") or "") != str(self.fingerprint or self._fingerprint())
+
+    def _setup_lock(self, setup_dir: Path) -> asyncio.Lock:
+        """同一指纹的 setup 串行化；不同指纹互不等待。"""
+        manager = self._manager
+        if manager is not None:
+            return manager.setup_lock(setup_dir)
+        key = str(setup_dir)
+        lock = self._fallback_setup_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._fallback_setup_locks[key] = lock
+        return lock
+
+    def _migrate_legacy_setup(self, setup_dir: Path) -> bool:
+        """把旧布局（ProcessorData 根目录）搬进指纹目录——**仅当 marker 校验通过**。
+
+        无法证明匹配的旧目录一律不复用：宁可重跑 setup，也不把别的配置的模型当自己的。
+        """
+        legacy = resolve_data_dir(self.name, self.entry.cls.DATA_DIR)
+        if legacy == setup_dir or setup_dir.exists():
+            return False
+        marker = read_setup_marker(legacy)
+        if str(marker.get("fingerprint") or "") != str(self.fingerprint or ""):
+            return False
+        setup_dir.mkdir(parents=True, exist_ok=True)
+        for entry in legacy.iterdir():
+            if entry.name in (SETUP_MARKER_NAME, SETUPS_DIRNAME):
+                continue
+            target = setup_dir / entry.name
+            if target.exists():
+                continue
+            try:
+                shutil.move(str(entry), str(target))
+            except OSError as exc:  # noqa: BLE001 - 单个条目迁移失败只记日志
+                log.warning(
+                    "Processor %s[%s] 迁移 %s 失败: %s", self.name, self.instance_id, entry, exc
+                )
+        write_setup_marker(setup_dir, str(self.fingerprint))
+        log.info(
+            "Processor %s[%s] 旧 setup 目录已迁移到 %s", self.name, self.instance_id, setup_dir
+        )
+        return True
 
     # ── 启动 ──────────────────────────────────────────────
 
@@ -357,7 +580,7 @@ class ProcessorHandle:
                 )
             try:
                 await asyncio.wait_for(event.wait(), remaining)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 raise ProcessorTimeoutError(
                     f"等待 {self.name} 就绪超时（{timeout}s）", phase="wait_until_ready"
                 ) from None
@@ -371,32 +594,46 @@ class ProcessorHandle:
             await asyncio.shield(cleanup)
         self.last_error = None
         self.phase = None
-        data_dir = resolve_data_dir(self.name, cls.DATA_DIR)
         self.fingerprint = self._fingerprint()
-        run_setup = self._needs_setup()
+        setup_dir = resolve_setup_dir(self.name, cls.DATA_DIR, self.fingerprint)
+        self.setup_dir = setup_dir
         try:
-            await self._spawn_worker()
-            await self._await_start(run_setup, cls, data_dir)
+            # 同指纹串行、异指纹并行：拿到锁之后必须重新判定 marker，
+            # 否则并发启动的第二个实例会把已经完成的 setup 再跑一遍。
+            async with self._setup_lock(setup_dir):
+                run_setup = self._needs_setup()
+                if run_setup and self._migrate_legacy_setup(setup_dir):
+                    run_setup = self._needs_setup()
+                await self._spawn_worker()
+                await self._await_start(run_setup, cls, setup_dir)
         except ProcessorError as exc:
             self.last_error = str(exc)
             await self._kill_worker()
             raise
         except Exception as exc:  # noqa: BLE001
-            message = f"{self.name} 启动失败: {exc}"
+            message = f"{self.name}[{self.instance_id}] 启动失败: {exc}"
             self.last_error = message
             await self._kill_worker()
             raise ProcessorStartError(message, last_error=message, logs=self._log_tail()) from exc
         self.started_at = time.time()
         self.idle_since = None if self.refcount else time.time()
         self._set_state(STATE_ACTIVE)
-        log.info("Processor %s 已就绪（pid=%s, setup_ran=%s）", self.name, self.pid, run_setup)
+        log.info(
+            "Processor %s[%s] 已就绪（pid=%s, setup_ran=%s）",
+            self.name,
+            self.instance_id,
+            self.pid,
+            run_setup,
+        )
 
-    async def _await_start(self, run_setup: bool, cls: type[Processor], data_dir: Path) -> None:
+    async def _await_start(self, run_setup: bool, cls: type[Processor], setup_dir: Path) -> None:
         loop = asyncio.get_running_loop()
         self._start_result = loop.create_future()
         self._start_result.add_done_callback(_swallow)  # 超时路径下没人 await，别刷噪音
         await self._send(
-            proto.StartOp(run_setup=run_setup, config=dict(self.config), data_dir=str(data_dir))
+            proto.StartOp(
+                run_setup=run_setup, config=dict(self.config), data_dir=str(setup_dir)
+            )
         )
         if run_setup:
             await self._wait_for(
@@ -424,7 +661,7 @@ class ProcessorHandle:
                 raise ProcessorTimeoutError(f"{self.name} {phase} 超时（{timeout}s）", phase=phase)
             try:
                 await asyncio.wait_for(event.wait(), remaining)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 raise ProcessorTimeoutError(f"{self.name} {phase} 超时（{timeout}s）", phase=phase) from None
 
     async def _on_worker_connect(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -486,7 +723,7 @@ class ProcessorHandle:
 
         try:
             await asyncio.wait_for(self._connected, timeout=HANDSHAKE_TIMEOUT)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise ProcessorStartError(
                 f"{self.name} 握手超时（{HANDSHAKE_TIMEOUT}s）：{await self._drain_child_output()}",
                 last_error="handshake timeout",
@@ -495,7 +732,7 @@ class ProcessorHandle:
         assert self._reader is not None
         try:
             first = await asyncio.wait_for(proto.recv_frame(self._reader), timeout=HANDSHAKE_TIMEOUT)
-        except (asyncio.TimeoutError, asyncio.IncompleteReadError) as exc:
+        except (TimeoutError, asyncio.IncompleteReadError) as exc:
             raise ProcessorStartError(
                 f"{self.name} 握手帧读取失败: {exc}\n{await self._drain_child_output()}",
                 logs=self._log_tail(),
@@ -534,7 +771,7 @@ class ProcessorHandle:
             proc.terminate()
             try:
                 await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_SECONDS)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 proc.kill()
                 try:
                     await proc.wait()
@@ -565,15 +802,77 @@ class ProcessorHandle:
         return output
 
     async def _close_server(self) -> None:
+        """关闭握手 listener，但**绝不同步等待**活跃连接结束。
+
+        Python 3.12 起 ``Server.wait_closed()`` 会等所有活跃连接关闭；这里唯一的
+        连接会被复用为控制通道（直到 worker 退出），同步等待会让 ``_spawn_worker``
+        永久挂起。``close()`` 已经停止 accept，排空交给后台限时等待。
+        """
         server = self._server
         self._server = None
         if server is None:
             return
         server.close()
+        self._detach_server_wait(server)
+
+    def _detach_server_wait(self, server: asyncio.AbstractServer) -> None:
+        """后台等待 listener 排空（有界）；异常/超时只记日志，不影响 spawn/teardown。"""
+
+        async def _wait() -> None:
+            try:
+                await asyncio.wait_for(server.wait_closed(), timeout=SERVER_CLOSE_TIMEOUT)
+            except TimeoutError:
+                log.debug(
+                    "Processor %s[%s] 握手 listener 仍有活跃连接，放弃等待排空",
+                    self.name,
+                    self.instance_id,
+                )
+            except Exception as exc:  # noqa: BLE001 - 关闭 listener 失败不影响后续
+                log.debug(
+                    "Processor %s[%s] 等待 listener 关闭失败: %s",
+                    self.name,
+                    self.instance_id,
+                    exc,
+                )
+
+        waiter = asyncio.create_task(_wait())
+        self._server_wait_tasks.add(waiter)
+        waiter.add_done_callback(self._server_wait_tasks.discard)
+
+    async def _close_server_waiters(self) -> None:
+        """收尾：取消尚未完成的 listener 排空等待（连接已关时通常早已完成）。"""
+        waiters = list(self._server_wait_tasks)
+        self._server_wait_tasks.clear()
+        for waiter in waiters:
+            waiter.cancel()
+        for waiter in waiters:
+            try:
+                await waiter
+            except asyncio.CancelledError:
+                pass
+            except Exception:  # noqa: BLE001 - 收尾阶段不因等待任务异常中断
+                pass
+
+    def _close_worker_pipes(self) -> None:
+        """关闭子进程 stdout/stderr 管道句柄（transport 是唯一持有者）。
+
+        正常情况下 ``proc.wait()`` 已让 transport 关闭管道；这里显式关闭是为了
+        在回收路径（进程迟迟不退、或 spawn 只完成一半）也不留下未关闭的日志管道。
+        transport.close() 对已退出的进程是幂等的，对仍在跑的进程会顺手 kill。
+        """
+        proc = self._proc
+        transport = getattr(proc, "_transport", None) if proc is not None else None
+        if transport is None:
+            return
         try:
-            await server.wait_closed()
-        except Exception:  # noqa: BLE001 - 关闭 listener 失败不影响后续
-            pass
+            transport.close()
+        except Exception as exc:  # noqa: BLE001 - 关闭管道失败不影响回收
+            log.debug(
+                "Processor %s[%s] 关闭子进程日志管道失败: %s",
+                self.name,
+                self.instance_id,
+                exc,
+            )
 
     async def _send(self, obj: Any) -> None:
         writer = self._writer
@@ -593,7 +892,7 @@ class ProcessorHandle:
         assert reader is not None
         try:
             while True:
-                self._dispatch(await proto.recv_frame(reader))
+                await self._dispatch(await proto.recv_frame(reader))
         except asyncio.CancelledError:
             raise
         except asyncio.IncompleteReadError:
@@ -609,7 +908,7 @@ class ProcessorHandle:
             if self.state not in (STATE_STOPPING, STATE_STOPPED):
                 await self._on_worker_gone()
 
-    def _dispatch(self, frame: Any) -> None:
+    async def _dispatch(self, frame: Any) -> None:
         if isinstance(frame, proto.Phase):
             self.phase = str(frame.phase)
             self._set_state(STATE_SETTING_UP if self.phase == "setting_up" else STATE_STARTING)
@@ -625,34 +924,87 @@ class ProcessorHandle:
                 self._record_log("ERROR", line, "ctx")
             self._resolve_start(
                 ProcessorStartError(
-                    f"{self.name} {info.type}: {info.message}",
+                    f"{self.name}[{self.instance_id}] {info.type}: {info.message}",
                     last_error=info.message,
                     logs=self._log_tail(),
                 )
             )
             return
         if isinstance(frame, proto.Result):
-            pending = self._pending.pop(int(frame.req_id), None)
-            if pending is None or pending.done():
+            req_id = int(frame.req_id)
+            pending = self._pending.pop(req_id, None)
+            if pending is not None:
+                if pending.done():
+                    return
+                if frame.ok:
+                    pending.set_result(frame.value)
+                else:
+                    pending.set_exception(self._invoke_error(frame))
                 return
-            if frame.ok:
-                pending.set_result(frame.value)
-            else:
-                info = frame.error
-                error_type = info.type if info is not None else "ProcessorError"
-                message = info.message if info is not None else "未知错误"
-                pending.set_exception(
-                    ProcessorInvokeError(
-                        f"{self.name} invoke 失败: {error_type}: {message}",
-                        error_type=error_type,
-                        traceback_text=(info.traceback if info is not None else ""),
+            state = self._streams.get(req_id)
+            if state is not None:
+                # 流式请求的失败/取消应答走结构化 Result，不再期待 StreamDone。
+                if frame.ok:
+                    error: BaseException = ProcessorFrameError(
+                        f"{self.name}[{self.instance_id}] 流式请求 #{req_id} 收到非法的 Result(ok=True)"
                     )
+                    await self._send_cancel(req_id)
+                elif frame.error is not None and frame.error.type == "ProcessorCancelledError":
+                    self.streams_cancelled += 1
+                    await self._fail_stream(
+                        state,
+                        ProcessorInvokeError(
+                            f"{self.name}[{self.instance_id}] 流式请求已被取消",
+                            error_type=frame.error.type,
+                            traceback_text=frame.error.traceback,
+                        ),
+                        failed=False,
+                    )
+                    return
+                else:
+                    error = self._invoke_error(frame)
+                await self._fail_stream(state, error)
+            return
+        if isinstance(frame, proto.StreamItem):
+            state = self._streams.get(int(frame.req_id))
+            if state is None:
+                return  # 已取消/已终止请求的迟到帧：丢弃，不影响别的请求
+            if state.aborted.is_set():
+                return
+            if int(frame.sequence) != state.expected_sequence:
+                error = ProcessorFrameError(
+                    f"{self.name}[{self.instance_id}] 流式 item 序号不连续："
+                    f"期望 {state.expected_sequence}，收到 {frame.sequence}"
                 )
+                self._record_log("ERROR", str(error), "stderr")
+                await self._send_cancel(state.req_id)
+                await self._fail_stream(state, error)
+                return
+            state.expected_sequence += 1
+            await self._feed_stream(state, frame.value)
+            return
+        if isinstance(frame, proto.StreamDone):
+            state = self._streams.pop(int(frame.req_id), None)
+            if state is None:
+                return
+            await self._feed_stream(state, _STREAM_END)
+            if not state.done.done():
+                state.done.set_result(None)
             return
         if isinstance(frame, proto.LogMsg):
             self._record_log(frame.level, frame.message, frame.source, ts=frame.ts)
             return
-        log.warning("Processor %s 收到未知帧: %r", self.name, frame)
+        log.warning("Processor %s[%s] 收到未知帧: %r", self.name, self.instance_id, frame)
+
+    def _invoke_error(self, frame: proto.Result) -> ProcessorInvokeError:
+        info = frame.error
+        error_type = info.type if info is not None else "ProcessorError"
+        message = info.message if info is not None else "未知错误"
+        return ProcessorInvokeError(
+            f"{self.name}[{self.instance_id}] invoke 失败: {error_type}: {message}",
+            error_type=error_type,
+            traceback_text=(info.traceback if info is not None else ""),
+        )
 
     def _resolve_start(self, exc: ProcessorStartError | None = None) -> None:
         future = self._start_result
@@ -701,13 +1053,12 @@ class ProcessorHandle:
         assert self._queue is not None
         self._queue.put_nowait(job)
 
-        started = loop.time()
         try:
             if limit:
                 result = await asyncio.wait_for(asyncio.shield(job.future), float(limit))
             else:
                 result = await asyncio.shield(job.future)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self.last_error = f"invoke 超时（{limit}s）"
             log.error("Processor %s %s，回收 worker", self.name, self.last_error)
             await self._kill_worker()
@@ -748,9 +1099,141 @@ class ProcessorHandle:
                     log.debug("Processor %s invoke #%d 失败: %s", self.name, job.req_id, exc)
             finally:
                 self._pending.pop(job.req_id, None)
-                if self.refcount == 0 and queue.empty() and self.state == STATE_ACTIVE:
+                idle = queue.empty() and not self._streams
+                if self.refcount == 0 and idle and self.state == STATE_ACTIVE:
                     # 空闲计时统一用 time.time()（prune/status 也用它算差值，别混 loop.time()）
                     self.idle_since = time.time()
+
+    # ── 流式调用 ──────────────────────────────────────────
+
+    async def _open_stream(self, data: Any) -> _StreamState:
+        """登记一个流式请求并下发 ``InvokeOp(stream=True)``（在 worker 循环上执行）。"""
+        if self.state != STATE_ACTIVE:
+            raise ProcessorNotReadyError(
+                f"{self.name}[{self.instance_id}] 当前状态 {self.state}，不能 invoke_stream"
+            )
+        loop = asyncio.get_running_loop()
+        req_id = self._next_req_id
+        self._next_req_id += 1
+        size = max(1, int(self.entry.cls.STREAM_QUEUE_SIZE))
+        state = _StreamState(
+            req_id=req_id,
+            queue=asyncio.Queue(maxsize=size),
+            done=loop.create_future(),
+            aborted=asyncio.Event(),
+        )
+        self._streams[req_id] = state
+        self.streams_total += 1
+        self.idle_since = None
+        try:
+            await self._send(proto.InvokeOp(req_id=req_id, data=data, stream=True))
+        except asyncio.CancelledError:
+            # 请求可能已经部分/完整发出：登记已撤销，再尽力让 worker 停掉那条流。
+            self._streams.pop(req_id, None)
+            if not state.done.done():
+                state.done.set_result(None)
+            await asyncio.shield(self._send_cancel(req_id))
+            raise
+        except BaseException:
+            self._streams.pop(req_id, None)
+            if not state.done.done():
+                state.done.set_result(None)
+            raise
+        return state
+
+    async def _feed_stream(self, state: _StreamState, item: Any) -> None:
+        """往有界队列投递；队列满时施加背压，但随时可被取消唤醒。"""
+        if state.aborted.is_set() or state.done.done():
+            return
+        try:
+            state.queue.put_nowait(item)
+            return
+        except asyncio.QueueFull:
+            pass
+        putter = asyncio.create_task(state.queue.put(item))
+        aborted = asyncio.create_task(state.aborted.wait())
+        try:
+            await asyncio.wait({putter, aborted}, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            aborted.cancel()
+            if not putter.done():
+                putter.cancel()
+            for task in (putter, aborted):
+                try:
+                    await task
+                except (asyncio.CancelledError, Exception):  # noqa: BLE001 - 收尾不影响主流程
+                    pass
+
+    def _drain_stream(self, state: _StreamState) -> None:
+        while True:
+            try:
+                state.queue.get_nowait()
+            except asyncio.QueueEmpty:
+                return
+
+    async def _fail_stream(
+        self, state: _StreamState, error: BaseException, *, failed: bool = True
+    ) -> None:
+        """终止一个流：让等待中的消费者立刻拿到异常。"""
+        self._streams.pop(state.req_id, None)
+        if failed:
+            self.streams_failed += 1
+        if not state.aborted.is_set():
+            await self._feed_stream(state, _StreamFailure(error))
+        if not state.done.done():
+            state.done.set_result(None)
+
+    def _fail_streams(self, exc: BaseException) -> None:
+        """worker 停止/崩溃时同步失败全部流（消费者马上醒）。"""
+        for state in list(self._streams.values()):
+            self._streams.pop(state.req_id, None)
+            state.aborted.set()
+            self._drain_stream(state)
+            try:
+                state.queue.put_nowait(_StreamFailure(exc))
+            except asyncio.QueueFull:  # pragma: no cover - 刚清空过，理论上不会满
+                pass
+            if not state.done.done():
+                state.done.set_result(None)
+
+    async def _send_cancel(self, req_id: int) -> None:
+        """尽力发送 CancelOp；通道已断时由超时/停止路径兜底。"""
+        if self.state != STATE_ACTIVE or self._writer is None or self._writer.is_closing():
+            return
+        try:
+            await self._send(proto.CancelOp(req_id=req_id))
+        except ProcessorError as exc:  # noqa: BLE001 - 取消是尽力而为
+            log.debug("Processor %s[%s] 发送 CancelOp 失败: %s", self.name, self.instance_id, exc)
+
+    async def _cancel_stream(self, state: _StreamState, *, timeout: float | None = None) -> None:
+        """先协作取消；``STREAM_CANCEL_TIMEOUT`` 内没退出才 kill **本实例**的 worker。"""
+        if state.done.done() and state.req_id not in self._streams:
+            return
+        limit = float(timeout if timeout is not None else self.entry.cls.STREAM_CANCEL_TIMEOUT)
+        state.aborted.set()
+        self._drain_stream(state)
+        tracked = state.req_id in self._streams
+        if tracked:
+            await self._send_cancel(state.req_id)
+        if tracked and not state.done.done():
+            try:
+                await asyncio.wait_for(asyncio.shield(state.done), limit)
+            except TimeoutError:
+                self.streams_cancelled += 1
+                message = f"流式取消超时（{limit:g}s）"
+                self.last_error = f"{self.last_error}；{message}" if self.last_error else message
+                log.error(
+                    "Processor %s[%s] %s，强制回收该实例 worker（pid=%s）",
+                    self.name,
+                    self.instance_id,
+                    message,
+                    self.pid,
+                )
+                await self._kill_worker()
+                return
+        self._streams.pop(state.req_id, None)
+        if not state.done.done():
+            state.done.set_result(None)
 
     # ── 引用计数 ──────────────────────────────────────────
 
@@ -790,7 +1273,8 @@ class ProcessorHandle:
             self.leases.remove(lease)
         except ValueError as exc:
             raise ProcessorLeaseError(f"{self.name} 的 lease 不属于该 handle") from exc
-        if self.refcount == 0 and (self._queue is None or self._queue.empty()) and self.state == STATE_ACTIVE:
+        idle = (self._queue is None or self._queue.empty()) and not self._streams
+        if self.refcount == 0 and idle and self.state == STATE_ACTIVE:
             self.idle_since = time.time()
 
     # ── 停止 ──────────────────────────────────────────────
@@ -826,12 +1310,12 @@ class ProcessorHandle:
             if proc is not None and proc.returncode is None:
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_SECONDS)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     log.warning("Processor %s 未按时退出，terminate()", self.name)
                     proc.terminate()
                     try:
                         await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_SECONDS)
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         log.warning("Processor %s 仍未退出，kill()", self.name)
                         proc.kill()
                         await proc.wait()
@@ -848,7 +1332,7 @@ class ProcessorHandle:
             try:
                 proc.terminate()
                 await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_SECONDS)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 proc.kill()
                 try:
                     await proc.wait()
@@ -860,7 +1344,7 @@ class ProcessorHandle:
         await self._teardown()
 
     def _fail_pending(self, exc: ProcessorError) -> None:
-        """让在途**与仍在队列里**的请求都失败。
+        """让在途**与仍在队列里**的请求、以及全部流式请求都失败。
 
         pump 从 ``queue.get()`` 到登记进 ``_pending`` 之间不让出控制权，因此队列里的
         job 要么在这里失败、要么由 pump 处理，不会被两头都漏掉。
@@ -870,6 +1354,7 @@ class ProcessorHandle:
         for _req_id, future in pending:
             if not future.done():
                 future.set_exception(exc)
+        self._fail_streams(exc)
         queue = self._queue
         if queue is not None:
             while True:
@@ -900,11 +1385,19 @@ class ProcessorHandle:
             except Exception:  # noqa: BLE001
                 pass
         await self._close_server()
+        await self._close_server_waiters()
+        self._close_worker_pipes()
         self._proc = None
         self._reader = None
         self._writer = None
         self._queue = None
         self._pending.clear()
+        for state in list(self._streams.values()):
+            state.aborted.set()
+            self._drain_stream(state)
+            if not state.done.done():
+                state.done.set_result(None)
+        self._streams.clear()
         self._pump_task = None
         self._reader_task = None
         self._stdio_tasks = []
@@ -928,7 +1421,7 @@ class ProcessorHandle:
             if proc.returncode is None:
                 try:
                     await asyncio.wait_for(proc.wait(), timeout=KILL_GRACE_SECONDS)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     pass
             exit_code = proc.returncode
         reason = f"worker exited with code {exit_code}" if exit_code is not None else "worker 连接中断"
@@ -951,8 +1444,9 @@ class ProcessorManager:
     """全部 Processor 的注册表入口、状态查询与回收开关。"""
 
     def __init__(self) -> None:
-        self._handles: dict[str, ProcessorHandle] = {}
+        self._handles: dict[tuple[str, str], ProcessorHandle] = {}
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._setup_locks: dict[str, asyncio.Lock] = {}
 
     def bind_loop(self, loop: asyncio.AbstractEventLoop | None = None) -> None:
         """登记 worker 控制通道所在的事件循环（宿主启动时调用；未登记时首次调用者胜出）。
@@ -966,34 +1460,61 @@ class ProcessorManager:
         """已登记的事件循环（未登记为 None）。"""
         return self._loop
 
-    def handle(self, name: str) -> ProcessorHandle:
-        """取 handle（按需创建）。名字未注册抛 ``ProcessorNotFoundError``。"""
+    def setup_lock(self, setup_dir: Path) -> asyncio.Lock:
+        """某 setup 目录的启动锁：同指纹串行，异指纹互不等待。"""
+        key = str(setup_dir)
+        lock = self._setup_locks.get(key)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._setup_locks[key] = lock
+        return lock
+
+    def _instances(self, name: str) -> list[ProcessorHandle]:
+        return [handle for (proc_name, _), handle in self._handles.items() if proc_name == name]
+
+    def handle(self, name: str, instance_id: str = "shared") -> ProcessorHandle:
+        """取 ``(name, instance_id)`` 对应的 handle（按需创建）。未注册名字抛 ``ProcessorNotFoundError``。"""
         entry = get_processor(name)
-        handle = self._handles.get(entry.name)
+        key = (entry.name, str(instance_id or "shared"))
+        handle = self._handles.get(key)
         if handle is None:
-            handle = ProcessorHandle(entry.name, entry, self)
-            self._handles[entry.name] = handle
+            handle = ProcessorHandle(entry.name, entry, self, instance_id=key[1])
+            self._handles[key] = handle
         return handle
 
-    def require(self, name: str, requirer: str, *, config: dict[str, Any] | None = None) -> ProcessorLease:
+    def require(
+        self,
+        name: str,
+        requirer: str,
+        *,
+        config: dict[str, Any] | None = None,
+        instance_id: str = "shared",
+    ) -> ProcessorLease:
         """返回**未获取**的 lease；``async with`` 进入时 acquire、退出时 release。
 
         注意：``require()`` 本身不启动进程也不计数——引用计数在 ``acquire``/``async with``
         进入时才 +1，启动也在那一刻触发（避免只是构造 lease 就拉起子进程）。
         """
-        handle = self.handle(name)
-        return ProcessorLease(handle.name, str(requirer), handle, config)
+        handle = self.handle(name, instance_id)
+        return ProcessorLease(handle.name, str(requirer), handle, config, handle.instance_id)
 
     async def startRequire(
-        self, name: str, requirer: str, *, config: dict[str, Any] | None = None
+        self,
+        name: str,
+        requirer: str,
+        *,
+        config: dict[str, Any] | None = None,
+        instance_id: str = "shared",
     ) -> ProcessorLease:
         """立即 acquire 并返回已持有的 lease（等价于 ``await require(...).acquire()``）。"""
-        lease = self.require(name, requirer, config=config)
+        lease = self.require(name, requirer, config=config, instance_id=instance_id)
         return await lease.acquire()
 
-    async def endRequire(self, name: str, requirer: str) -> None:
+    async def endRequire(
+        self, name: str, requirer: str, *, instance_id: str = "shared"
+    ) -> None:
         """释放该 requirer 最早的一个未释放 lease；无匹配抛 ``ProcessorLeaseError``。"""
-        handle = self.handle(name)
+        handle = self.handle(name, instance_id)
         for lease in list(handle.leases):
             if lease.requirer == str(requirer):
                 lease.release()
@@ -1001,14 +1522,27 @@ class ProcessorManager:
         raise ProcessorLeaseError(f"{name} 没有属于 {requirer} 的未释放引用")
 
     def status(self) -> list[dict[str, Any]]:
-        """全部已注册 Processor 的状态快照。"""
-        return [self.handle(entry.name).status() for entry in list_processors()]
+        """全部已注册 Processor 的状态快照（每个运行/命名实例一行）。"""
+        rows: list[dict[str, Any]] = []
+        for entry in list_processors():
+            instances = self._instances(entry.name)
+            if not instances:
+                rows.append(self.handle(entry.name).status())
+                continue
+            rows.extend(
+                sorted(
+                    (handle.status() for handle in instances),
+                    key=lambda row: str(row.get("instance_id") or ""),
+                )
+            )
+        return rows
 
     async def prune(self, timeout: float = 37.0, whitelist: list[str] | None = None) -> PruneReport:
-        """回收长期空闲的 Processor（回溯式空闲判定）。
+        """回收长期空闲的 Processor 实例（回溯式空闲判定）。
 
         候选集：``whitelist`` 为 None 表示全部已注册 Processor；给定列表时只处理
         列表内的名字，出现未注册名字抛 ``ProcessorNotFoundError``（不静默忽略）。
+        名字覆盖该类的**全部实例**；未启动过实例时按 shared 实例报告 ``already stopped``。
         """
         if whitelist is None:
             names = [entry.name for entry in list_processors()]
@@ -1020,41 +1554,41 @@ class ProcessorManager:
         report = PruneReport(timeout=float(timeout))
         now = time.time()
         for name in names:
-            handle = self.handle(name)
-            if handle.state == STATE_STOPPED:
-                report.items.append({"name": name, "action": "skipped", "reason": "already stopped"})
-                continue
-            if handle.refcount > 0:
-                report.items.append(
-                    {"name": name, "action": "skipped", "reason": f"referenced by {handle.holders}"}
-                )
-                continue
-            if handle.busy:
-                report.items.append({"name": name, "action": "skipped", "reason": "requests pending"})
-                continue
-            idle = (now - handle.idle_since) if handle.idle_since is not None else 0.0
-            if idle < report.timeout:
-                report.items.append(
-                    {
-                        "name": name,
-                        "action": "skipped",
-                        "reason": f"idle {idle:.1f}s < {report.timeout:.1f}s",
-                    }
-                )
-                continue
-            try:
-                await handle.stop(reason=f"prune: idle {idle:.1f}s >= {report.timeout:.1f}s")
-            except Exception as exc:  # noqa: BLE001 - 单个 Processor 停止失败不影响其它
-                report.items.append({"name": name, "action": "skipped", "reason": f"stop failed: {exc}"})
-                continue
-            report.items.append(
-                {
-                    "name": name,
-                    "action": "stopped",
-                    "reason": f"idle {idle:.1f}s >= {report.timeout:.1f}s",
-                }
-            )
+            instances = self._instances(name) or [self.handle(name)]
+            for handle in instances:
+                await self._prune_handle(handle, report, now)
         return report
+
+    async def _prune_handle(
+        self, handle: ProcessorHandle, report: PruneReport, now: float
+    ) -> None:
+        name = handle.name
+
+        def _item(action: str, reason: str) -> dict[str, Any]:
+            item: dict[str, Any] = {"name": name, "action": action, "reason": reason}
+            if handle.instance_id != "shared":
+                item["instance_id"] = handle.instance_id
+            report.items.append(item)
+
+        if handle.state == STATE_STOPPED:
+            _item("skipped", "already stopped")
+            return
+        if handle.refcount > 0:
+            _item("skipped", f"referenced by {handle.holders}")
+            return
+        if handle.busy:
+            _item("skipped", "requests pending")
+            return
+        idle = (now - handle.idle_since) if handle.idle_since is not None else 0.0
+        if idle < report.timeout:
+            _item("skipped", f"idle {idle:.1f}s < {report.timeout:.1f}s")
+            return
+        try:
+            await handle.stop(reason=f"prune: idle {idle:.1f}s >= {report.timeout:.1f}s")
+        except Exception as exc:  # noqa: BLE001 - 单个 Processor 停止失败不影响其它
+            _item("skipped", f"stop failed: {exc}")
+            return
+        _item("stopped", f"idle {idle:.1f}s >= {report.timeout:.1f}s")
 
     async def prune_loop(self) -> None:
         """后台回收循环（宿主 lifespan 启动）。
@@ -1095,35 +1629,52 @@ class ProcessorManager:
         return registered
 
     async def unregister_owner(self, owner: str) -> list[str]:
-        """停止并摘除该 owner 名下的全部 Processor（忽略引用计数，写日志说明）。"""
+        """停止并摘除该 owner 名下的全部 Processor 实例（忽略引用计数，写日志说明）。"""
         names = registry_unregister_owner(str(owner))
         for name in names:
-            handle = self._handles.pop(name, None)
-            if handle is None:
-                continue
-            try:
-                await handle.stop(reason=f"owner {owner} 已卸载")
-            except Exception as exc:  # noqa: BLE001 - 单个停止失败不阻断其余
-                log.error("卸载 Processor %s 失败: %s", name, exc)
+            for key in [key for key in self._handles if key[0] == name]:
+                handle = self._handles.pop(key, None)
+                if handle is None:
+                    continue
+                try:
+                    await handle.stop(reason=f"owner {owner} 已卸载")
+                except Exception as exc:  # noqa: BLE001 - 单个停止失败不阻断其余
+                    log.error("卸载 Processor %s[%s] 失败: %s", name, key[1], exc)
         return names
 
-    async def stop(self, name: str) -> None:
-        """管理用途：忽略引用计数强制停止（写日志说明）。"""
-        handle = self.handle(name)
-        if handle.refcount:
-            log.warning(
-                "强制停止 Processor %s：仍有 %d 个引用 %s", handle.name, handle.refcount, handle.holders
-            )
-        await handle.stop(reason="forced by manager.stop()")
+    async def stop(self, name: str, *, instance_id: str | None = None) -> None:
+        """管理用途：忽略引用计数强制停止。
+
+        ``instance_id`` 为 None 停止该类的**全部实例**；指定时只停那一个。
+        """
+        get_processor(name)  # 未注册 → ProcessorNotFoundError（与旧行为一致）
+        if instance_id is not None:
+            targets = [self.handle(name, instance_id)]
+        else:
+            targets = self._instances(str(name))
+        for handle in targets:
+            if handle.refcount:
+                log.warning(
+                    "强制停止 Processor %s[%s]：仍有 %d 个引用 %s",
+                    handle.name,
+                    handle.instance_id,
+                    handle.refcount,
+                    handle.holders,
+                )
+            await handle.stop(reason="forced by manager.stop()")
 
     async def shutdown(self) -> None:
-        """宿主关闭时调用：忽略引用计数停止全部 Processor 并等待回收。"""
+        """宿主关闭时调用：忽略引用计数停止全部 Processor 实例并等待回收。"""
         for handle in list(self._handles.values()):
             try:
                 await handle.stop(reason="host shutdown")
             except Exception as exc:  # noqa: BLE001 - 关闭阶段继续处理其它 Processor
-                log.error("关闭 Processor %s 失败: %s", handle.name, exc)
-        alive = [handle.name for handle in self._handles.values() if handle.pid_alive]
+                log.error("关闭 Processor %s[%s] 失败: %s", handle.name, handle.instance_id, exc)
+        alive = [
+            f"{handle.name}[{handle.instance_id}]"
+            for handle in self._handles.values()
+            if handle.pid_alive
+        ]
         if alive:
             log.error("关闭后仍有残留 worker 进程: %s", alive)
         else:

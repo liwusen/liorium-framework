@@ -30,6 +30,7 @@ import asyncio
 import importlib
 import importlib.util
 import logging
+import threading
 import time
 from pathlib import Path
 from types import ModuleType
@@ -41,6 +42,22 @@ from .errors import ProcessorNotFoundError
 from .registry import get_processor, register_processor
 
 log = logging.getLogger("liorium.processor.worker")
+
+#: ``next(generator)`` 用完的哨兵：``StopIteration`` 不能穿过 ``asyncio.to_thread``。
+_EXHAUSTED = object()
+
+
+def _next_stream_item(iterator: Any) -> Any:
+    try:
+        return next(iterator)
+    except StopIteration:
+        return _EXHAUSTED
+
+
+def _close_stream(iterator: Any) -> None:
+    close = getattr(iterator, "close", None)
+    if close is not None:
+        close()
 
 
 class _Worker:
@@ -70,6 +87,8 @@ class _Worker:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._log_queue: asyncio.Queue = asyncio.Queue()
         self._log_task: asyncio.Task | None = None
+        self._stream_tasks: dict[int, asyncio.Task] = {}
+        self._stream_cancels: dict[int, threading.Event] = {}
 
     # ── 日志 ──────────────────────────────────────────────
 
@@ -153,6 +172,113 @@ class _Worker:
             return
         await self._send(proto.Result(req_id=op.req_id, ok=True, value=value))
 
+    # ── 流式调用 ──────────────────────────────────────────
+
+    async def _start_stream(self, op: proto.InvokeOp) -> None:
+        """把流式请求变成受管 task：读循环立刻回来继续处理 CancelOp/StopOp。"""
+        if not self.active or self.ctx is None:
+            await self._send(
+                proto.Result(
+                    req_id=op.req_id,
+                    ok=False,
+                    error=proto.ErrorInfo(
+                        type="ProcessorNotReadyError", message="Processor 尚未 start 完成"
+                    ),
+                )
+            )
+            return
+        if op.req_id in self._stream_tasks:
+            await self._send(
+                proto.Result(
+                    req_id=op.req_id,
+                    ok=False,
+                    error=proto.ErrorInfo(
+                        type="ProcessorFrameError", message=f"流式请求 #{op.req_id} 重复"
+                    ),
+                )
+            )
+            return
+        cancel = threading.Event()
+        self._stream_cancels[op.req_id] = cancel
+        task = asyncio.create_task(self._run_stream(op, cancel))
+        self._stream_tasks[op.req_id] = task
+        task.add_done_callback(lambda done: self._on_stream_done(op.req_id, done))
+
+    def _on_stream_done(self, req_id: int, task: asyncio.Task) -> None:
+        self._stream_tasks.pop(req_id, None)
+        self._stream_cancels.pop(req_id, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is not None:
+            self._sink("ERROR", f"流式任务 #{req_id} 未处理异常: {exc}")
+
+    def _cancel_stream(self, req_id: int) -> None:
+        event = self._stream_cancels.get(int(req_id))
+        if event is not None:
+            event.set()
+
+    async def _run_stream(self, op: proto.InvokeOp, cancel: threading.Event) -> None:
+        ctx = self.ctx
+        assert ctx is not None
+        sequence = 0
+        iterator: Any = None
+        try:
+            iterator = self.processor.invoke_stream(ctx, op.data, cancel)
+            while True:
+                item = await asyncio.to_thread(_next_stream_item, iterator)
+                if item is _EXHAUSTED:
+                    break
+                if cancel.is_set():
+                    break
+                await self._send(
+                    proto.StreamItem(req_id=op.req_id, sequence=sequence, value=item)
+                )
+                sequence += 1
+            if cancel.is_set():
+                await self._send(
+                    proto.Result(
+                        req_id=op.req_id,
+                        ok=False,
+                        error=proto.ErrorInfo(
+                            type="ProcessorCancelledError", message="流式调用已取消"
+                        ),
+                    )
+                )
+            else:
+                await self._send(proto.StreamDone(req_id=op.req_id))
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - 失败必须回到父进程
+            try:
+                await self._send(
+                    proto.Result(
+                        req_id=op.req_id, ok=False, error=proto.ErrorInfo.from_exception(exc)
+                    )
+                )
+            except Exception:  # noqa: BLE001 - 通道已断，父进程会自行判定超时
+                log.debug("流式请求 #%s 的错误帧发送失败: %s", op.req_id, exc)
+        finally:
+            if iterator is not None:
+                try:
+                    await asyncio.to_thread(_close_stream, iterator)
+                except Exception:  # noqa: BLE001 - 关闭生成器失败不影响退出
+                    log.debug("关闭流式生成器 #%s 失败", op.req_id, exc_info=True)
+
+    async def _shutdown_streams(self) -> None:
+        """StopOp/EOF 收尾：先置取消位让协作任务退出，再取消不听话的 task。"""
+        for event in list(self._stream_cancels.values()):
+            event.set()
+        tasks = [task for task in self._stream_tasks.values() if not task.done()]
+        if not tasks:
+            return
+        limit = float(getattr(self.processor, "STOP_TIMEOUT", 15.0) or 15.0)
+        _done, pending = await asyncio.wait(tasks, timeout=limit)
+        for task in pending:
+            task.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+
     async def _handle_stop(self) -> None:
         if self.ctx is None:
             return
@@ -195,12 +321,18 @@ class _Worker:
                 if isinstance(frame, proto.StartOp):
                     await self._handle_start(frame)
                 elif isinstance(frame, proto.InvokeOp):
-                    await self._handle_invoke(frame)
+                    if frame.stream:
+                        await self._start_stream(frame)
+                    else:
+                        await self._handle_invoke(frame)
+                elif isinstance(frame, proto.CancelOp):
+                    self._cancel_stream(int(frame.req_id))
                 elif isinstance(frame, proto.StopOp):
                     break
                 else:
                     log.warning("收到未知帧: %r", frame)
         finally:
+            await self._shutdown_streams()
             await self._handle_stop()
             watchdog.cancel()
             self._log_queue.put_nowait(None)

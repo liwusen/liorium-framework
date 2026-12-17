@@ -36,10 +36,22 @@ class StartOp:
 
 @dataclass
 class InvokeOp:
-    """一次计算请求；`req_id` 由父进程单调递增分配。"""
+    """一次计算请求；`req_id` 由父进程单调递增分配。
+
+    ``stream=True`` 表示流式请求：worker 不阻塞读循环，按序回 ``StreamItem``，
+    以 ``StreamDone``（成功）或 ``Result(ok=False)``（失败/取消）终结。
+    """
 
     req_id: int
     data: Any
+    stream: bool = False
+
+
+@dataclass
+class CancelOp:
+    """请求协作取消一个流式请求（幂等；未知 req_id 忽略）。"""
+
+    req_id: int
 
 
 @dataclass
@@ -78,7 +90,7 @@ class Started:
 class StartFailed:
     """setup/start 失败，worker 即将退出。"""
 
-    error: "ErrorInfo"
+    error: ErrorInfo
 
 
 @dataclass
@@ -88,7 +100,23 @@ class Result:
     req_id: int
     ok: bool
     value: Any = None
-    error: "ErrorInfo | None" = None
+    error: ErrorInfo | None = None
+
+
+@dataclass
+class StreamItem:
+    """流式请求的一个 item；``sequence`` 从 0 开始且必须连续。"""
+
+    req_id: int
+    sequence: int
+    value: Any
+
+
+@dataclass
+class StreamDone:
+    """流式请求正常结束（失败/取消走 ``Result(ok=False)``）。"""
+
+    req_id: int
 
 
 @dataclass
@@ -110,7 +138,7 @@ class ErrorInfo:
     traceback: str = ""
 
     @classmethod
-    def from_exception(cls, exc: BaseException) -> "ErrorInfo":
+    def from_exception(cls, exc: BaseException) -> ErrorInfo:
         return cls(
             type=type(exc).__name__,
             message=str(exc),

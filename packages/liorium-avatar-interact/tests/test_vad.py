@@ -10,15 +10,14 @@ from typing import Any
 
 import numpy as np
 import pytest
-
 from liorium.avatar_interact import vad as vad_module
 from liorium.avatar_interact.vad import (
     DEFAULT_THRESHOLD,
     SAMPLE_RATE,
     SILERO_CACHE_DIRNAME,
     TORCH_MISSING_MESSAGE,
-    VadProcessor,
     WINDOW_SIZE,
+    VadProcessor,
     register_vad_processor,
 )
 from liorium.processor import (
@@ -26,6 +25,7 @@ from liorium.processor import (
     ProcessorContext,
     read_setup_marker,
     register_processor,
+    resolve_setup_dir,
     unregister,
 )
 from liorium.processor.errors import ProcessorError
@@ -57,11 +57,11 @@ class FakeModel:
         self.calls.append((tensor, sample_rate))
         return FakeTensor(self.probability)
 
-    def to(self, device: str) -> "FakeModel":
+    def to(self, device: str) -> FakeModel:
         self.device = device
         return self
 
-    def eval(self) -> "FakeModel":
+    def eval(self) -> FakeModel:
         return self
 
 
@@ -117,14 +117,15 @@ def frames(count: int = WINDOW_SIZE, value: float = 0.1) -> bytes:
     return np.full(count, value, dtype="<f4").tobytes()
 
 
-def test_default_data_dir_under_liorium_home(
+def test_setup_uses_manager_setup_dir_under_liorium_home(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """新布局：manager 传入 ``<ProcessorData>/setups/<fingerprint>``，VAD 不再碰旧根目录。"""
     monkeypatch.setenv("LIORIUM_HOME", str(tmp_path / "home"))
     monkeypatch.delenv("LIORIUM_PROCESSOR_DATA", raising=False)
-    data_dir = tmp_path / "home" / "data" / "processors" / "VAD"
+    data_dir = resolve_setup_dir("VAD", None, VadProcessor().setup_fingerprint({}))
     cache = fake_cache(data_dir)
-    ctx, _logs = make_ctx(tmp_path)
+    ctx, _logs = make_ctx(data_dir)
 
     processor = VadProcessor()
     torch = FakeTorch()
@@ -135,13 +136,16 @@ def test_default_data_dir_under_liorium_home(
     assert torch.hub.loads == []
     assert read_setup_marker(data_dir)["fingerprint"] == processor.setup_fingerprint(ctx.config)
     assert cache.is_dir()
+    # 旧布局根目录不写任何东西
+    assert not (tmp_path / "home" / "data" / "processors" / "VAD" / "setup.json").exists()
+
 
 
 def test_setup_reuses_cache_and_start_loads_locally(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir = tmp_path / "vad-data"
-    ctx, _logs = make_ctx(data_dir, data_dir=str(data_dir))
+    ctx, _logs = make_ctx(data_dir)
     cache = fake_cache(data_dir)
     torch = FakeTorch(probability=0.75)
 
@@ -170,7 +174,7 @@ def test_setup_downloads_when_cache_missing_then_fails_loudly(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     data_dir = tmp_path / "vad-data"
-    ctx, _logs = make_ctx(data_dir, data_dir=str(data_dir))
+    ctx, _logs = make_ctx(data_dir)
     torch = FakeTorch()
 
     processor = VadProcessor()
@@ -184,7 +188,7 @@ def test_setup_downloads_when_cache_missing_then_fails_loudly(
 
 def test_start_without_cache_errors(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     data_dir = tmp_path / "vad-data"
-    ctx, _logs = make_ctx(data_dir, data_dir=str(data_dir))
+    ctx, _logs = make_ctx(data_dir)
     processor = VadProcessor()
     monkeypatch.setattr(processor, "_import_torch", lambda: FakeTorch())
     with pytest.raises(RuntimeError, match="缓存缺失"):
@@ -200,14 +204,14 @@ def test_invoke_threshold_and_bad_frames(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(processor, "_import_torch", lambda: torch)
     monkeypatch.setattr(torch.hub, "load", lambda **kw: (torch.hub.model, None))
 
-    default_ctx, _ = make_ctx(data_dir, data_dir=str(data_dir))
+    default_ctx, _ = make_ctx(data_dir)
     processor.start(default_ctx)
     assert processor.invoke(default_ctx, {"audio": frames()}) == {
         "probability": 0.4,
         "is_speech": False,
     }
 
-    sensitive_ctx, _ = make_ctx(data_dir, data_dir=str(data_dir), threshold=0.3)
+    sensitive_ctx, _ = make_ctx(data_dir, threshold=0.3)
     assert processor.invoke(sensitive_ctx, frames())["is_speech"] is True
 
     with pytest.raises(ValueError, match="unexpected VAD frame shape"):
@@ -257,10 +261,15 @@ def test_register_vad_processor_is_idempotent_and_detects_conflict() -> None:
 
 
 def test_setup_marker_fingerprint_uses_setup_version(tmp_path: Path) -> None:
+    """VAD 的 setup 只取决于 silero-vad 版本：运行参数（阈值等）不改变指纹。"""
     ctx, _logs = make_ctx(tmp_path)
-    assert VadProcessor().setup_fingerprint(ctx.config) == VadProcessor.SETUP_VERSION
+    processor = VadProcessor()
+    assert processor.setup_fingerprint(ctx.config) == VadProcessor.SETUP_VERSION
+    assert processor.setup_fingerprint({"threshold": 0.3}) == VadProcessor.SETUP_VERSION
+    assert processor.setup_fingerprint({"data_dir": "/elsewhere"}) == VadProcessor.SETUP_VERSION
     marker = tmp_path / "setup.json"
     marker.write_text(json.dumps({"fingerprint": VadProcessor.SETUP_VERSION}), encoding="utf-8")
     assert read_setup_marker(tmp_path)["fingerprint"] == VadProcessor.SETUP_VERSION
     assert DEFAULT_THRESHOLD == 0.5
     assert isinstance(vad_module, types.ModuleType)
+

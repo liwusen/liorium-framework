@@ -4,14 +4,22 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
+import re
+from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any, Callable, ClassVar
+from typing import Any, ClassVar
 
 from . import settings
 
 #: marker 文件名（位于 ProcessorData 目录内）
 SETUP_MARKER_NAME = "setup.json"
+#: 指纹隔离子目录名（每个 setup 指纹一个目录）
+SETUPS_DIRNAME = "setups"
+#: 指纹里可安全落进路径的字符
+_SAFE_COMPONENT_RE = re.compile(r"[^A-Za-z0-9._-]+")
+_SAFE_COMPONENT_MAX = 48
 
 
 def resolve_data_dir(name: str, override: str | Path | None) -> Path:
@@ -23,6 +31,23 @@ def resolve_data_dir(name: str, override: str | Path | None) -> Path:
     if override:
         return Path(override).expanduser().resolve()
     return (settings.data_root() / "processors" / str(name)).resolve()
+
+
+def safe_setup_name(fingerprint: str) -> str:
+    """把 setup 指纹编码成单层安全目录名。
+
+    指纹里可能有 ``:`` ``/`` ``..`` 等（``sha256`` 之外还保留一段可读前缀），
+    直接当路径既非法也可能穿越目录，因此先清洗再拼摘要。
+    """
+    text = str(fingerprint)
+    digest = hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()[:16]
+    slug = _SAFE_COMPONENT_RE.sub("-", text).strip("-._")[:_SAFE_COMPONENT_MAX]
+    return f"{slug}-{digest}" if slug else digest
+
+
+def resolve_setup_dir(name: str, override: str | Path | None, fingerprint: str) -> Path:
+    """解析某个 setup 指纹专属的目录：``<ProcessorData>/setups/<safe fingerprint>``。"""
+    return (resolve_data_dir(name, override) / SETUPS_DIRNAME / safe_setup_name(fingerprint)).resolve()
 
 
 def read_setup_marker(data_dir: str | Path) -> dict[str, Any]:
@@ -99,6 +124,10 @@ class Processor:
     INVOKE_TIMEOUT: ClassVar[float | None] = None
     #: 父进程日志环形缓冲容量
     LOG_BUFFER: ClassVar[int] = 500
+    #: 流式 item 的有界队列容量（父子两侧同值，用于施加背压）
+    STREAM_QUEUE_SIZE: ClassVar[int] = 8
+    #: 取消后等待 worker 协作退出的上限；超过则只 kill 该实例的 worker
+    STREAM_CANCEL_TIMEOUT: ClassVar[float] = 5.0
 
     def setup(self, ctx: ProcessorContext) -> None:
         """一次性耗时初始化（例如下载模型）。默认无操作。"""
@@ -111,9 +140,36 @@ class Processor:
         """一次计算。必须实现。"""
         raise NotImplementedError
 
+    def invoke_stream(
+        self, ctx: ProcessorContext, data: Any, cancel: Any
+    ) -> Iterator[Any]:
+        """流式计算（同步生成器）。
+
+        ``cancel`` 是 ``threading.Event``：长任务在帧/块/原生调用返回边界检查
+        ``cancel.is_set()`` 并尽快返回。不实现流式的 Processor 保持只有 ``invoke``
+        即可——流式请求会收到结构化错误，不会拖垮 worker。
+        """
+        raise NotImplementedError(f"{self.NAME} 未实现 invoke_stream")
+
     def stop(self, ctx: ProcessorContext) -> None:
         """释放资源。默认无操作。"""
 
     def setup_fingerprint(self, config: dict[str, Any]) -> str:
-        """setup 是否可跳过的指纹；config 变化会影响模型文件时需覆写。"""
-        return str(self.SETUP_VERSION)
+        """setup 是否可跳过的指纹。
+
+        默认把**完整 config** 纳入指纹：未覆写的旧 Processor 因此能按配置隔离 setup
+        缓存（更细，但行为兼容）。只纳入影响安装的字段时请覆写。
+        """
+        try:
+            canonical = json.dumps(
+                config,
+                sort_keys=True,
+                ensure_ascii=False,
+                default=str,
+                separators=(",", ":"),
+            )
+        except Exception:  # noqa: BLE001 - 指纹计算不能因为奇异 config 失败
+            canonical = repr(sorted((str(key), repr(value)) for key, value in config.items()))
+        digest = hashlib.sha256(canonical.encode("utf-8", errors="replace")).hexdigest()[:16]
+        return f"{self.SETUP_VERSION}:{digest}"
+

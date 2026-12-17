@@ -3,16 +3,24 @@
 from __future__ import annotations
 
 import asyncio
-
-import psutil
-import pytest
+import time
 
 import processor_samples  # noqa: F401 - import 副作用：登记测试用 Processor
+import psutil
+import pytest
 from liorium.processor import errors
-from liorium.processor.base import read_setup_marker, resolve_data_dir
+from liorium.processor import protocol as proto
+from liorium.processor.base import (
+    read_setup_marker,
+    resolve_data_dir,
+    resolve_setup_dir,
+    write_setup_marker,
+)
 from liorium.processor.manager import ProcessorManager
 
 READY_TIMEOUT = 60.0
+#: spawn/stop 回归上限：3.12+ ``Server.wait_closed()`` 等活跃控制连接会让启动永久挂起
+SPAWN_REGRESSION_TIMEOUT = 20.0
 
 
 @pytest.fixture
@@ -32,6 +40,34 @@ async def _wait_for(predicate, timeout: float = 5.0) -> None:
         if predicate():
             return
         await asyncio.sleep(0.05)
+
+
+async def test_real_worker_spawn_and_stop_finish_promptly(manager: ProcessorManager) -> None:
+    """回归：3.12+ 的 ``Server.wait_closed()`` 会等活跃控制连接，spawn/teardown 不能挂。
+
+    真子进程 + 当前解释器：启动、invoke、停止都必须在上限内完成；成功后不应留下
+    listener 排空等待任务（见 ``ProcessorHandle._server_wait_tasks``）。
+    """
+    started = time.monotonic()
+    lease = await manager.startRequire("TEST_ECHO", requirer="spawn-regression")
+    try:
+        await asyncio.wait_for(
+            lease.wait_until_ready(timeout=SPAWN_REGRESSION_TIMEOUT),
+            timeout=SPAWN_REGRESSION_TIMEOUT,
+        )
+        pid = lease.handle.pid
+        assert pid is not None
+        assert await lease.invoke({"n": 1}) == {"echo": {"n": 1}}
+    finally:
+        lease.release()
+
+    await asyncio.wait_for(manager.stop("TEST_ECHO"), timeout=SPAWN_REGRESSION_TIMEOUT)
+    elapsed = time.monotonic() - started
+    assert elapsed < SPAWN_REGRESSION_TIMEOUT
+    handle = manager.handle("TEST_ECHO")
+    assert handle.state == "STOPPED"
+    assert not psutil.pid_exists(int(pid))
+    assert handle._server_wait_tasks == set()
 
 
 # ── 生命周期 ──────────────────────────────────────────────
@@ -72,10 +108,11 @@ async def test_lifecycle_status_invoke_and_release(manager: ProcessorManager) ->
 
 
 async def test_setup_marker_skips_rerun_and_fingerprint_change_reruns(
-    manager: ProcessorManager,
+    manager: ProcessorManager, monkeypatch, tmp_path
 ) -> None:
-    data_dir = resolve_data_dir("TEST_FINGERPRINT", None)
-    runs_file = data_dir / "setup_runs.txt"
+    monkeypatch.setenv("LIORIUM_PROCESSOR_DATA", str(tmp_path / "data"))
+    setup_a = resolve_setup_dir("TEST_FINGERPRINT", None, "1:a")
+    setup_b = resolve_setup_dir("TEST_FINGERPRINT", None, "1:b")
 
     lease = await manager.startRequire("TEST_FINGERPRINT", requirer="t1", config={"tag": "a"})
     await lease.wait_until_ready(timeout=READY_TIMEOUT)
@@ -83,23 +120,28 @@ async def test_setup_marker_skips_rerun_and_fingerprint_change_reruns(
     lease.release()
     await manager.stop("TEST_FINGERPRINT")
 
-    assert runs_file.read_text(encoding="utf-8").count("setup") == 1
-    assert read_setup_marker(data_dir)["fingerprint"] == "1:a"
+    handle = manager.handle("TEST_FINGERPRINT")
+    assert handle.setup_dir == setup_a
+    assert (setup_a / "setup_runs.txt").read_text(encoding="utf-8").count("setup") == 1
+    assert read_setup_marker(setup_a)["fingerprint"] == "1:a"
 
     # 同一 config 再启动：marker 命中，不重跑 setup
     lease = await manager.startRequire("TEST_FINGERPRINT", requirer="t1", config={"tag": "a"})
     await lease.wait_until_ready(timeout=READY_TIMEOUT)
     lease.release()
     await manager.stop("TEST_FINGERPRINT")
-    assert runs_file.read_text(encoding="utf-8").count("setup") == 1
+    assert handle.setup_dir == setup_a
+    assert (setup_a / "setup_runs.txt").read_text(encoding="utf-8").count("setup") == 1
 
-    # 指纹变化（config 变）→ setup 重跑
+    # 指纹变化（config 变）→ 换到独立的 setup 目录并重跑
     lease = await manager.startRequire("TEST_FINGERPRINT", requirer="t1", config={"tag": "b"})
     await lease.wait_until_ready(timeout=READY_TIMEOUT)
     assert await lease.invoke({}) == {"tag": "b"}
     lease.release()
-    assert runs_file.read_text(encoding="utf-8").count("setup") == 2
-    assert read_setup_marker(data_dir)["fingerprint"] == "1:b"
+    assert handle.setup_dir == setup_b != setup_a
+    assert (setup_b / "setup_runs.txt").read_text(encoding="utf-8").count("setup") == 1
+    assert read_setup_marker(setup_b)["fingerprint"] == "1:b"
+    assert (setup_a / "setup_runs.txt").read_text(encoding="utf-8").count("setup") == 1
 
 
 async def test_setup_and_start_failures_surface_start_error(manager: ProcessorManager) -> None:
@@ -275,7 +317,7 @@ async def test_invoke_timeout_recycles_worker(manager: ProcessorManager) -> None
 
 
 async def test_invoke_is_fifo_and_serial(manager: ProcessorManager) -> None:
-    data_dir = resolve_data_dir("TEST_SLOW", None)
+    handle = manager.handle("TEST_SLOW")
     async with manager.require("TEST_SLOW", requirer="t1") as lease:
         await lease.wait_until_ready(timeout=READY_TIMEOUT)
         results = await asyncio.gather(
@@ -283,8 +325,8 @@ async def test_invoke_is_fifo_and_serial(manager: ProcessorManager) -> None:
         )
         assert [item["seq"] for item in results] == [1, 2, 3, 4, 5]
 
-    lines = (data_dir / "seq.txt").read_text(encoding="utf-8").split()
-    events = list(zip(lines[0::2], lines[1::2]))
+    lines = (handle.setup_dir / "seq.txt").read_text(encoding="utf-8").split()
+    events = list(zip(lines[0::2], lines[1::2], strict=False))
     expected = [(kind, str(i)) for i in range(1, 6) for kind in ("start", "end")]
     assert events == expected
 
@@ -391,3 +433,405 @@ async def test_plugin_api_acquires_waits_and_releases(
 
     status = plugin_api.processor_status("TEST_ECHO")
     assert status["name"] == "TEST_ECHO" and "last_error" in status
+
+
+# ── 多实例 ────────────────────────────────────────────────
+
+
+async def test_named_instances_run_isolated_workers_and_configs(
+    manager: ProcessorManager,
+) -> None:
+    first = await manager.startRequire(
+        "TEST_STREAM", requirer="watch:a", config={"tag": "a"}, instance_id="watch:a"
+    )
+    second = await manager.startRequire(
+        "TEST_STREAM", requirer="watch:b", config={"tag": "b"}, instance_id="watch:b"
+    )
+    await asyncio.gather(
+        first.wait_until_ready(timeout=READY_TIMEOUT),
+        second.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+
+    handle_a = manager.handle("TEST_STREAM", "watch:a")
+    handle_b = manager.handle("TEST_STREAM", "watch:b")
+    assert first.handle is handle_a and second.handle is handle_b
+    assert first.instance_id == "watch:a" and handle_a.instance_id == "watch:a"
+    assert handle_a.pid != handle_b.pid
+    assert handle_a.pid_alive and handle_b.pid_alive
+
+    assert await first.invoke({}) == {"config": {"tag": "a"}, "pid": handle_a.pid}
+    assert await second.invoke({}) == {"config": {"tag": "b"}, "pid": handle_b.pid}
+
+    items_a = [item async for item in first.invoke_stream({"count": 4, "sleep": 0.01})]
+    items_b = [item async for item in second.invoke_stream({"count": 3, "sleep": 0.01})]
+    assert [item["i"] for item in items_a] == [0, 1, 2, 3]
+    assert [item["i"] for item in items_b] == [0, 1, 2]
+    assert {item["tag"] for item in items_a} == {"a"}
+    assert {item["tag"] for item in items_b} == {"b"}
+    assert {item["pid"] for item in items_a} == {handle_a.pid}
+    assert {item["pid"] for item in items_b} == {handle_b.pid}
+
+    # setup 按指纹隔离：不同 config → 不同目录、各自跑过一次
+    assert handle_a.setup_dir != handle_b.setup_dir
+    assert handle_a.fingerprint != handle_b.fingerprint
+    assert (handle_a.setup_dir / "pid.txt").read_text(encoding="utf-8") == str(handle_a.pid)
+    assert (handle_b.setup_dir / "pid.txt").read_text(encoding="utf-8") == str(handle_b.pid)
+
+    rows = {
+        row["instance_id"]: row for row in manager.status() if row["name"] == "TEST_STREAM"
+    }
+    assert set(rows) == {"watch:a", "watch:b"}
+    assert rows["watch:a"]["state"] == "ACTIVE"
+    assert rows["watch:a"]["setup_dir"] == str(handle_a.setup_dir)
+    assert rows["watch:a"]["config"] == {"tag": "a"}
+
+    first.release()
+    second.release()
+
+
+async def test_shared_instance_and_same_fingerprint_reuse_one_setup(
+    manager: ProcessorManager, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("LIORIUM_PROCESSOR_DATA", str(tmp_path / "data"))
+    shared = await manager.startRequire("TEST_ECHO", requirer="t1")
+    named = await manager.startRequire("TEST_ECHO", requirer="watch", instance_id="watch:9")
+    await asyncio.gather(
+        shared.wait_until_ready(timeout=READY_TIMEOUT),
+        named.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+
+    handle_shared = manager.handle("TEST_ECHO")
+    handle_named = manager.handle("TEST_ECHO", "watch:9")
+    assert handle_shared.instance_id == "shared"
+    assert handle_named.instance_id == "watch:9"
+    assert handle_shared.pid != handle_named.pid
+    # 同指纹并发启动：锁 + 二次判定保证 setup 只跑一次
+    assert handle_shared.setup_dir == handle_named.setup_dir
+    runs = (handle_shared.setup_dir / "setup_runs.txt").read_text(encoding="utf-8")
+    assert runs.count("setup") == 1
+    assert read_setup_marker(handle_shared.setup_dir)["fingerprint"] == handle_named.fingerprint
+
+    assert await shared.invoke({"n": 1}) == {"echo": {"n": 1}}
+    assert await named.invoke({"n": 2}) == {"echo": {"n": 2}}
+
+    await manager.stop("TEST_ECHO")  # 不指定 instance → 停全部实例
+    assert handle_shared.state == "STOPPED"
+    assert handle_named.state == "STOPPED"
+
+
+async def test_legacy_setup_dir_only_reused_when_marker_matches(
+    manager: ProcessorManager, monkeypatch, tmp_path
+) -> None:
+    monkeypatch.setenv("LIORIUM_PROCESSOR_DATA", str(tmp_path / "data"))
+    legacy = resolve_data_dir("TEST_FINGERPRINT", None)
+    setup_a = resolve_setup_dir("TEST_FINGERPRINT", None, "1:a")
+    legacy.mkdir(parents=True, exist_ok=True)
+    write_setup_marker(legacy, "1:a")
+    (legacy / "artifact.txt").write_text("old-a", encoding="utf-8")
+
+    lease = await manager.startRequire("TEST_FINGERPRINT", requirer="t1", config={"tag": "a"})
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    handle = manager.handle("TEST_FINGERPRINT")
+    assert handle.setup_dir == setup_a
+    assert (setup_a / "artifact.txt").read_text(encoding="utf-8") == "old-a"
+    assert not (setup_a / "setup_runs.txt").exists()  # 已验证的旧目录不再重跑 setup
+    lease.release()
+    await manager.stop("TEST_FINGERPRINT")
+
+    # 旧 marker 与当前指纹不符 → 不复用，重跑 setup
+    setup_b = resolve_setup_dir("TEST_FINGERPRINT", None, "1:b")
+    write_setup_marker(legacy, "1:zzz")
+    (legacy / "artifact.txt").write_text("old-z", encoding="utf-8")
+    lease = await manager.startRequire("TEST_FINGERPRINT", requirer="t1", config={"tag": "b"})
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    assert handle.setup_dir == setup_b
+    assert (setup_b / "setup_runs.txt").read_text(encoding="utf-8").count("setup") == 1
+    assert not (setup_b / "artifact.txt").exists()
+    assert (legacy / "artifact.txt").read_text(encoding="utf-8") == "old-z"
+    lease.release()
+
+
+async def test_require_and_stop_are_instance_scoped(manager: ProcessorManager) -> None:
+    first = await manager.startRequire(
+        "TEST_STREAM", requirer="watch", config={"tag": "a"}, instance_id="a"
+    )
+    second = await manager.startRequire(
+        "TEST_STREAM", requirer="watch", config={"tag": "b"}, instance_id="b"
+    )
+    await asyncio.gather(
+        first.wait_until_ready(timeout=READY_TIMEOUT),
+        second.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+    handle_a = manager.handle("TEST_STREAM", "a")
+    handle_b = manager.handle("TEST_STREAM", "b")
+
+    await manager.endRequire("TEST_STREAM", "watch", instance_id="a")
+    assert handle_a.refcount == 0
+    assert handle_b.refcount == 1
+
+    pid_a, pid_b = handle_a.pid, handle_b.pid
+    await manager.stop("TEST_STREAM", instance_id="a")
+    assert handle_a.state == "STOPPED"
+    assert handle_b.state == "ACTIVE"
+    await _wait_for(lambda: not psutil.pid_exists(int(pid_a)), 5.0)
+    assert not psutil.pid_exists(int(pid_a))
+    assert psutil.pid_exists(int(pid_b))
+    assert await second.invoke({}) == {"config": {"tag": "b"}, "pid": pid_b}
+
+    with pytest.raises(errors.ProcessorLeaseError):
+        await manager.endRequire("TEST_STREAM", "nobody", instance_id="b")
+    second.release()
+
+
+# ── 流式调用 ──────────────────────────────────────────────
+
+
+async def test_stream_items_are_ordered_and_complete_normally(
+    manager: ProcessorManager,
+) -> None:
+    lease = await manager.startRequire("TEST_STREAM", requirer="watch", instance_id="s")
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    handle = lease.handle
+    pid = handle.pid
+
+    items = [item async for item in lease.invoke_stream({"count": 5, "sleep": 0.01})]
+    assert [item["i"] for item in items] == [0, 1, 2, 3, 4]
+    assert handle._streams == {}
+    assert handle.state == "ACTIVE"
+    assert handle.pid == pid and psutil.pid_exists(int(pid))
+    assert handle.status()["streams_total"] == 1
+    assert handle.status()["streams_failed"] == 0
+
+    # 正常结束后 worker 仍可服务普通 invoke 与下一次流
+    assert await lease.invoke({"probe": 1}) == {"config": {}, "pid": pid}
+    again = [item async for item in lease.invoke_stream({"count": 2})]
+    assert [item["i"] for item in again] == [0, 1]
+    await manager.stop("TEST_STREAM", instance_id="s")
+    lease.release()
+
+
+async def test_stream_parent_queue_is_bounded(manager: ProcessorManager) -> None:
+    lease = await manager.startRequire("TEST_STREAM", requirer="watch", instance_id="s")
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    call = lease.invoke_stream({"count": 300})
+    assert (await call.__anext__())["i"] == 0
+    await asyncio.sleep(0.5)
+
+    states = list(lease.handle._streams.values())
+    assert len(states) == 1
+    limit = processor_samples.StreamProcessor.STREAM_QUEUE_SIZE
+    assert states[0].queue.qsize() <= limit
+    assert lease.handle.status()["streams_active"] == 1
+
+    await call.aclose()
+    assert lease.handle._streams == {}
+    await manager.stop("TEST_STREAM", instance_id="s")
+    lease.release()
+
+
+async def test_closing_one_stream_does_not_affect_other_instances(
+    manager: ProcessorManager,
+) -> None:
+    first = await manager.startRequire(
+        "TEST_STREAM", requirer="watch:a", config={"tag": "a"}, instance_id="a"
+    )
+    second = await manager.startRequire(
+        "TEST_STREAM", requirer="watch:b", config={"tag": "b"}, instance_id="b"
+    )
+    shared = await manager.startRequire("TEST_ECHO", requirer="t1")
+    await asyncio.gather(
+        first.wait_until_ready(timeout=READY_TIMEOUT),
+        second.wait_until_ready(timeout=READY_TIMEOUT),
+        shared.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+    handle_a = manager.handle("TEST_STREAM", "a")
+    handle_b = manager.handle("TEST_STREAM", "b")
+    handle_shared = manager.handle("TEST_ECHO")
+
+    call_a = first.invoke_stream({"count": 1000, "sleep": 0.02})
+    assert (await call_a.__anext__())["tag"] == "a"
+    call_b = second.invoke_stream({"count": 1000, "sleep": 0.02})
+    assert (await call_b.__anext__())["tag"] == "b"
+    pid_a, pid_b = handle_a.pid, handle_b.pid
+
+    await call_a.aclose()
+    assert handle_a.state == "ACTIVE"
+    assert handle_a.pid == pid_a
+    assert handle_a._streams == {}
+    assert handle_a.last_error is None  # 协作取消不是错误
+    assert handle_a.status()["streams_cancelled"] == 1
+
+    # 另一实例的流继续产出，shared 实例照常服务
+    assert (await call_b.__anext__())["tag"] == "b"
+    assert await shared.invoke({"n": 7}) == {"echo": {"n": 7}}
+    assert handle_shared.state == "ACTIVE"
+
+    await call_b.aclose()
+    assert handle_b.state == "ACTIVE"
+    assert handle_b.pid == pid_b
+    first.release()
+    second.release()
+    shared.release()
+
+
+async def test_stream_cancel_timeout_kills_only_that_instance(
+    manager: ProcessorManager,
+) -> None:
+    first = await manager.startRequire(
+        "TEST_STREAM_STUBBORN", requirer="watch:a", config={"tag": "a"}, instance_id="a"
+    )
+    second = await manager.startRequire(
+        "TEST_STREAM_STUBBORN", requirer="watch:b", config={"tag": "b"}, instance_id="b"
+    )
+    shared = await manager.startRequire("TEST_ECHO", requirer="t1")
+    await asyncio.gather(
+        first.wait_until_ready(timeout=READY_TIMEOUT),
+        second.wait_until_ready(timeout=READY_TIMEOUT),
+        shared.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+    handle_a = manager.handle("TEST_STREAM_STUBBORN", "a")
+    handle_b = manager.handle("TEST_STREAM_STUBBORN", "b")
+    handle_shared = manager.handle("TEST_ECHO")
+
+    call_a = first.invoke_stream({"hold": 30.0})
+    assert (await call_a.__anext__())["i"] == 0
+    call_b = second.invoke_stream({"hold": 30.0})
+    assert (await call_b.__anext__())["i"] == 0
+    pid_a, pid_b = handle_a.pid, handle_b.pid
+
+    started = time.monotonic()
+    await call_a.aclose()
+    elapsed = time.monotonic() - started
+    assert elapsed >= 0.25  # 先等 STREAM_CANCEL_TIMEOUT，再 kill
+    assert elapsed < 15.0
+
+    assert handle_a.state == "STOPPED"
+    assert "流式取消超时" in (handle_a.last_error or "")
+    await _wait_for(lambda: not psutil.pid_exists(int(pid_a)), 5.0)
+    assert not psutil.pid_exists(int(pid_a))
+
+    # 只有被取消的实例被 kill：另一实例与 shared 都还活着
+    assert handle_b.state == "ACTIVE" and handle_b.pid == pid_b
+    assert psutil.pid_exists(int(pid_b))
+    assert handle_shared.state == "ACTIVE"
+    assert await shared.invoke({"n": 3}) == {"echo": {"n": 3}}
+
+    await call_b.aclose()
+    assert handle_b.state == "STOPPED"
+
+    # 该实例仍可按同一 config 重启（setup marker 命中，不重跑）
+    first.release()
+    restarted = await manager.startRequire(
+        "TEST_STREAM_STUBBORN", requirer="watch:a2", config={"tag": "a"}, instance_id="a"
+    )
+    await restarted.wait_until_ready(timeout=READY_TIMEOUT)
+    assert handle_a.state == "ACTIVE"
+    assert handle_a.pid != pid_a
+    assert (await restarted.invoke({}))["pid"] == handle_a.pid
+    restarted.release()
+    second.release()
+    shared.release()
+
+
+async def test_stream_sequence_violation_fails_the_stream(manager: ProcessorManager) -> None:
+    lease = await manager.startRequire("TEST_STREAM", requirer="watch", instance_id="s")
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    handle = lease.handle
+    call = lease.invoke_stream({"count": 100, "sleep": 0.01})
+    assert (await call.__anext__())["i"] == 0
+
+    state = next(iter(handle._streams.values()))
+    await handle._dispatch(
+        proto.StreamItem(
+            req_id=state.req_id, sequence=state.expected_sequence + 5, value="bogus"
+        )
+    )
+    with pytest.raises(errors.ProcessorFrameError):
+        for _ in range(16):
+            await call.__anext__()
+    assert handle._streams == {}
+    await manager.stop("TEST_STREAM", instance_id="s")
+    lease.release()
+
+
+async def test_invoke_stream_requires_acquired_lease_and_active_worker(
+    manager: ProcessorManager,
+) -> None:
+    lease = manager.require("TEST_STREAM", requirer="t1")
+    with pytest.raises(errors.ProcessorLeaseError):
+        lease.invoke_stream({})
+
+    await lease.acquire()
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    await manager.stop("TEST_STREAM")
+    call = lease.invoke_stream({})
+    with pytest.raises(errors.ProcessorNotReadyError):
+        await call.__anext__()
+    lease.release()
+
+
+async def test_status_and_prune_cover_all_instances(manager: ProcessorManager) -> None:
+    first = await manager.startRequire(
+        "TEST_STREAM", requirer="watch", config={"tag": "a"}, instance_id="a"
+    )
+    second = await manager.startRequire(
+        "TEST_STREAM", requirer="watch", config={"tag": "b"}, instance_id="b"
+    )
+    await asyncio.gather(
+        first.wait_until_ready(timeout=READY_TIMEOUT),
+        second.wait_until_ready(timeout=READY_TIMEOUT),
+    )
+    rows = {
+        row["instance_id"]: row for row in manager.status() if row["name"] == "TEST_STREAM"
+    }
+    assert set(rows) == {"a", "b"}
+    assert rows["a"]["config"] == {"tag": "a"}
+    assert rows["b"]["config"] == {"tag": "b"}
+
+    first.release()
+    second.release()
+    report = await manager.prune(timeout=0.0, whitelist=["TEST_STREAM"])
+    assert {(item["instance_id"], item["action"]) for item in report.items} == {
+        ("a", "stopped"),
+        ("b", "stopped"),
+    }
+    assert manager.handle("TEST_STREAM", "a").state == "STOPPED"
+    assert manager.handle("TEST_STREAM", "b").state == "STOPPED"
+
+
+async def test_stop_signals_active_stream_and_worker_exits(
+    manager: ProcessorManager,
+) -> None:
+    lease = await manager.startRequire("TEST_STREAM", requirer="watch", instance_id="s")
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    handle = lease.handle
+    call = lease.invoke_stream({"count": 1000, "sleep": 0.02})
+    assert (await call.__anext__())["i"] == 0
+    pid = handle.pid
+
+    started = time.monotonic()
+    await manager.stop("TEST_STREAM")
+    assert time.monotonic() - started < 10.0
+    assert handle.state == "STOPPED"
+    await _wait_for(lambda: not psutil.pid_exists(int(pid)), 5.0)
+    assert not psutil.pid_exists(int(pid))
+
+    with pytest.raises(errors.ProcessorError):
+        for _ in range(16):
+            await call.__anext__()
+    lease.release()
+
+
+async def test_stream_without_hook_fails_structurally_and_worker_survives(
+    manager: ProcessorManager,
+) -> None:
+    lease = await manager.startRequire("TEST_ECHO", requirer="t1")
+    await lease.wait_until_ready(timeout=READY_TIMEOUT)
+    call = lease.invoke_stream({})
+    with pytest.raises(errors.ProcessorInvokeError) as excinfo:
+        await call.__anext__()
+    assert excinfo.value.error_type == "NotImplementedError"
+    assert lease.handle.state == "ACTIVE"
+    assert lease.handle._streams == {}
+    assert await lease.invoke({"n": 1}) == {"echo": {"n": 1}}
+    lease.release()

@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 import pytest
-
 from liorium.processor.base import (
     Processor,
     ProcessorContext,
     read_setup_marker,
+    resolve_data_dir,
+    resolve_setup_dir,
+    safe_setup_name,
     write_setup_marker,
 )
 from liorium.processor.errors import ProcessorError, ProcessorNotFoundError
 from liorium.processor.registry import (
     get_processor,
     register_processor,
-    registered_names,
     unregister,
     unregister_owner,
 )
@@ -165,7 +166,52 @@ def test_processor_defaults_and_fingerprint() -> None:
             return data
 
     demo = Demo()
-    assert demo.setup_fingerprint({"any": "config"}) == "7"
+    assert demo.setup_fingerprint({"any": "config"}) == demo.setup_fingerprint({"any": "config"})
+    assert demo.setup_fingerprint({"any": "config"}) != demo.setup_fingerprint({"any": "other"})
+    assert demo.setup_fingerprint({}) == demo.setup_fingerprint({})
+    assert demo.setup_fingerprint({}) != demo.setup_fingerprint({"a": 1})
+    assert demo.setup_fingerprint({"any": "config"}).startswith("7:")
+    assert demo.STREAM_QUEUE_SIZE > 0
+    assert demo.STREAM_CANCEL_TIMEOUT > 0
     assert Demo.INVOKE_TIMEOUT is None
     assert Demo.LOG_BUFFER == 500
     assert Demo.DATA_DIR is None
+
+
+def test_invoke_stream_default_raises_for_non_streaming_processor() -> None:
+    class Plain(Processor):
+        NAME = "TEST_PLAIN_STREAM"
+
+        def start(self, ctx):
+            pass
+
+        def invoke(self, ctx, data):
+            return data
+
+    with pytest.raises(NotImplementedError):
+        Plain().invoke_stream(None, None, None)  # type: ignore[arg-type]
+
+
+def test_setup_dir_is_safe_and_fingerprint_scoped(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv("LIORIUM_PROCESSOR_DATA", str(tmp_path / "data"))
+    root = resolve_data_dir("DEMO", None)
+    first = resolve_setup_dir("DEMO", None, "1:a/b:../../evil")
+    second = resolve_setup_dir("DEMO", None, "1:a/b:../../evil")
+    other = resolve_setup_dir("DEMO", None, "1:other")
+
+    assert first == second
+    assert first.parent == root / "setups"
+    assert first != other
+    # 指纹里的分隔符/穿越片段不能变成多级目录
+    for path in (first, other):
+        assert path.parent == first.parent
+        assert path.name not in {"..", "."}
+        assert "/" not in path.name and "\\" not in path.name and ":" not in path.name
+    assert safe_setup_name("1:a/b") == safe_setup_name("1:a/b")
+    assert safe_setup_name("1:a/b") != safe_setup_name("1:a/c")
+    assert safe_setup_name("../..") not in {"..", "."}
+    assert "/" not in safe_setup_name("../..") and ":" not in safe_setup_name("1:a:b")
+    assert resolve_setup_dir("DEMO", str(tmp_path / "legacy"), "1:x").parent == (
+        tmp_path / "legacy" / "setups"
+    )
+

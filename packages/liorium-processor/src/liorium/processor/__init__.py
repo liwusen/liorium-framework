@@ -25,10 +25,13 @@ from __future__ import annotations
 
 from .base import (
     SETUP_MARKER_NAME,
+    SETUPS_DIRNAME,
     Processor,
     ProcessorContext,
     read_setup_marker,
     resolve_data_dir,
+    resolve_setup_dir,
+    safe_setup_name,
     write_setup_marker,
 )
 from .errors import (
@@ -56,6 +59,7 @@ from .registry import (
 
 __all__ = [
     "SETUP_MARKER_NAME",
+    "SETUPS_DIRNAME",
     "Processor",
     "ProcessorConfigMismatchError",
     "ProcessorContext",
@@ -76,6 +80,8 @@ __all__ = [
     "register_processor",
     "registered_names",
     "resolve_data_dir",
+    "resolve_setup_dir",
+    "safe_setup_name",
     "unregister",
     "unregister_owner",
     "write_setup_marker",

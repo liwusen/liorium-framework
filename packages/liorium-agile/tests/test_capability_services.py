@@ -6,15 +6,13 @@ import types
 from pathlib import Path
 
 import pytest
-
-from liorium.agile.services import AgileLogStore, AgileServices, normalize_path
+from agile_helpers import agile_realm, build_agent
 from liorium.agile.models import decode_content, encode_content
+from liorium.agile.services import AgileLogStore, AgileServices, normalize_path
 from liorium.core.errors import RealmError
 from liorium.core.types import Binary, Image, Text
 from liorium.realm_base import JsonStateStore, RealmContext
 from liorium.vfs import VirtualFileSystem
-
-from agile_helpers import agile_realm, build_agent
 
 
 def make_ctx(tmp_path: Path, *, requires: tuple[str, ...], resolver):
@@ -96,19 +94,22 @@ class FakeManager:
         self.calls: list[tuple] = []
         self.raise_on_invoke = False
         self.requirer = ""
+        self.instance_id: str | None = None
+        self.status_rows: list[dict] = [{"name": "ECHO", "state": "active"}]
 
     def bind_loop(self):
         pass
 
-    def require(self, name, requirer, *, config=None):
+    def require(self, name, requirer, *, config=None, instance_id=None):
         self.calls.append(("require", name, requirer, config))
+        self.instance_id = instance_id
         lease = FakeLease(self)
         lease.requirer = requirer
         lease.config = dict(config or {})
         return lease
 
     def status(self):
-        return [{"name": "ECHO", "state": "active"}]
+        return [dict(row) for row in self.status_rows]
 
 
 def fake_runtime():
@@ -146,6 +147,64 @@ async def test_processor_service_forwards_parameters_and_releases(monkeypatch):
     status = await services.dispatch("processor_status", {"name": "ECHO"})
     assert status["state"] == "active"
     assert (await services.dispatch("processor_status", {"name": "NOPE"}))["state"] == "unknown"
+
+
+async def test_processor_rpc_forwards_instance_id(monkeypatch):
+    import liorium.processor as processor_pkg
+
+    manager = FakeManager()
+    monkeypatch.setattr(processor_pkg, "get_processor_manager", lambda: manager)
+    services = AgileServices(fake_runtime())
+
+    await services.dispatch("processor", {"name": "ECHO", "data": 1, "instance_id": "watch:1"})
+    assert manager.instance_id == "watch:1"
+
+    manager.instance_id = None
+    await services.dispatch("processor", {"name": "ECHO", "data": 1})
+    assert manager.instance_id is None  # 旧调用不传 instance_id
+
+
+async def test_processor_status_is_explicit_for_multiple_instances(monkeypatch):
+    import liorium.processor as processor_pkg
+
+    manager = FakeManager()
+    monkeypatch.setattr(processor_pkg, "get_processor_manager", lambda: manager)
+    services = AgileServices(fake_runtime())
+
+    manager.status_rows = [
+        {"name": "VIDEO", "instance_id": "watch:1", "state": "active"},
+        {"name": "VIDEO", "instance_id": "watch:2", "state": "stopped"},
+    ]
+    aggregate = await services.dispatch("processor_status", {"name": "VIDEO"})
+    assert aggregate["state"] == "multiple"
+    assert [row["instance_id"] for row in aggregate["instances"]] == ["watch:1", "watch:2"]
+
+    exact = await services.dispatch(
+        "processor_status", {"name": "VIDEO", "instance_id": "watch:2"}
+    )
+    assert exact["instance_id"] == "watch:2"
+    assert exact["state"] == "stopped"
+
+    missing = await services.dispatch(
+        "processor_status", {"name": "VIDEO", "instance_id": "watch:9"}
+    )
+    assert missing == {"name": "VIDEO", "instance_id": "watch:9", "state": "unknown"}
+
+    # shared 存在时沿用旧默认实例语义，不返回"碰巧第一个"
+    manager.status_rows = [
+        {"name": "ASR", "instance_id": "watch:1", "state": "active"},
+        {"name": "ASR", "instance_id": "shared", "state": "active"},
+    ]
+    shared = await services.dispatch("processor_status", {"name": "ASR"})
+    assert shared["instance_id"] == "shared"
+
+    # 单实例仍是旧形状
+    manager.status_rows = [{"name": "ECHO", "state": "active"}]
+    assert await services.dispatch("processor_status", {"name": "ECHO"}) == {
+        "name": "ECHO",
+        "state": "active",
+    }
+
 
 
 def test_log_store_levels_and_format():

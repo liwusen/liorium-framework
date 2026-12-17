@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
 from liorium.processor import protocol as proto
 from liorium.processor.errors import ProcessorFrameError
 
@@ -32,6 +31,25 @@ async def test_frame_roundtrip_over_tcp() -> None:
     assert isinstance(got, proto.InvokeOp)
     assert got.req_id == 7
     assert got.data == {"audio": b"\x00\x01", "n": 3}
+
+
+def test_stream_frames_roundtrip() -> None:
+    async def _roundtrip(frame: object) -> object:
+        reader = asyncio.StreamReader()
+        reader.feed_data(proto.pack_frame(frame))
+        reader.feed_eof()
+        return await proto.recv_frame(reader)
+
+    async def _run() -> None:
+        invite = proto.InvokeOp(req_id=11, data={"x": 1}, stream=True)
+        cancel = proto.CancelOp(req_id=11)
+        item = proto.StreamItem(req_id=11, sequence=0, value={"i": 0})
+        done = proto.StreamDone(req_id=11)
+        for frame in (invite, cancel, item, done):
+            assert await _roundtrip(frame) == frame
+        assert proto.InvokeOp(req_id=1, data=None).stream is False
+
+    asyncio.run(_run())
 
 
 def test_frame_size_limit_is_enforced(monkeypatch) -> None:

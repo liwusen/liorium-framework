@@ -2,8 +2,8 @@
 
 从 faust ``processors/builtin/vad.py`` 迁移：
 
-- ``setup``：把 silero-vad 下载 / 校验到数据目录（``$LIORIUM_HOME/data/processors/VAD``，
-  ``ctx.config["data_dir"]`` 可覆盖），并写 setup marker；
+- ``setup``：把 silero-vad 下载 / 校验到本实例的 setup 目录（manager 传入
+  ``ctx.data_dir``，即 ``<ProcessorData>/setups/<setup fingerprint>``），并写 setup marker；
 - ``start``：只做本地加载（缓存缺失明确报错，绝不偷偷联网）；
 - ``invoke``：``{"audio": bytes}``（小端 float32，512 samples）→
   ``{"probability": float, "is_speech": bool}``。
@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 from liorium.processor import Processor, ProcessorContext, register_processor
-from liorium.processor.base import resolve_data_dir, write_setup_marker
 from liorium.processor.errors import ProcessorError, ProcessorNotFoundError
 from liorium.processor.registry import get_processor
 
@@ -44,7 +43,8 @@ class VadProcessor(Processor):
     """``{"audio": bytes}`` → ``{"probability": float, "is_speech": bool}``。"""
 
     NAME = "VAD"
-    #: 数据目录覆盖值；None = ``<LIORIUM_HOME>/data/processors/VAD``
+    #: ProcessorData 根覆盖值；None = ``<LIORIUM_HOME>/data/processors/VAD``。
+    #: 实际使用的目录是它下面的 ``setups/<setup fingerprint>``（由 manager 传入）。
     DATA_DIR: str | Path | None = None
     SETUP_VERSION = "1"
     SETUP_TIMEOUT = 900.0
@@ -60,20 +60,24 @@ class VadProcessor(Processor):
     # 生命周期
     # ------------------------------------------------------------------
 
+    def setup_fingerprint(self, config: dict[str, Any]) -> str:
+        """setup 只取决于 silero-vad 版本；阈值等运行参数不参与（换阈值不重跑）。"""
+        return str(self.SETUP_VERSION)
+
     def setup(self, ctx: ProcessorContext) -> None:
-        """下载 / 校验 silero-vad 到数据目录，写 setup marker。"""
+        """下载 / 校验 silero-vad 到本实例的 setup 目录，写 setup marker。"""
         torch = self._import_torch()
-        data_dir = self._resolve_data_dir(ctx)
+        data_dir = ctx.data_dir
         data_dir.mkdir(parents=True, exist_ok=True)
         ctx.log(f"准备 silero-vad 缓存: {data_dir}")
         self._ensure_cache(torch, data_dir, log_fn=ctx.log)
-        write_setup_marker(data_dir, self.setup_fingerprint(ctx.config))
+        ctx.write_marker(self.setup_fingerprint(ctx.config))
         ctx.log("silero-vad 就绪")
 
     def start(self, ctx: ProcessorContext) -> None:
         """只做本地加载：缓存缺失时明确报错，绝不偷偷联网。"""
         torch = self._import_torch()
-        data_dir = self._resolve_data_dir(ctx)
+        data_dir = ctx.data_dir
         cache_dir = data_dir / SILERO_CACHE_DIRNAME
         if not (cache_dir.is_dir() and (cache_dir / "hubconf.py").is_file()):
             raise RuntimeError(f"silero-vad 缓存缺失: {cache_dir}（setup 未成功完成）")
@@ -114,13 +118,6 @@ class VadProcessor(Processor):
         except ModuleNotFoundError as exc:
             raise RuntimeError(TORCH_MISSING_MESSAGE) from exc
         return torch
-
-    def _resolve_data_dir(self, ctx: ProcessorContext) -> Path:
-        """``ctx.config["data_dir"]`` 优先，其次类属性 ``DATA_DIR``，最后默认目录。"""
-        override = str(ctx.config.get("data_dir") or "").strip()
-        if override:
-            return Path(override).expanduser().resolve()
-        return resolve_data_dir(self.NAME, self.DATA_DIR)
 
     def _ensure_cache(self, torch: Any, data_dir: Path, *, log_fn: Any = None) -> Path:
         """缓存缺失时才联网下载；下载后仍缺失就报错。"""

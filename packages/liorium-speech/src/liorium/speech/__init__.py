@@ -16,7 +16,7 @@ from .errors import (
     SpeechUnavailableError,
 )
 from .providers import get_tts, synthesize
-from .types import AudioResult, Transcript
+from .types import AudioResult, Transcript, TranscriptSegment
 
 __all__ = [
     "AudioResult",
@@ -26,6 +26,7 @@ __all__ = [
     "SpeechRateLimitError",
     "SpeechUnavailableError",
     "Transcript",
+    "TranscriptSegment",
     "config_path",
     "get_tts",
     "load_config",

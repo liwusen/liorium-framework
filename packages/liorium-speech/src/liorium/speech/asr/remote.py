@@ -4,17 +4,56 @@ from __future__ import annotations
 
 import base64
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from ..config import CloudAsrConfig, DeepSeekAsrConfig, MiMoAsrConfig, OpenAIAsrConfig
 from ..errors import SpeechConfigError, SpeechNetworkError
 from ..providers import base
-from ..types import Transcript
+from ..types import Transcript, TranscriptSegment
+from ._segments import seconds_to_ms
 
 log = logging.getLogger("liorium.speech.asr.remote")
 
 #: DeepSeek ASR 的 multipart 文件上限（8 MiB）。
 DEEPSEEK_ASR_MAX_BYTES = 8 * 1024 * 1024
+
+
+def _openai_segments(
+    payload: Mapping[str, Any],
+) -> tuple[TranscriptSegment, ...] | None:
+    """OpenAI ``verbose_json`` 的 ``segments[*].start/end``（秒）→ 毫秒。"""
+    native = payload.get("segments")
+    if native is None:
+        return None
+    if not isinstance(native, (list, tuple)):
+        raise SpeechNetworkError(
+            f"OpenAI ASR segments 必须是列表: {type(native).__name__}"
+        )
+    segments: list[TranscriptSegment] = []
+    for index, item in enumerate(native):
+        if not isinstance(item, Mapping):
+            raise SpeechNetworkError(f"OpenAI ASR segments[{index}] 必须是对象: {item!r}")
+        text = item.get("text")
+        if not isinstance(text, str):
+            raise SpeechNetworkError(
+                f"OpenAI ASR segments[{index}].text 必须是 str: {text!r}"
+            )
+        try:
+            segments.append(
+                TranscriptSegment(
+                    start_ms=seconds_to_ms(
+                        item.get("start"), f"OpenAI ASR segments[{index}].start"
+                    ),
+                    end_ms=seconds_to_ms(
+                        item.get("end"), f"OpenAI ASR segments[{index}].end"
+                    ),
+                    text=text,
+                )
+            )
+        except ValueError as exc:
+            raise SpeechNetworkError(f"OpenAI ASR 句段时间戳无效: {exc}") from exc
+    return tuple(segments)
 
 
 async def transcribe_openai(
@@ -27,7 +66,8 @@ async def transcribe_openai(
     """``POST {base_url}/audio/transcriptions``（multipart）。"""
     api_key = base.require_value(cfg.api_key, field="OpenAI ASR API Key（asr.openai.api_key）")
     url = base.join_url(cfg.base_url, "/audio/transcriptions")
-    data: dict[str, str] = {"model": cfg.model, "response_format": "json"}
+    response_format = str(cfg.response_format or "").strip().lower() or "json"
+    data: dict[str, str] = {"model": cfg.model, "response_format": response_format}
     if cfg.language.strip():
         data["language"] = cfg.language.strip()
 
@@ -51,8 +91,14 @@ async def transcribe_openai(
         return Transcript(text=resp.text.strip(), raw=resp.text)
     if isinstance(payload, dict):
         language = str(payload.get("language") or cfg.language or "").strip() or None
+        segments = (
+            _openai_segments(payload) if response_format == "verbose_json" else None
+        )
         return Transcript(
-            text=str(payload.get("text") or "").strip(), language=language, raw=payload
+            text=str(payload.get("text") or "").strip(),
+            language=language,
+            raw=payload,
+            segments=segments,
         )
     return Transcript(text=str(payload).strip(), raw=payload)
 

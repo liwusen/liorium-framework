@@ -151,6 +151,18 @@ class OpenAIAsrConfig(_Section):
     api_key: str = ""
     model: str = "whisper-1"
     language: str = ""
+    #: ``verbose_json`` 才会返回句段原生时间戳；默认 ``json`` 保持既有响应形状。
+    response_format: str = "json"
+
+    @field_validator("response_format")
+    @classmethod
+    def _check_response_format(cls, value: str) -> str:
+        name = str(value or "").strip().lower()
+        if name not in ("json", "verbose_json"):
+            raise ValueError(
+                f"不支持的 response_format: {value!r}（可用: json, verbose_json）"
+            )
+        return name
 
 
 class MiMoAsrConfig(_Section):

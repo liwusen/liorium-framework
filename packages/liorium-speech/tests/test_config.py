@@ -8,7 +8,6 @@ import stat
 from pathlib import Path
 
 import pytest
-
 from liorium.speech.config import (
     SpeechConfig,
     config_path,
@@ -71,6 +70,7 @@ def test_defaults_match_plan() -> None:
         "initial_prompt": "",
     }
     assert cfg.asr.openai.model == "whisper-1"
+    assert cfg.asr.openai.response_format == "json"
     assert cfg.asr.openai.base_url == "https://api.openai.com/v1"
     assert cfg.asr.mimo.model == "mimo-v2.5-asr"
     assert cfg.asr.mimo.language == "auto"
@@ -195,16 +195,39 @@ def test_unknown_field_is_rejected(tmp_path: Path) -> None:
     assert "tts.unknown" in str(info.value)
 
 
+def test_openai_asr_response_format_accepts_verbose_json(tmp_path: Path) -> None:
+    target = tmp_path / "speech.json"
+    target.write_text(
+        json.dumps({"asr": {"openai": {"response_format": " VERBOSE_JSON "}}}),
+        encoding="utf-8",
+    )
+
+    assert load_config(target).asr.openai.response_format == "verbose_json"
+
+
+def test_openai_asr_response_format_rejects_unknown(tmp_path: Path) -> None:
+    target = tmp_path / "speech.json"
+    target.write_text(
+        json.dumps({"asr": {"openai": {"response_format": "srt"}}}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(SpeechConfigError, match="asr.openai.response_format"):
+        load_config(target)
+
+
 def test_save_config_roundtrip_and_atomic(tmp_path: Path) -> None:
     target = tmp_path / "nested" / "speech.json"
     cfg = load_config()
     cfg.tts.provider = "edge"
     cfg.tts.gpt_sovits.port = 6123
+    cfg.asr.openai.response_format = "verbose_json"
     save_config(cfg, target)
 
     assert target.exists()
     assert json.loads(target.read_text(encoding="utf-8"))["tts"]["gpt_sovits"]["port"] == 6123
     assert load_config(target).tts.provider == "edge"
+    assert load_config(target).asr.openai.response_format == "verbose_json"
     leftovers = list(target.parent.glob("*.tmp")) + list(target.parent.glob(".speech.json.*"))
     assert leftovers == []
     if os.name == "posix":
@@ -244,4 +267,5 @@ def test_leaf_paths_cover_sections() -> None:
     assert "tts.openai.api_key" in paths
     assert "tts.faustbot_cloud.service_key" in paths
     assert "asr.whisper.initial_prompt" in paths
+    assert "asr.openai.response_format" in paths
     assert len(paths) == len(set(paths))

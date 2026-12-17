@@ -16,7 +16,8 @@ from typing import Any
 from liorium.processor import Processor, ProcessorContext
 
 from ..errors import SpeechConfigError, SpeechError, SpeechUnavailableError
-from ..types import Transcript
+from ..types import Transcript, TranscriptSegment
+from ._segments import native_ms, seconds_to_ms
 from .audio import decode_audio
 
 log = logging.getLogger("liorium.speech.asr.local")
@@ -148,8 +149,72 @@ def _extract_funasr_text(result: Any) -> str:
     return ""
 
 
+def _segment_text(item: Mapping[str, Any], *, sentence_fallback: bool = False) -> str:
+    text = item.get("text")
+    if text is None and sentence_fallback:
+        text = item.get("sentence")
+    if not isinstance(text, str):
+        raise ValueError(f"ASR 句段缺少字符串文本: {text!r}")
+    return text
+
+
+def _whisper_segments(result: Mapping[str, Any]) -> tuple[TranscriptSegment, ...] | None:
+    """Whisper 原生 ``segments[*].start/end``（秒）→ 毫秒；缺失 → ``None``。"""
+    native = result.get("segments")
+    if native is None:
+        return None
+    if not isinstance(native, (list, tuple)):
+        raise ValueError(f"Whisper segments 必须是列表: {type(native).__name__}")
+    segments: list[TranscriptSegment] = []
+    for index, item in enumerate(native):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"Whisper segments[{index}] 必须是对象: {item!r}")
+        segments.append(
+            TranscriptSegment(
+                start_ms=seconds_to_ms(item.get("start"), f"Whisper segments[{index}].start"),
+                end_ms=seconds_to_ms(item.get("end"), f"Whisper segments[{index}].end"),
+                text=_segment_text(item),
+            )
+        )
+    return tuple(segments)
+
+
+def _funasr_result(result: Any) -> Mapping[str, Any] | None:
+    if isinstance(result, Mapping):
+        return result
+    if isinstance(result, (list, tuple)) and result:
+        return _funasr_result(result[0])
+    return None
+
+
+def _funasr_segments(result: Any) -> tuple[TranscriptSegment, ...] | None:
+    """FunASR 原生 ``sentence_info[*].start/end``（毫秒）；缺失 → ``None``。"""
+    payload = _funasr_result(result)
+    if payload is None:
+        return None
+    native = payload.get("sentence_info")
+    if native is None:
+        return None
+    if not isinstance(native, (list, tuple)):
+        raise ValueError(f"FunASR sentence_info 必须是列表: {type(native).__name__}")
+    segments: list[TranscriptSegment] = []
+    for index, item in enumerate(native):
+        if not isinstance(item, Mapping):
+            raise ValueError(f"FunASR sentence_info[{index}] 必须是对象: {item!r}")
+        segments.append(
+            TranscriptSegment(
+                start_ms=native_ms(
+                    item.get("start"), f"FunASR sentence_info[{index}].start"
+                ),
+                end_ms=native_ms(item.get("end"), f"FunASR sentence_info[{index}].end"),
+                text=_segment_text(item, sentence_fallback=True),
+            )
+        )
+    return tuple(segments)
+
+
 class ASRProcessor(Processor):
-    """``{audio, filename, mime}`` → ``{status, text, engine, language}``。"""
+    """``{audio, filename, mime}`` → ``{status, text, engine, language, segments, raw}``。"""
 
     NAME = "ASR"
     SETUP_TIMEOUT = 1800.0
@@ -163,11 +228,13 @@ class ASRProcessor(Processor):
         self._settings: dict[str, str] = {}
 
     def setup_fingerprint(self, config: dict[str, Any]) -> str:
+        """只把影响安装/下载的字段纳入指纹。
+
+        ``language`` / ``initial_prompt`` 等纯运行参数改了就换不了模型文件，
+        因此不参与指纹——换语言或提示词仍复用同一份 setup 缓存。
+        """
         settings = _settings(config)
-        return (
-            f"{settings['engine']}:{settings['model']}:{settings['device']}:"
-            f"{settings['language']}:{settings['initial_prompt']}"
-        )
+        return f"{settings['engine']}:{settings['model']}:{settings['device']}"
 
     def _load(self, settings: Mapping[str, str], data_dir: Path) -> Any:
         engine = settings["engine"]
@@ -195,11 +262,18 @@ class ASRProcessor(Processor):
         self._settings = settings
         ctx.log("ASR 模型已就绪")
 
-    def _transcribe(self, samples: Any) -> tuple[str, str | None]:
+    def _transcribe(
+        self, samples: Any
+    ) -> tuple[str, str | None, tuple[TranscriptSegment, ...] | None, Any]:
         settings = self._settings
         if self._engine == "funasr":
             result = self._model.generate(input=samples, dtype="float32")
-            return _extract_funasr_text(result), settings.get("language") or None
+            return (
+                _extract_funasr_text(result),
+                settings.get("language") or None,
+                _funasr_segments(result),
+                result,
+            )
 
         result = self._model.transcribe(
             samples,
@@ -208,10 +282,10 @@ class ASRProcessor(Processor):
             fp16="cuda" in str(settings.get("device", "")).lower(),
         )
         if not isinstance(result, Mapping):
-            return str(result or "").strip(), None
+            return str(result or "").strip(), None, None, result
         text = str(result.get("text") or "").strip()
         language = result.get("language") or settings.get("language") or None
-        return text, str(language) if language else None
+        return text, str(language) if language else None, _whisper_segments(result), result
 
     def invoke(self, ctx: ProcessorContext, data: Any) -> dict[str, Any]:
         payload = data if isinstance(data, Mapping) else {}
@@ -224,7 +298,7 @@ class ASRProcessor(Processor):
 
         try:
             samples = decode_audio(bytes(raw), filename)
-            text, language = self._transcribe(samples)
+            text, language, segments, native = self._transcribe(samples)
         except SpeechError as exc:
             return {"status": "error", "error": str(exc)}
         except Exception as exc:  # worker 内不让单次推理异常打断整个 Processor
@@ -236,6 +310,8 @@ class ASRProcessor(Processor):
             "text": text,
             "engine": self._engine,
             "language": language or "",
+            "segments": segments,
+            "raw": native,
         }
 
     def stop(self, ctx: ProcessorContext) -> None:
@@ -295,10 +371,12 @@ async def transcribe_local(
     if result.get("status") != "success":
         raise SpeechError(str(result.get("error") or "本地 ASR 失败"))
     language = result.get("language") or None
+    segments = result.get("segments")
     return Transcript(
         text=str(result.get("text") or "").strip(),
         language=str(language) if language else None,
-        raw=dict(result),
+        raw=result.get("raw"),
+        segments=tuple(segments) if segments is not None else None,
     )
 
 

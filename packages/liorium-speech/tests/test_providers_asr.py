@@ -7,7 +7,7 @@ import sys
 import types
 
 import pytest
-
+from _speech_fixtures import http, json_response, text_response  # noqa: F401
 from liorium.speech import asr
 from liorium.speech.config import load_config
 from liorium.speech.errors import (
@@ -16,9 +16,7 @@ from liorium.speech.errors import (
     SpeechRateLimitError,
     SpeechUnavailableError,
 )
-from liorium.speech.types import Transcript
-
-from _speech_fixtures import http, json_response, text_response  # noqa: F401
+from liorium.speech.types import Transcript, TranscriptSegment
 
 
 def _cfg():
@@ -73,6 +71,72 @@ async def test_openai_non_json_body_falls_back_to_text(http) -> None:
     assert result.raw == "plain text"
 
 
+async def test_openai_verbose_json_converts_segments(http) -> None:  # noqa: F811
+    cfg = _cfg()
+    cfg.asr.provider = "openai"
+    cfg.asr.openai.api_key = "key"
+    cfg.asr.openai.response_format = "verbose_json"
+    raw = {
+        "text": " 你好世界 ",
+        "language": "zh",
+        "segments": [
+            {"id": 0, "start": 0.0, "end": 1.234, "text": " 你好"},
+            {"id": 1, "start": 1.234, "end": 2.5, "text": "世界"},
+        ],
+    }
+    http.queue(json_response(raw))
+
+    result = await asr.transcribe(b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg)
+
+    assert http.calls[0][2]["data"] == {
+        "model": "whisper-1",
+        "response_format": "verbose_json",
+    }
+    assert result == Transcript(
+        text="你好世界",
+        language="zh",
+        raw=raw,
+        segments=(
+            TranscriptSegment(start_ms=0, end_ms=1234, text=" 你好"),
+            TranscriptSegment(start_ms=1234, end_ms=2500, text="世界"),
+        ),
+    )
+
+
+async def test_openai_verbose_json_missing_and_empty_segments(http) -> None:  # noqa: F811
+    cfg = _cfg()
+    cfg.asr.provider = "openai"
+    cfg.asr.openai.api_key = "key"
+    cfg.asr.openai.response_format = "verbose_json"
+
+    http.queue(json_response({"text": "hi"}))
+    missing = await asr.transcribe(b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg)
+    http.queue(json_response({"text": "hi", "segments": []}))
+    empty = await asr.transcribe(b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg)
+
+    assert missing.segments is None
+    assert empty.segments == ()
+
+
+@pytest.mark.parametrize(
+    "segments",
+    [
+        [{"start": "0", "end": 1.0, "text": "x"}],
+        [{"start": 2.0, "end": 1.0, "text": "x"}],
+        [{"start": 0.0, "end": 1.0}],
+    ],
+)
+async def test_openai_verbose_json_invalid_segments(http, segments) -> None:  # noqa: F811
+    cfg = _cfg()
+    cfg.asr.provider = "openai"
+    cfg.asr.openai.api_key = "key"
+    cfg.asr.openai.response_format = "verbose_json"
+    http.queue(json_response({"text": "hi", "segments": segments}))
+
+    with pytest.raises(SpeechNetworkError, match="segments|时间戳"):
+        await asr.transcribe(b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg)
+
+
 async def test_openai_missing_key(http) -> None:
     cfg = _cfg()
     cfg.asr.provider = "openai"
@@ -101,6 +165,7 @@ async def test_mimo_payload_and_parse(http) -> None:
 
     assert result.text == "你好"
     assert result.language is None
+    assert result.segments is None
     method, url, kwargs = http.calls[0]
     assert url == "https://api.xiaomimimo.com/v1/chat/completions"
     assert kwargs["headers"]["api-key"] == "mimo-key"
@@ -146,6 +211,7 @@ async def test_deepseek_asr_multipart_and_parse(http) -> None:
     result = await asr.transcribe(b"WAV", filename="a.wav", mime="audio/wav", config=cfg)
 
     assert result == Transcript(text="上海今天天气怎么样？", raw=raw)
+    assert result.segments is None
     method, url, kwargs = http.calls[0]
     assert method == "POST"
     assert url == "https://api.deepseek.com/v1/tools/asr"
@@ -194,6 +260,7 @@ async def test_cloud_asr_multipart_and_parse(http) -> None:
 
     assert result.text == "云端文本"
     assert result.language == "ja"
+    assert result.segments is None
     method, url, kwargs = http.calls[0]
     assert url == "https://cloud.test/v1/asr"
     assert kwargs["headers"] == {"Authorization": "Bearer svc-key"}
@@ -268,6 +335,58 @@ async def test_local_whisper_flat_config(monkeypatch) -> None:
         "language": "zh",
         "initial_prompt": "提示",
     }
+
+
+async def test_provider_override_remote_does_not_mutate_config(http) -> None:  # noqa: F811
+    cfg = _cfg()
+    cfg.asr.provider = "funasr"
+    cfg.asr.openai.api_key = "key"
+    http.queue(json_response({"text": "ok"}))
+
+    result = await asr.transcribe(
+        b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg, provider=" OpenAI "
+    )
+
+    assert result.text == "ok"
+    assert cfg.asr.provider == "funasr"
+    assert http.calls[0][1] == "https://api.openai.com/v1/audio/transcriptions"
+
+
+async def test_provider_override_selects_local_engine(monkeypatch) -> None:
+    seen: dict[str, object] = {}
+
+    async def transcribe_local(audio, *, filename, mime, config):
+        seen.update(config)
+        return Transcript(text="local")
+
+    fake_local = types.ModuleType("liorium.speech.asr.local")
+    fake_local.transcribe_local = transcribe_local  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "liorium.speech.asr.local", fake_local)
+    monkeypatch.setattr(asr, "local", fake_local, raising=False)
+
+    cfg = _cfg()
+    cfg.asr.provider = "funasr"
+    cfg.asr.whisper.language = "ja"
+    result = await asr.transcribe(
+        b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg, provider="whisper"
+    )
+
+    assert result.text == "local"
+    assert seen["engine"] == "whisper"
+    assert seen["language"] == "ja"
+    assert cfg.asr.provider == "funasr"
+
+
+@pytest.mark.parametrize("provider", ["nope", "", "   "])
+async def test_provider_override_rejects_unknown_or_empty(http, provider) -> None:  # noqa: F811
+    cfg = _cfg()
+    cfg.asr.openai.api_key = "key"
+
+    with pytest.raises(SpeechConfigError, match="ASR provider"):
+        await asr.transcribe(
+            b"AUDIO", filename="a.wav", mime="audio/wav", config=cfg, provider=provider
+        )
+    assert http.calls == []
 
 
 async def test_register_asr_processor_forwards(monkeypatch) -> None:

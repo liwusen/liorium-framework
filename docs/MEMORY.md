@@ -167,6 +167,7 @@ LangChain 的 `var_child_runnable_config`，那次 LLM 调用会成为主 run �
 | `keyword_index` | `True` | 是否建 `index/fts.sqlite`（关掉则检索退回 LIKE 打分） |
 | `vectors` | `True` | 是否启用向量检索/索引器（还要有 `embed` 且装了 `[vector]`，否则自动关闭） |
 | `extraction` | `True` | 是否在写记忆后自动抽实体（还要有 `ctx.model`，否则自动关闭） |
+| `maintenance_enabled` | `False` | Araya 自动维护总开关（严格布尔，只由 profile 控制；默认关闭） |
 | `embed` | `null` | `{model, base_url, api_key}`；给了才建 embedding / 向量后端 |
 
 `Config` 是 pydantic 模型（`extra="forbid"`）：profile `load()` 时就校验并补默认值，
@@ -259,6 +260,7 @@ liorium-cli setup memory set embed-model text-embedding-3-small
 liorium-cli setup memory set embed-key sk-...
 liorium-cli setup memory set vectors off       # 只跑关键词检索
 liorium-cli setup memory set extraction off    # 不抽实体
+liorium-cli setup memory set maintenance on     # 开启 Araya 自动维护（profile 开关）
 liorium-cli setup memory show                  # 看当前记忆配置与库位置
 liorium-cli setup memory disable               # 从 profile 里删掉 memory 条目
 ```
@@ -312,6 +314,17 @@ realm_factory = lambda spec: MemoryRealm(
 | 写完记忆立刻 `memory_search` 搜不到语义结果 | 向量是**最终一致**的（后台队列，几百毫秒~几秒）；关键词结果立刻就有。要立刻齐可用 `realm.drain_index()` |
 | 每一笔写入都多一次模型调用 | 那是抽取。profile 里写 `config: {"extraction": false}`（或 `setup memory set extraction off`） |
 | 关键词搜得到、语义一直搜不到 | `store.keyword_index_status()` 看 `pending_vectors`；`realm.drain_index()` 手动推完，失败原因看 ERROR 日志 |
+
+### 8.2 Araya 自动维护（可选，默认关闭）
+
+- 总开关只在 profile：`realms[id=memory].config.maintenance_enabled`（`liorium-cli setup memory set maintenance on|off`）；其余 `idle_minutes`、水位、最近运行、待触发全部在 realm state 的 `maintenance` 键。
+- 空闲触发：用户回合结束后无用户活动达到 `idle_minutes`（默认 30），且水位后存在非 `/araya/` 变更才跑；手动触发不受空闲 / 无变更限制。运行单飞，运行中再次触发只合并一个 `pending_trigger`。
+- 模型与运行：`ctx.chat_model` 取当前 Agent 主模型（可思考；`apply()` 后自动刷新）；每轮维护创建隔离的临时 `LioriumAgent`（内部 `ArayaToolRealm`），关闭并清理临时目录；有界循环 80 步 / 15 分钟；成功把 `watermark_ts` 推进到本轮 `scan_ts`（不吞并发写入），失败 / 取消不推进水位并写错误日志。`run_tool_loop` 仅保留为兼容入口，内部同样走临时 `LioriumAgent`。
+- Artifact：工具输出走正常 `OutputStore` / `ArtifactStore` 包装（不调高 `max_tool_output_chars` 绕过），子 Agent 正常挂载 `/artifacts`；优先共享父 `ctx.artifacts`（缺失时每轮临时目录创建正常 store），关闭子 Agent 不 `reset()` 父 store。内部工具 `artifact(artifact_id, begin_line, end_line)` 按 1-indexed 闭区间读取工具输出文本（裸 id / `artifact://` / `artifacts://`，支持负行号、clamp、反向范围；错误返回 JSON error）；图片 / 多模态 artifact 只返回元数据。
+- 多模态记忆：`ArayaToolRealm` 只读挂载父 `/memories` 投影；`araya_read_file` 对图片 / 音频 / 视频返回 `multimodal_tool_result` 引用（`image_refs` / `audio_refs` / `video_refs`，`memories://<path>`），文本保持原 JSON，其他二进制只返回 `content_type` / `description` / `bytes` 元数据，不内联 base64；`mm_bridge` 只在模型请求期解析引用，不写回 ToolMessage、checkpoint、artifact store 或日志；子 Agent 继承父 `AgentSpec.images` 配置；`araya_list_tree` 返回 `content_type`。
+- execute：`MemoryRealm` 始终声明 `requires=("core",)`，通过 `core.execute` 注册 `araya`（`status` / `changes` / `runs` / `log` / `trigger` / `configure`）；关闭时模块仍注册并报告 `enabled=false`，`trigger` 报 `maintenance disabled in profile`。子代理看不到该模块，关闭维护也不创建临时 `LioriumAgent`。
+- 路径：`/auto_index.md` 正常建索引；`/araya/log/<run_id>.md` 与 `/araya/private_data/*` 强制 `index=False`（不建分块 / 向量）；维护工具（含 `artifact`）不进入普通 `MemoryRealm.tools()`，也不开放裸 SQL。
+- 维护职责覆盖自动索引、标签 / 权重 / 正文、图谱补漏 / 合并 / 关系、运行日志与私有笔记；复用现有写入时抽取 / 分块 / 索引，不重复实现。
 
 ## 9. 内存与性能预算（估算）
 

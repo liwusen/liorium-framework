@@ -78,7 +78,7 @@ class MemoryRealm:
     """记忆 realm：SQLite 懒加载投影 + 混合检索/维护工具 + prompt 用法说明。"""
 
     id = "memory"
-    requires: tuple[str, ...] = ()
+    requires: tuple[str, ...] = ("core",)
     state_scope = "agent"
     instance_scope = "tree"
     """整棵 Agent 树一份：sqlite 库与 ``/memories`` 挂载都是全树唯一的资源。"""
@@ -127,6 +127,9 @@ class MemoryRealm:
             store.revision() if store is not None else None
         )
         self._tools: list[Any] | None = None
+        self._maintainer: Any = None
+        self._araya_api: Any = None
+        self._execute_registry: Any = None
 
     # ------------------------------------------------------------------
     # 生命周期
@@ -168,6 +171,33 @@ class MemoryRealm:
         self._vfs = self._build_vfs()
         self._revision = store.revision()
         await self._prepare_index(ctx)
+        from .araya import ArayaAPI, ArayaMaintainer
+
+        self._maintainer = ArayaMaintainer(self, ctx)
+        await self._maintainer.start()
+        self._araya_api = ArayaAPI(self, self._maintainer)
+        resolver = getattr(ctx, "capability_resolver", None)
+        if resolver is not None:
+            try:
+                registry = ctx.capability("core.execute")
+                registry.register(
+                    owner="memory",
+                    name="araya",
+                    methods={
+                        "status": self._araya_api.status,
+                        "changes": self._araya_api.changes,
+                        "runs": self._araya_api.runs,
+                        "log": self._araya_api.log,
+                        "trigger": self._araya_api.trigger,
+                        "configure": self._araya_api.configure,
+                    },
+                )
+                self._execute_registry = registry
+            except Exception:
+                await self._maintainer.stop()
+                self._maintainer = None
+                self._araya_api = None
+                raise
         await ctx.state.update_many(
             {
                 "db": str(store.path),
@@ -186,6 +216,20 @@ class MemoryRealm:
         )
 
     async def stop(self, ctx: Any) -> None:
+        if self._execute_registry is not None:
+            try:
+                self._execute_registry.unregister("memory", "araya")
+            except Exception as exc:  # noqa: BLE001 - 退役路径清理不掩盖其他关闭动作
+                log.warning("注销 araya execute 模块失败: %s", exc)
+            self._execute_registry = None
+        if self._maintainer is not None:
+            try:
+                await self._maintainer.stop()
+            except Exception as exc:  # noqa: BLE001
+                log.error("停止 Araya 维护器失败: %s", exc, exc_info=exc)
+            finally:
+                self._maintainer = None
+                self._araya_api = None
         self._ctx = None
         if self._indexer is not None:
             await self._indexer.aclose()
@@ -402,12 +446,31 @@ class MemoryRealm:
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        return (
+        text = (
             "记忆（`memories://`）：\n"
             "- 写入前先 `memory_search` 同主题，避免重复；同一事实改已有条目，不要新建近似路径。\n"
             "- 只存长期事实；本轮临时上下文、工具输出、可从文件重读的内容不要写入。\n"
             "- 查实体关系时先用 `memory_graph` 搜索实体，再查邻居或详情。"
         )
+        if self.config.maintenance_enabled:
+            text += (
+                "\n- 记忆自动维护已启用：用 `execute` 的 `araya` 模块查 `status()`、"
+                "`changes()`、`runs()`、`log()`，或 `trigger()` 手动触发；"
+                "`configure(idle_minutes=...)` 改空闲阈值。"
+            )
+        return text
+
+    async def on_turn_start(self, turn: Any) -> None:
+        if getattr(turn, "origin", "user") != "user":
+            return
+        if self._maintainer is not None:
+            await self._maintainer.on_user_turn_start()
+
+    async def on_turn_end(self, turn: Any, outcome: Any = None) -> None:
+        if getattr(turn, "origin", "user") != "user":
+            return
+        if self._maintainer is not None:
+            await self._maintainer.on_user_turn_end()
 
     def mounts(self) -> dict[str, VfsMount]:
         if self._vfs is None:

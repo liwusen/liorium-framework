@@ -67,6 +67,8 @@ MEMORY_SHORTCUTS = {
     "embed_key": "embed_key",
     "vectors": "vectors",
     "extraction": "extraction",
+    "maintenance": "maintenance_enabled",
+    "maintenance_enabled": "maintenance_enabled",
 }
 
 MEMORY_EMBED_FIELDS = {
@@ -856,6 +858,7 @@ def memory_settings(ctx: Ctx, data: Mapping[str, Any] | None = None) -> dict[str
         "embed_key": str(embed.get("api_key") or embed.get("key") or ""),
         "vectors": bool(config.get("vectors", True)),
         "extraction": bool(config.get("extraction", True)),
+        "maintenance_enabled": bool(config.get("maintenance_enabled", False)),
     }
 
 
@@ -875,6 +878,7 @@ def memory_show(ctx: Ctx) -> int:
         "embed_key": cfg.mask_secret(settings["embed_key"]),
         "vectors": settings["vectors"],
         "extraction": settings["extraction"],
+        "maintenance_enabled": settings["maintenance_enabled"],
         "file": str(ctx.profile_path()),
     }
     if ctx.json_mode:
@@ -891,9 +895,12 @@ def memory_show(ctx: Ctx) -> int:
             ("embed key", payload["embed_key"]),
             ("向量索引", "开" if payload["vectors"] else "关"),
             ("实体抽取", "开" if payload["extraction"] else "关"),
+            ("自动维护", "开" if payload["maintenance_enabled"] else "关"),
         ],
     )
-    ctx.out("  用法: setup memory set dir <路径> / set embed-model <模型> / enable|disable")
+    ctx.out(
+        "  用法: setup memory set dir <路径> / set embed-model <模型> / set maintenance on|off / enable|disable"
+    )
     return 0
 
 
@@ -902,7 +909,7 @@ def memory_set(ctx: Ctx, key: str, value: str) -> int:
     if token is None:
         raise ConfigError(
             "用法: setup memory set <dir|embed-model|embed-base-url|embed-key"
-            "|vectors|extraction|enabled> <值>"
+            "|vectors|extraction|maintenance|enabled> <值>"
         )
     data = ctx.load_profile()
     if token == "enabled":
@@ -924,9 +931,10 @@ def memory_set(ctx: Ctx, key: str, value: str) -> int:
         else:
             config.pop("dir", None)
         shown: Any = text or "(默认)"
-    elif token in ("vectors", "extraction"):
-        parsed = cfg.coerce_bool(value, f"memory.{token}")
-        config[token] = parsed
+    elif token in ("vectors", "extraction", "maintenance_enabled"):
+        field_name = "maintenance_enabled" if token == "maintenance_enabled" else token
+        parsed = cfg.coerce_bool(value, f"memory.{field_name}")
+        config[field_name] = parsed
         shown = "开" if parsed else "关"
     else:
         field = MEMORY_EMBED_FIELDS[token]  # model / base_url / api_key
@@ -1934,7 +1942,7 @@ def build_parser() -> argparse.ArgumentParser:
     msub.add_parser("enable", help="启用记忆")
     msub.add_parser("disable", help="停用记忆")
     mset = msub.add_parser("set", help="设置记忆配置项")
-    mset.add_argument("key", help="dir / embed-model / embed-base-url / embed-key / vectors / extraction / enabled")
+    mset.add_argument("key", help="dir / embed-model / embed-base-url / embed-key / vectors / extraction / maintenance / enabled")
     mset.add_argument("value")
     minit = msub.add_parser("init", help="初始化记忆目录与记忆库")
     minit.add_argument("--dir", dest="directory", default=None, help="同时把目录写进配置")

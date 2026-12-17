@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
 class EmbedConfig(BaseModel):
@@ -57,6 +57,8 @@ class MemoryConfig(BaseModel):
     extraction: bool = True
     list_limit: int = Field(default=200, ge=1)
     keyword_index: bool = True
+    maintenance_enabled: StrictBool = False
+    """Araya 记忆自动维护总开关；只由 profile 控制，默认关闭。"""
 
     @model_validator(mode="after")
     def _check_layout(self) -> "MemoryConfig":

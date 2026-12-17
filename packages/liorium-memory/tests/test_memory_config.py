@@ -40,6 +40,8 @@ def test_config_defaults_and_validation() -> None:
     assert config.extraction is True
     assert config.list_limit == 200
     assert config.keyword_index is True
+    assert config.maintenance_enabled is False
+    assert MemoryConfig(maintenance_enabled=True).maintenance_enabled is True
 
     with pytest.raises(ValidationError):
         MemoryConfig(unknown_key=1)
@@ -47,6 +49,10 @@ def test_config_defaults_and_validation() -> None:
         MemoryConfig(dir="a", db_path="b")
     with pytest.raises(ValidationError):
         MemoryConfig(list_limit=0)
+    with pytest.raises(ValidationError):
+        MemoryConfig(maintenance_enabled="not-a-bool")
+    with pytest.raises(ValidationError):
+        MemoryConfig(maintenance_enabled=1)
 
 
 def test_realm_validates_config_on_construction() -> None:

@@ -175,62 +175,68 @@ class EntityGraph:
 
     def delete(self, eid: str) -> bool:
         ident = str(eid)
-        if self.get(ident) is None:
-            return False
         with self.store._transaction() as conn:  # noqa: SLF001
+            row = conn.execute(
+                "SELECT id FROM nodes WHERE id=? AND type='entity'", (ident,)
+            ).fetchone()
+            if row is None:
+                return False
             conn.execute("DELETE FROM edges WHERE src=? OR dst=?", (ident, ident))
             conn.execute("DELETE FROM nodes WHERE id=?", (ident,))
         self._body_path(ident).unlink(missing_ok=True)
         return True
 
     def merge(self, keep_id: str, absorb_id: str) -> dict[str, Any]:
-        """把 ``absorb`` 并入 ``keep``：补字段、改指边、去自环/重边，然后删掉 absorb。"""
-        keep, absorb = self.get(keep_id), self.get(absorb_id)
-        if keep is None or absorb is None:
-            raise FileNotFoundError("要合并的两个实体必须都存在")
-        if keep.id == absorb.id:
-            raise ValueError("keep 与 absorb 不能是同一个实体")
+        """把 ``absorb`` 并入 ``keep``：补字段、改指边、去自环/重边，然后删掉 absorb。
 
-        properties = {**absorb.properties, **keep.properties}
-        kb_refs = list(keep.kb_refs)
-        absorb_body = self._body_ref(absorb.id)
-        for ref in absorb.kb_refs:
-            if ref != absorb_body and ref not in kb_refs:
-                kb_refs.append(ref)
-        entity_type = keep.entity_type
-        if entity_type == "custom":
-            entity_type = absorb.entity_type or entity_type
-        description = keep.description or absorb.description
+        读取与全部 SQL 变更放在同一个事务里，避免并发新增的边在快照后被漏掉。
+        """
+        with self.store._transaction() as conn:  # noqa: SLF001
+            keep, absorb = self.get(keep_id), self.get(absorb_id)
+            if keep is None or absorb is None:
+                raise FileNotFoundError("要合并的两个实体必须都存在")
+            if keep.id == absorb.id:
+                raise ValueError("keep 与 absorb 不能是同一个实体")
 
-        incident = self.store._all(  # noqa: SLF001
-            "SELECT src, dst, type FROM edges WHERE (src=? OR dst=?) AND type<>?",
-            (absorb.id, absorb.id, TREE_EDGE),
-        )
-        existing = {
-            (str(row["src"]), str(row["dst"]), str(row["type"]))
-            for row in self.store._all(  # noqa: SLF001
-                "SELECT src, dst, type FROM edges WHERE src<>? AND dst<>? AND type<>?",
+            properties = {**absorb.properties, **keep.properties}
+            kb_refs = list(keep.kb_refs)
+            absorb_body = self._body_ref(absorb.id)
+            for ref in absorb.kb_refs:
+                if ref != absorb_body and ref not in kb_refs:
+                    kb_refs.append(ref)
+            entity_type = keep.entity_type
+            if entity_type == "custom":
+                entity_type = absorb.entity_type or entity_type
+            description = keep.description or absorb.description
+
+            incident = self.store._all(  # noqa: SLF001
+                "SELECT src, dst, type FROM edges WHERE (src=? OR dst=?) AND type<>?",
                 (absorb.id, absorb.id, TREE_EDGE),
             )
-        }
-        rewired: list[tuple[str, str, str, str]] = []
-        loops = duplicates = 0
-        for row in incident:
-            src = keep.id if str(row["src"]) == absorb.id else str(row["src"])
-            dst = keep.id if str(row["dst"]) == absorb.id else str(row["dst"])
-            rel_type = str(row["type"] or DEFAULT_RELATION)
-            if src == dst:
-                loops += 1
-                continue
-            if (src, dst, rel_type) in existing:
-                duplicates += 1
-                continue
-            existing.add((src, dst, rel_type))
-            rewired.append((src, dst, rel_type, uuid.uuid4().hex))
+            existing = {
+                (str(row["src"]), str(row["dst"]), str(row["type"]))
+                for row in self.store._all(  # noqa: SLF001
+                    "SELECT src, dst, type FROM edges WHERE src<>? AND dst<>? AND type<>?",
+                    (absorb.id, absorb.id, TREE_EDGE),
+                )
+            }
+            rewired: list[tuple[str, str, str, str]] = []
+            loops = duplicates = 0
+            for row in incident:
+                src = keep.id if str(row["src"]) == absorb.id else str(row["src"])
+                dst = keep.id if str(row["dst"]) == absorb.id else str(row["dst"])
+                rel_type = str(row["type"] or DEFAULT_RELATION)
+                if src == dst:
+                    loops += 1
+                    continue
+                if (src, dst, rel_type) in existing:
+                    duplicates += 1
+                    continue
+                existing.add((src, dst, rel_type))
+                rewired.append((src, dst, rel_type, uuid.uuid4().hex))
 
-        stamp = time.time()
-        data = {"properties": properties, "kb_refs": kb_refs}
-        with self.store._transaction() as conn:  # noqa: SLF001
+            stamp = time.time()
+            data = {"properties": properties, "kb_refs": kb_refs}
             conn.execute(
                 "UPDATE nodes SET name=?, entity_type=?, description=?, data=?, updated_at=?"
                 " WHERE id=?",

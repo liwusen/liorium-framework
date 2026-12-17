@@ -298,6 +298,34 @@ def test_memory_set_migrates_legacy_embed_key(home: Path) -> None:
     cli_profile.load(home / "profile.json")  # 迁移后必须能加载
 
 
+def test_memory_maintenance_setting(home: Path) -> None:
+    ctx, lines = make_ctx(home)
+    assert cli_setup.memory_settings(ctx)["maintenance_enabled"] is False
+
+    assert cli_setup.memory_set(ctx, "maintenance", "on") == 0
+    data = cli_profile.load_raw(home / "profile.json")
+    config = cli_profile.find_realm(data, "memory")["config"]
+    assert config["maintenance_enabled"] is True
+    assert cli_setup.memory_settings(ctx)["maintenance_enabled"] is True
+
+    lines.clear()
+    assert cli_setup.memory_show(ctx) == 0
+    assert any("自动维护" in line and "开" in line for line in lines)
+    loaded = cli_profile.load(home / "profile.json")
+    memory = next(entry for entry in loaded.realms if entry.id == "memory")
+    assert memory.config["maintenance_enabled"] is True
+
+    assert cli_setup.memory_set(ctx, "maintenance", "off") == 0
+    data = cli_profile.load_raw(home / "profile.json")
+    assert cli_profile.find_realm(data, "memory")["config"]["maintenance_enabled"] is False
+    assert cli_setup.memory_settings(ctx)["maintenance_enabled"] is False
+
+    with pytest.raises(cli_config.ConfigError):
+        cli_setup.memory_set(ctx, "maintenance", "maybe")
+    with pytest.raises(cli_config.ConfigError, match="memory."):
+        cli_setup.memory_set(ctx, "maintenance_enabled_typo", "on")
+
+
 # ---------------------------------------------------------------------------
 # 体检 / 总览 / 命令行入口
 # ---------------------------------------------------------------------------

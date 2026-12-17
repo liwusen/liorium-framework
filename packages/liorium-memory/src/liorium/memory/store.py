@@ -830,6 +830,7 @@ class SqliteMemoryStore:
         tags: Iterable[str] = (),
         include_entities: bool = False,
         limit: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """``since_ts`` 之后被写过的节点（维护 Agent / 增量同步用，**不是模型工具**）。
 
@@ -867,6 +868,9 @@ class SqliteMemoryStore:
             else:
                 item["path"] = path
             results.append(item)
+        start = max(0, int(offset))
+        if start:
+            results = results[start:]
         if limit is not None and int(limit) > 0:
             results = results[: int(limit)]
         return results

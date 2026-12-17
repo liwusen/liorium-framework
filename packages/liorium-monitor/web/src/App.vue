@@ -8,6 +8,7 @@ import OverviewPanel from './panels/OverviewPanel.vue'
 import PromptsPanel from './panels/PromptsPanel.vue'
 import QueuesPanel from './panels/QueuesPanel.vue'
 import RealmsPanel from './panels/RealmsPanel.vue'
+import StreamPanel from './panels/StreamPanel.vue'
 import ToolsPanel from './panels/ToolsPanel.vue'
 import UsagePanel from './panels/UsagePanel.vue'
 import VfsPanel from './panels/VfsPanel.vue'
@@ -21,6 +22,7 @@ const NAV: NavItem[] = [
   { id: 'queues', label: 'Inbox', hint: 'bucket · 输入队列', icon: '⇥' },
   { id: 'prompts', label: 'System Prompt', hint: '来源色带 · 全文', icon: '¶' },
   { id: 'events', label: 'Events', hint: '14 类帧 · 回合 / 原始视图', icon: '≡' },
+  { id: 'stream', label: 'Stream', hint: 'watch · 拼图 · 时间轴 · 结果', icon: '▶' },
   { id: 'tools', label: 'Tools', hint: 'schema · 调用结果', icon: '⚙' },
   { id: 'vfs', label: 'VFS', hint: '浏览 / 编辑 / 删除 / 查找', icon: '▤' },
   { id: 'realms', label: 'Realms', hint: '状态 · 工具 · 挂载', icon: '◇' },
@@ -142,6 +144,14 @@ onBeforeUnmount(() => {
     </div>
     <div v-show="active === 'events'" class="panel-host">
       <EventsPanel :frames="frames" :connected="connected" :stream-epoch="streamEpoch" />
+    </div>
+    <div v-show="active === 'stream'" class="panel-host">
+      <StreamPanel
+        :rpc="rpc"
+        :refresh-tick="refreshTick"
+        :frames="frames"
+        :active="active === 'stream'"
+      />
     </div>
     <div v-show="active === 'queues'" class="panel-host">
       <QueuesPanel :rpc="rpc" :refresh-tick="refreshTick" />

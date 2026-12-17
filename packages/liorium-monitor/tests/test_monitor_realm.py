@@ -1,18 +1,18 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from pathlib import Path
 from typing import Any
 
 import pytest
-
 from liorium.agent import RealmSpec
 from liorium.core.errors import RealmError, VfsError
 from liorium.core.ports import ToolDescriptor
 from liorium.core.types import Binary, Image, Text
 from liorium.monitor import MonitorRealm
 from liorium.realm_base import JsonStateStore, RealmContext, RealmMessage, RealmTaskScope
-from liorium.vfs import VirtualFileSystem
+from liorium.vfs import VfsNode, VirtualFileSystem
 
 
 class FakeHarness:
@@ -226,6 +226,257 @@ async def test_vfs_actions(tmp_path: Path) -> None:
 
     mounts = await call(realm, "vfs.mounts")
     assert mounts["mounts"][0]["prefix"] == "/todo"
+
+
+def _stream_dir(name: str, *children: VfsNode) -> VfsNode:
+    return VfsNode(name=name, is_directory=True, children={child.name: child for child in children})
+
+
+def _stream_file(name: str, payload: dict[str, Any] | str) -> VfsNode:
+    text = payload if isinstance(payload, str) else json.dumps(payload, ensure_ascii=False)
+    return VfsNode(name=name, content=Text(text), readonly=True)
+
+
+def _stream_fixture() -> VirtualFileSystem:
+    status = {
+        "watch_id": "w-1",
+        "state": "running",
+        "source": "screen://0",
+        "profile": "screen",
+        "config_fingerprint": "fp",
+        "created_at": "2026-12-11T10:00:00",
+        "updated_at": "2026-12-11T10:01:00",
+        "segment_count": 1,
+        "last_segment_id": "s-1",
+        "queue_depth": 2,
+        "asr_status": "partial",
+        "degraded_reasons": ["audio_gap"],
+        "missing": ["frame"],
+        "vfs": "stream://watches/w-1/",
+        "delivery": {"pushed": 1, "pending": 0},
+        "source_info": {"uri": "screen://0", "fps": 10},
+        "events": [{"name": "source.ready", "data": {"fps": 10}, "at": "10:00:01"}],
+    }
+    metadata = {
+        "segment_id": "s-1",
+        "operation_id": "w-1",
+        "owner_kind": "watch",
+        "source": "screen://0",
+        "profile": "screen",
+        "timeline": {"start_ms": 1000, "end_ms": 4000},
+        "config": {"segment": {"max_ms": 3000}},
+        "processing": {"mode": "realtime", "analysis_fps": 2},
+        "frames": [
+            {
+                "timestamp_ms": 1500,
+                "file": "frames/0001.webp",
+                "width": 320,
+                "height": 180,
+                "score": 0.8,
+                "reasons": ["scene"],
+                "full_resolution": "full_resolution/0001.png",
+                "full_resolution_bytes": 2048,
+            }
+        ],
+        "contact_sheet": {
+            "file": "contact_sheet.webp",
+            "width": 640,
+            "height": 360,
+            "format": "webp",
+            "size_bytes": 1024,
+        },
+        "summary": "summary.md",
+        "asr": [
+            {
+                "index": 0,
+                "start_ms": 1000,
+                "end_ms": 2500,
+                "status": "done",
+                "text": "你好",
+                "segments": [{"start_ms": 1000, "end_ms": 2500, "text": "你好"}],
+            }
+        ],
+        "acoustics": {"speech_ratio": 0.7, "events": []},
+        "degraded": [],
+        "missing": ["frame"],
+        "drops": {"dropped_frames": 2},
+    }
+    manifest = {
+        "process_id": "p-1",
+        "source": "clip.mp4",
+        "profile": "generic",
+        "created_at": "2026-12-11T09:00:00",
+        "expires_at": "2026-12-11T11:00:00",
+        "segments": [
+            {
+                "segment_id": "s-2",
+                "start_ms": 0,
+                "end_ms": 2000,
+                "metadata_uri": "stream://results/p-1/segments/s-2/metadata.json",
+            }
+        ],
+        "summary_uri": "stream://results/p-1/summary.md",
+        "degraded": ["analysis_skipped"],
+        "missing": [],
+    }
+    result_metadata = {
+        "segment_id": "s-2",
+        "operation_id": "p-1",
+        "owner_kind": "result",
+        "source": "clip.mp4",
+        "profile": "generic",
+        "timeline": {"start_ms": 0, "end_ms": 2000},
+        "config": {"analysis_fps": 2},
+        "processing": {"mode": "offline"},
+        "frames": [],
+        "contact_sheet": None,
+        "summary": None,
+        "asr": [],
+        "acoustics": {},
+        "degraded": [],
+        "missing": [],
+        "drops": {},
+    }
+    stream = VirtualFileSystem(root_name="stream", owner_id="video")
+    stream.root.children["profiles"] = _stream_dir(
+        "profiles",
+        _stream_file("screen.json", {"mode": "screen"}),
+        _stream_file("generic.json", {"mode": "generic"}),
+    )
+    stream.root.children["watches"] = _stream_dir(
+        "watches",
+        _stream_dir(
+            "w-1",
+            _stream_file("status.json", status),
+            _stream_dir(
+                "segments",
+                _stream_dir(
+                    "s-1",
+                    _stream_file("metadata.json", metadata),
+                    _stream_file("contact_sheet.webp", "image"),
+                    _stream_dir("full_resolution", _stream_file("0001.png", "image")),
+                ),
+            ),
+        ),
+    )
+    stream.root.children["results"] = _stream_dir(
+        "results",
+        _stream_dir(
+            "p-1",
+            _stream_file("manifest.json", manifest),
+            _stream_file("summary.md", "# 摘要\n\n处理完成。"),
+            _stream_dir(
+                "segments",
+                _stream_dir("s-2", _stream_file("metadata.json", result_metadata)),
+            ),
+        ),
+    )
+    return stream
+
+
+@pytest.mark.asyncio
+async def test_stream_overview_and_detail(tmp_path: Path) -> None:
+    realm, ctx, _harness = await build_realm(tmp_path)
+    ctx.vfs.mount_vfs("/stream", _stream_fixture(), readonly=True)
+    await realm.start(ctx)
+
+    overview = await call(realm, "stream.overview")
+    assert overview["available"] is True
+    assert overview["counts"] == {"watches": 1, "results": 1}
+    assert overview["profiles"] == ["generic", "screen"]
+    assert overview["watches"][0]["watch_id"] == "w-1"
+    assert overview["watches"][0]["state"] == "running"
+    assert overview["watches"][0]["delivery"]["pushed"] == 1
+    assert overview["results"][0]["process_id"] == "p-1"
+    assert overview["results"][0]["segment_count"] == 1
+
+    watch = await call(realm, "stream.detail", {"kind": "watch", "id": "w-1"})
+    assert watch["status"]["asr_status"] == "partial"
+    assert watch["segment_total"] == 1
+    assert watch["config"] == {"segment": {"max_ms": 3000}}
+    index = watch["segments"][0]
+    assert index["vfs"] == "stream://watches/w-1/segments/s-1"
+    assert index["metadata_uri"].endswith("/metadata.json")
+    assert index["start_ms"] == 1000
+    assert index["duration_ms"] == 3000
+    assert index["frame_count"] == 1
+    assert index["full_resolution_count"] == 1
+    assert "frames" not in index and "contact_sheet_uri" not in index
+
+    segment = (await call(
+        realm, "stream.segment", {"kind": "watch", "id": "w-1", "segment_id": "s-1"}
+    ))["segment"]
+    assert segment["contact_sheet_uri"].endswith("/contact_sheet.webp")
+    assert segment["summary_uri"].endswith("/summary.md")
+    assert segment["frames"][0]["uri"].endswith("/frames/0001.webp")
+    assert segment["frames"][0]["full_resolution_uri"].endswith("/full_resolution/0001.png")
+    assert segment["asr_text"] == "[1000-2500ms] 你好"
+
+    result = await call(realm, "stream.detail", {"kind": "result", "id": "p-1"})
+    assert result["manifest"]["process_id"] == "p-1"
+    assert result["summary"] == "# 摘要\n\n处理完成。"
+    assert result["segments"][0]["frame_count"] == 0
+    result_segment = (await call(
+        realm, "stream.segment", {"kind": "result", "id": "p-1", "segment_id": "s-2"}
+    ))["segment"]
+    assert result_segment["contact_sheet_uri"] is None
+    assert result_segment["summary_uri"] is None
+
+
+@pytest.mark.asyncio
+async def test_result_timeline_uses_manifest_without_segment_files(tmp_path: Path) -> None:
+    realm, ctx, _harness = await build_realm(tmp_path)
+    stream = _stream_fixture()
+    result_dir = stream.root.children["results"].children["p-1"]
+    del result_dir.children["segments"]
+    ctx.vfs.mount_vfs("/stream", stream, readonly=True)
+    await realm.start(ctx)
+
+    result = await call(realm, "stream.detail", {"kind": "result", "id": "p-1"})
+    assert result["segment_total"] == 1
+    assert result["segments"][0]["segment_id"] == "s-2"
+    assert result["segments"][0]["start_ms"] == 0
+    assert result["segments"][0]["end_ms"] == 2000
+
+
+@pytest.mark.asyncio
+async def test_stream_timeline_index_is_cached_between_polls(tmp_path: Path) -> None:
+    realm, ctx, _harness = await build_realm(tmp_path)
+    ctx.vfs.mount_vfs("/stream", _stream_fixture(), readonly=True)
+    await realm.start(ctx)
+
+    original = realm._stream_json
+    reads: list[str] = []
+
+    async def counting(path: str):
+        if path.endswith("/metadata.json"):
+            reads.append(path)
+        return await original(path)
+
+    realm._stream_json = counting  # type: ignore[method-assign]
+    await call(realm, "stream.detail", {"kind": "watch", "id": "w-1"})
+    first = len(reads)
+    assert first == 2  # s-1 index + latest config
+    await call(realm, "stream.detail", {"kind": "watch", "id": "w-1"})
+    assert len(reads) == first  # index + latest config are both cached
+
+
+@pytest.mark.asyncio
+async def test_stream_actions_without_mount_and_bad_params(tmp_path: Path) -> None:
+    realm, ctx, _harness = await build_realm(tmp_path)
+    await realm.start(ctx)
+    overview = await call(realm, "stream.overview")
+    assert overview["available"] is False
+    assert overview["watches"] == []
+
+    with pytest.raises(RealmError, match="kind"):
+        await call(realm, "stream.detail", {"kind": "other", "id": "w-1"})
+    with pytest.raises(RealmError, match="合法"):
+        await call(realm, "stream.detail", {"kind": "watch", "id": "../x"})
+    with pytest.raises(RealmError, match="segment_id"):
+        await call(
+            realm, "stream.segment", {"kind": "watch", "id": "w-1", "segment_id": "../x"}
+        )
 
 
 @pytest.mark.asyncio

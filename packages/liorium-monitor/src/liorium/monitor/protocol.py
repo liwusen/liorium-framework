@@ -36,6 +36,9 @@ ACTIONS: tuple[str, ...] = (
     "vfs.mkdir",
     "vfs.remove",
     "vfs.find",
+    "stream.overview",
+    "stream.detail",
+    "stream.segment",
 )
 """Monitor 支持的全部 RPC action（顺序即文档顺序）。"""
 

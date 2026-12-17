@@ -119,6 +119,9 @@ class AgilePushGateway:
                     extra={
                         "flags": int(entry.flags),
                         "context": len(entry.context),
+                        "images": list(entry.images),
+                        "videos": list(entry.videos),
+                        "audios": list(entry.audios),
                         "module": self._runtime.push_owner or "",
                     },
                 )
@@ -309,11 +312,13 @@ class AgilePushGateway:
                 "flags": int(entry.flags),
                 "context": [self._context_dict(item) for item in entry.context],
                 "timeout": entry.timeout,
+                "images": list(entry.images),
+                "videos": list(entry.videos),
+                "audios": list(entry.audios),
             },
         )
 
-    @staticmethod
-    def _payload(entry: Entry) -> dict[str, Any]:
+    def _payload(self, entry: Entry) -> dict[str, Any]:
         return {
             "id": entry.id,
             "text": entry.text,
@@ -321,19 +326,26 @@ class AgilePushGateway:
             "flags": int(entry.flags),
             "origin": entry.origin,
             "timeout": entry.timeout,
-            "context": [
-                {
-                    "source": item.source,
-                    "text": item.text,
-                    "meta": dict(item.meta),
-                }
-                for item in entry.context
-            ],
+            "context": [self._context_dict(item) for item in entry.context],
+            "images": list(entry.images),
+            "videos": list(entry.videos),
+            "audios": list(entry.audios),
         }
 
     @staticmethod
     def _context_dict(item: ContextItem) -> dict[str, Any]:
-        return {"source": item.source, "text": item.text, "meta": dict(item.meta)}
+        payload: dict[str, Any] = {
+            "source": item.source,
+            "text": item.text,
+            "meta": dict(item.meta),
+        }
+        if item.images:  # 普通（无媒体）条目的载荷形状保持不变
+            payload["images"] = list(item.images)
+        if item.videos:
+            payload["videos"] = list(item.videos)
+        if item.audios:
+            payload["audios"] = list(item.audios)
+        return payload
 
     def _mark_muted(self, entry_id: str) -> None:
         if entry_id in self._muted:

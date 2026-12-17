@@ -95,7 +95,7 @@ class CoreToolRealm(BaseRealm):
         return list(self._tools)
 
     def prompt_fragment(self) -> str:
-        """只保留工具之间的选择规则；工具用法在各自 docstring。"""
+        """只保留工具之间的选择规则与高频禁止项；完整用法在 docstring / 挂载文档。"""
         names = [getattr(tool, "name", "") for tool in self._tools]
         if not names and self.ctx is None:  # 还没 start：按全部核心工具描述
             names = list(CORE_TOOL_NAMES)
@@ -109,7 +109,10 @@ class CoreToolRealm(BaseRealm):
         if file_tools:
             listing = " / ".join(f"`{name}`" for name in file_tools)
             if "execute" in present:
-                parts.append(f"文件读写与搜索用 {listing}，不要用 `execute` 或 Shell 绕开。")
+                parts.append(
+                    f"单文件读取、写入、编辑与搜索用 {listing}；需要跨多个文件批量处理、"
+                    "结构化解析或脚本化调用时，在一个 `execute` Python cell 里完成。"
+                )
             else:
                 parts.append(f"文件读写与搜索用 {listing}。")
         if "execute" in present and "job" in present:
@@ -118,6 +121,20 @@ class CoreToolRealm(BaseRealm):
             parts.append("`execute` 只做前台执行。")
         elif "job" in present:
             parts.append("需要后台继续跑的命令用 `job`。")
+        if "execute" in present:
+            parts.append(
+                "多步计算、批量文件操作、JSON/表格解析、重复调用工具时，用一次 "
+                "`execute(language=\"python\")` cell 串联完成，不要拆成多轮 execute，"
+                "也不要每次重开会话。"
+                "同一 Agent 的 Python/Shell 会话跨调用保留变量、导入和 cwd；先复用，"
+                "只有会话损坏或需要隔离时才 `reset=True`。"
+                "在 Python 里先用 `await tool.list()` / `await harness.info()` 确认能力；"
+                "工具用 `await tool.call(name, args)` 或 `await tool.<name>(args)`，"
+                "VFS 用 `await vfs.*`，产物用 `await artifacts.*`。"
+                "长时间命令用 `job`，不要占住 execute。"
+                "Python 里产出图片时用 `await toolMMOutput.put(base64)` 并入本次 execute 结果；"
+                "不要把原始 base64 打印到 stdout。"
+            )
         return " ".join(parts)
 
     # ------------------------------------------------------------------

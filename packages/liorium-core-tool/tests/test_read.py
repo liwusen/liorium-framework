@@ -633,10 +633,11 @@ class TestContentKind:
         payload = json.loads(await _call(read, "screen://shot"))
         assert payload["kind"] == "multimodal_tool_result"
         assert payload["text"] == "图片: shot (8 bytes)"
-        assert payload["images"][0]["url"].startswith("data:image/png;base64,")
-        # 绝不能把 base64 拼进给人看的文本
-        assert "base64" not in payload["text"]
-        assert "data:image" not in payload["text"]
+        # VFS 图片只返回引用（解析 / base64 只发生在模型请求里）
+        assert payload["image_refs"] == ["screen://shot"]
+        assert "images" not in payload
+        assert "base64" not in json.dumps(payload)
+        assert "data:image" not in json.dumps(payload)
 
     async def test_image_node_force_plain_text(self, runtime: ToolRuntime) -> None:
         runtime.vfs.mount_node("/screen", _dir("screen", _file("shot", Image(data=PNG_BYTES, mime="image/png"))))
@@ -657,6 +658,43 @@ class TestContentKind:
             "大小: 2 bytes\n"
             "引用: artifacts://subagents/blob.bin"
         )
+
+    @pytest.mark.parametrize(
+        ("name", "mime", "field", "label"),
+        [
+            ("clip.mp4", "video/mp4", "video_refs", "视频"),
+            ("voice.wav", "audio/wav", "audio_refs", "音频"),
+        ],
+    )
+    async def test_media_binary_returns_reference_not_bytes(
+        self, runtime: ToolRuntime, name: str, mime: str, field: str, label: str
+    ) -> None:
+        runtime.vfs.mount_node(
+            "/stream",
+            _dir("stream", _file(name, Binary(data=b"media-bytes", mime=mime))),
+        )
+        read = build_read_tool(runtime)
+        payload = json.loads(await _call(read, f"stream://{name}"))
+        assert payload == {
+            "kind": "multimodal_tool_result",
+            "text": f"{label}: {name} (11 bytes)",
+            field: [f"stream://{name}"],
+        }
+        assert "base64" not in json.dumps(payload)
+
+    async def test_binary_video_mime_does_not_use_extension_guess(
+        self, runtime: ToolRuntime
+    ) -> None:
+        runtime.vfs.mount_node(
+            "/stream",
+            _dir(
+                "stream",
+                _file("clip.dat", Binary(data=b"not-video", mime="application/octet-stream")),
+            ),
+        )
+        output = await _call(build_read_tool(runtime), "stream://clip.dat")
+        assert "video_refs" not in output
+        assert "类型: application/octet-stream" in output
 
     async def test_artifact_image_is_reference_form(self, runtime: ToolRuntime) -> None:
         runtime.vfs.mount_node(
@@ -688,3 +726,26 @@ class TestContentKind:
         assert await _call(read, "shot.png", force_plain_text=True) == (
             "[图片文件: shot.png]\n大小: 8 bytes\n类型: .png"
         )
+
+
+async def test_memory_image_returns_reference_not_bytes(runtime: ToolRuntime) -> None:
+    """记忆图片 → ``memory://<path>`` 引用（mm_bridge 按 ``/memories`` 规范挂载点解析）。"""
+    runtime.vfs.mount_node(
+        "/memories",
+        _dir(
+            "memories",
+            _file(
+                "photo.png",
+                Image(data=PNG_BYTES, mime="image/png"),
+                description="书桌一角",
+            ),
+        ),
+    )
+    read = build_read_tool(runtime)
+    payload = json.loads(await _call(read, "memory://photo.png"))
+    assert payload == {
+        "kind": "multimodal_tool_result",
+        "text": "书桌一角",
+        "image_refs": ["memory://photo.png"],
+    }
+    assert "base64" not in json.dumps(payload)

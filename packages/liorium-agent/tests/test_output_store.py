@@ -544,3 +544,56 @@ def test_artifact_dataclass_defaults() -> None:
     assert artifact.lines == 0
     assert artifact.get() == ""
     assert artifact.summary() == "(空输出)"
+
+
+# ── image_refs：纯引用透传（P2 §8.2，不复制进 OutputStore）──────────────────
+
+
+def _make_image_refs_tool():
+    @tool
+    def image_refs_tool() -> dict:
+        """VFS 图片 read 的产物（只带引用）。"""
+        return {
+            "kind": "multimodal_tool_result",
+            "text": "图片: frame.png (8 bytes)",
+            "image_refs": ["stream://watches/w1/frame.png"],
+        }
+
+    return image_refs_tool
+
+
+def test_wrap_passes_image_refs_through_without_storing() -> None:
+    """``image_refs`` 是纯引用形态：原样交给模型，OutputStore 不新增任何东西。"""
+    store = OutputStore()
+    wrapped = wrap_tool_output(_make_image_refs_tool(), artifacts=store)
+
+    output = wrapped.invoke({})
+
+    assert json.loads(output) == {
+        "kind": "multimodal_tool_result",
+        "text": "图片: frame.png (8 bytes)",
+        "image_refs": ["stream://watches/w1/frame.png"],
+    }
+    assert store.list_ids() == []
+
+
+def test_wrap_passes_audio_and_video_refs_through_without_storing() -> None:
+    @tool
+    def media_refs_tool() -> dict:
+        """VFS 音视频 read 的纯引用产物。"""
+        return {
+            "kind": "multimodal_tool_result",
+            "text": "一段视频与音频",
+            "video_refs": ["stream://w1/clip.mp4"],
+            "audio_refs": ["stream://w1/audio.wav"],
+        }
+
+    store = OutputStore()
+    output = wrap_tool_output(media_refs_tool, artifacts=store).invoke({})
+    assert json.loads(output) == {
+        "kind": "multimodal_tool_result",
+        "text": "一段视频与音频",
+        "video_refs": ["stream://w1/clip.mp4"],
+        "audio_refs": ["stream://w1/audio.wav"],
+    }
+    assert store.list_ids() == []

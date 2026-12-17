@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import base64
 import time
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 from liorium.core.errors import HarnessError
 from liorium.core.log import get_logger
@@ -58,7 +59,7 @@ def _tool_schema(tool: Any) -> Mapping[str, Any]:
 class AgentHarnessPort:
     """一个 realm 的 harness 视图；工具集是 Agent 过滤后的**原始**工具。"""
 
-    def __init__(self, agent: "LioriumAgent", realm_id: str = "") -> None:
+    def __init__(self, agent: LioriumAgent, realm_id: str = "") -> None:
         self._agent = agent
         self._realm_id = realm_id or "bridge"
         self._log = get_logger(f"harness.{agent.spec.id}.{self._realm_id}")

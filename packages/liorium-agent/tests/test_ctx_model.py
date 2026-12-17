@@ -42,6 +42,19 @@ class EchoRealm(BaseRealm):
 def test_standalone_context_has_no_aux_model() -> None:
     ctx = RealmContext(realm_id="r", vfs=None, state=None)  # type: ignore[arg-type]
     assert ctx.model is None
+    assert ctx.chat_model is None
+
+
+def test_chat_model_is_refreshed_on_every_access() -> None:
+    created: list[object] = []
+
+    def factory() -> object:
+        created.append(object())
+        return created[-1]
+
+    ctx = RealmContext(realm_id="r", vfs=None, state=None, chat_model_factory=factory)  # type: ignore[arg-type]
+    assert ctx.chat_model is created[0]
+    assert ctx.chat_model is created[1]  # 每次访问都问工厂
 
 
 def test_aux_model_is_refreshed_on_every_access() -> None:
@@ -106,5 +119,50 @@ async def test_agent_uses_compact_factory_and_apply_refreshes_it(tmp_path: Path)
         after = ctx.model
         assert after is not before
         assert aux_labels[-1] == "P::m2"
+    finally:
+        await agent.close()
+
+
+async def test_agent_chat_model_uses_main_factory_and_apply_refreshes_it(tmp_path: Path) -> None:
+    main_labels: list[str] = []
+    aux_labels: list[str] = []
+    main_models: list[ScriptedChatModel] = []
+    aux_models: list[ScriptedChatModel] = []
+
+    def main_factory(label: str) -> ScriptedChatModel:
+        main_labels.append(label)
+        model = ScriptedChatModel(responses=["ok"])
+        main_models.append(model)
+        return model
+
+    def aux_factory(label: str) -> ScriptedChatModel:
+        aux_labels.append(label)
+        model = ScriptedChatModel(responses=["ok"])
+        aux_models.append(model)
+        return model
+
+    realm = EchoRealm()
+    spec = make_spec(tmp_path, realms=(RealmSpec(id="echo"),))
+    agent = LioriumAgent(
+        spec=spec,
+        model_factory=main_factory,
+        compact_model_factory=aux_factory,
+        realm_factories={"echo": lambda s: realm},
+    )
+    await agent.start()
+    try:
+        ctx = realm.contexts[0]
+        before = ctx.chat_model
+        assert any(before is model for model in main_models)
+        assert all(before is not model for model in aux_models)
+        assert set(main_labels) == {"P::m1"}
+
+        await agent.apply(replace(spec, model="P::m2"))
+        after = ctx.chat_model
+        assert after is not before
+        assert any(after is model for model in main_models)
+        assert all(after is not model for model in aux_models)
+        assert main_labels[-1] == "P::m2"
+        assert aux_labels  # aux 端口仍走 compact 工厂
     finally:
         await agent.close()

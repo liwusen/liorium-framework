@@ -164,6 +164,12 @@ class PushEntry:
     origin: str = "user"
     timeout: float | None = None
     context: tuple[dict[str, Any], ...] = ()
+    images: tuple[str, ...] = ()
+    """图片引用（``stream://...`` / ``artifact://...``）；不是字节，只读快照用。"""
+    videos: tuple[str, ...] = ()
+    """视频引用；不是字节，只读快照用。"""
+    audios: tuple[str, ...] = ()
+    """音频引用；不是字节，只读快照用。"""
 
     @classmethod
     def from_payload(cls, payload: dict[str, Any]) -> "PushEntry":
@@ -178,6 +184,9 @@ class PushEntry:
                 None if payload.get("timeout") is None else float(payload["timeout"])
             ),
             context=tuple(dict(item) for item in context),
+            images=tuple(str(image) for image in (payload.get("images") or ())),
+            videos=tuple(str(video) for video in (payload.get("videos") or ())),
+            audios=tuple(str(audio) for audio in (payload.get("audios") or ())),
         )
 
     def as_payload(self) -> dict[str, Any]:
@@ -189,6 +198,9 @@ class PushEntry:
             "origin": self.origin,
             "timeout": self.timeout,
             "context": [dict(item) for item in self.context],
+            "images": list(self.images),
+            "videos": list(self.videos),
+            "audios": list(self.audios),
         }
 
 

@@ -7,6 +7,8 @@
    剩下的才是 path；
 3. **裸路径 = 真实文件系统**（相对 ``AgentSpec.workspace_root``）；
    ``file://`` 表示真实文件系统绝对路径；只有 ``<scheme>://`` 走 VFS。
+   带别名的资源 scheme（``memory``/``skill``/``code``/``artifact``/``agent``）另有
+   :data:`RESOURCE_MOUNT_BASE` 一张**引用换算**表，解析器本身仍然不认识它们。
 
 本模块只依赖标准库，不做任何 IO。
 """
@@ -21,6 +23,38 @@ from .errors import VfsError
 
 SCHEME_FILE = "file"
 """裸路径与 ``file://`` 的 scheme。"""
+
+MOUNT_ARTIFACTS = "/artifacts"
+"""工具输出挂载点：``artifact://`` / ``artifacts://`` ⇔ ``/artifacts``。"""
+
+MOUNT_MEMORIES = "/memories"
+"""记忆挂载点：``memory://`` / ``memories://`` ⇔ ``/memories``。"""
+
+MOUNT_SKILLS = "/skills"
+"""技能挂载点：``skill://`` / ``skills://`` ⇔ ``/skills``。"""
+
+MOUNT_CODE = "/code"
+"""只读代码树挂载点：``code://`` / ``sourceCode://`` ⇔ ``/code``。"""
+
+MOUNT_AGENT = ""
+"""``agent://`` 的挂载点 = VFS 根（``""``）。"""
+
+RESOURCE_MOUNT_BASE: dict[str, str] = {
+    "artifact": MOUNT_ARTIFACTS,
+    "artifacts": MOUNT_ARTIFACTS,
+    "memory": MOUNT_MEMORIES,
+    "memories": MOUNT_MEMORIES,
+    "skill": MOUNT_SKILLS,
+    "skills": MOUNT_SKILLS,
+    "code": MOUNT_CODE,
+    "sourcecode": MOUNT_CODE,
+    "agent": MOUNT_AGENT,
+}
+"""资源 scheme → 规范挂载点（单数 / 复数 / 拼写别名在这里归一）。
+
+解析器仍然「不认识任何具体 scheme」（规则 1）；这张表只服务于**引用 → VFS 路径**
+的换算（``read`` 的挂载语义与 ``mm_bridge`` 的图片引用共用同一份，避免各写一张）。
+不在表里的 scheme 仍按 ``/<scheme>/<path>`` 通用规则。"""
 
 _SCHEME_RE = re.compile(r"^(?P<scheme>[a-zA-Z][\w+.-]*)://")
 
@@ -204,6 +238,22 @@ def normalize_vfs_path(path: str) -> str:
     return "/" + "/".join(out)
 
 
+def resource_vfs_path(raw: str) -> str:
+    """资源引用 → VFS 绝对路径（应用 :data:`RESOURCE_MOUNT_BASE` 的别名）。
+
+    与 :meth:`ParsedUri.vfs_path` 只差在带别名的资源 scheme：``memory://a`` 与
+    ``memories://a`` 都是 ``/memories/a``，``skill://a`` 是 ``/skills/a``，
+    ``agent://a`` 落在 VFS 根 ``/a``。裸路径 / ``file://`` 原样返回 ``path``。
+    """
+    parsed = parse(raw)
+    if not parsed.is_vfs:
+        return parsed.path
+    base = RESOURCE_MOUNT_BASE.get(parsed.scheme)
+    if base is None:
+        return parsed.vfs_path()
+    return normalize_vfs_path(f"{base}/{parsed.path}")
+
+
 def vfs_uri(scheme: str, path: str) -> str:
     """``(scheme, path)`` → ``scheme://path``（去重斜杠，保留 path 内层级）。"""
     clean = path.lstrip("/")
@@ -216,11 +266,18 @@ def is_scheme_uri(raw: str) -> bool:
 
 
 __all__ = [
+    "MOUNT_AGENT",
+    "MOUNT_ARTIFACTS",
+    "MOUNT_CODE",
+    "MOUNT_MEMORIES",
+    "MOUNT_SKILLS",
     "ParsedUri",
+    "RESOURCE_MOUNT_BASE",
     "SCHEME_FILE",
     "SELECTOR_RE",
     "is_scheme_uri",
     "normalize_vfs_path",
     "parse",
+    "resource_vfs_path",
     "vfs_uri",
 ]

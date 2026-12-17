@@ -13,10 +13,10 @@ from typing import Any
 
 from liorium.profile import AgentProfile
 
+from . import config as cfg
+
 LOCAL_VARS: dict[str, str] = {"conversation": "local"}
 """CLI 直接跑单 Agent 时注入的变量（与 pool 的会话键互不相干）。"""
-
-from . import config as cfg
 
 PROFILE_NAME = "profile.json"
 """``~/.liorium/profile.json``；当前目录的 ``.liorium/profile.json`` 优先（G2）。"""
@@ -80,6 +80,7 @@ def default_profile(*, provider_file: str | None = None) -> dict[str, Any]:
         "inbox": ".liorium-cli/agent",
         "prompt": ["AGENT.md"],
         "boot": {"message": None},
+        "images": {"file_api": True},
         "toolsets": {},
         "realms": [
             dict(CORE_REALM),

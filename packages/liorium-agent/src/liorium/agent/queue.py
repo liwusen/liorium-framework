@@ -121,7 +121,7 @@ class PushGateway(Protocol):
 class AgentQueues:
     """``equeue.list()`` / ``equeue.mute()`` 的宿主实现（一个 Agent 一份）。"""
 
-    def __init__(self, agent: "LioriumAgent") -> None:
+    def __init__(self, agent: LioriumAgent) -> None:
         self._agent = agent
 
     # ------------------------------------------------------------------
@@ -153,7 +153,12 @@ class AgentQueues:
                     origin=str(item.source or ""),
                     bucket="environment",
                     text=str(item.text or ""),
-                    extra={"meta": dict(item.meta)},
+                    extra={
+                        "meta": dict(item.meta),
+                        **({"images": list(item.images)} if item.images else {}),
+                        **({"videos": list(item.videos)} if item.videos else {}),
+                        **({"audios": list(item.audios)} if item.audios else {}),
+                    },
                 )
             )
         return out
@@ -196,7 +201,13 @@ class AgentQueues:
                 reason=reason,
                 group=group,
                 at=time.time(),
-                extra={"context": len(entry.context), "flags": int(entry.flags)},
+                extra={
+                    "context": len(entry.context),
+                    "flags": int(entry.flags),
+                    "images": list(entry.images),
+                    "videos": list(entry.videos),
+                    "audios": list(entry.audios),
+                },
             )
             await self._publish_muted(record)
             return {"ok": True, "status": "muted", "record": record.as_dict()}
@@ -213,7 +224,12 @@ class AgentQueues:
                 reason=reason,
                 group=group,
                 at=0.0,
-                extra={"meta": dict(item.meta)},
+                extra={
+                    "meta": dict(item.meta),
+                    **({"images": list(item.images)} if item.images else {}),
+                    **({"videos": list(item.videos)} if item.videos else {}),
+                    **({"audios": list(item.audios)} if item.audios else {}),
+                },
             )
             await self._publish_muted(record)
             return {"ok": True, "status": "muted", "record": record.as_dict()}
@@ -278,7 +294,13 @@ def _from_entry(entry: Entry, *, source: str) -> QueueItem:
         text=entry.text,
         pushed_at=entry.pushed_at,
         deadline=entry.deadline,
-        extra={"flags": int(entry.flags), "context": len(entry.context)},
+        extra={
+            "flags": int(entry.flags),
+            "context": len(entry.context),
+            "images": list(entry.images),
+            "videos": list(entry.videos),
+            "audios": list(entry.audios),
+        },
     )
 
 

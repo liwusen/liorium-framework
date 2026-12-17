@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 from dataclasses import FrozenInstanceError
 from typing import Any
 
@@ -12,6 +13,7 @@ from liorium.realm_base import (
     BaseRealm,
     JsonStateStore,
     RealmContext,
+    RealmHost,
     RealmMessage,
     TurnInfo,
     build_realm_tools,
@@ -303,3 +305,82 @@ async def test_realm_can_implement_on_message(tmp_path) -> None:
     )
     assert reply == "echo.ping:1"
 
+
+
+# ---------------------------------------------------------------------------
+# ctx.push：图片引用 / 稳定 key 透传（计划 §8.1）
+# ---------------------------------------------------------------------------
+
+
+class _FakeHost:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def push(self, text: str, **kwargs: Any) -> str:
+        self.calls.append({"text": text, **kwargs})
+        return "id"
+
+    def emit(self, name: str, data: Any) -> None:  # pragma: no cover - 协议占位
+        return None
+
+    def interrupt(self, reason: str = "realm") -> bool:  # pragma: no cover
+        return False
+
+    def turn_info(self) -> None:  # pragma: no cover
+        return None
+
+    def push_internal(self, text: str, **kwargs: Any) -> None:  # pragma: no cover
+        return None
+
+
+def test_push_forwards_images_videos_and_audios(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, "stream")
+    ctx.host = _FakeHost()
+    ctx.push(
+        "一帧",
+        bucket="major",
+        auto=True,
+        images=["stream://w1/frame.png"],
+        videos=["stream://w1/clip.mp4"],
+        audios=["stream://w1/audio.wav"],
+        key="w1:s1",
+    )
+    call = ctx.host.calls[0]
+    assert call["images"] == ("stream://w1/frame.png",)
+    assert call["videos"] == ("stream://w1/clip.mp4",)
+    assert call["audios"] == ("stream://w1/audio.wav",)
+    assert call["key"] == "w1:s1"
+    assert call["auto"] is True
+
+
+def test_push_filters_blank_media_refs(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, "stream")
+    ctx.host = _FakeHost()
+    ctx.push(
+        "一帧",
+        videos=["", "stream://w1/clip.mp4"],
+        audios=["stream://w1/audio.wav", ""],
+    )
+    call = ctx.host.calls[0]
+    assert call["videos"] == ("stream://w1/clip.mp4",)
+    assert call["audios"] == ("stream://w1/audio.wav",)
+    assert "images" not in call
+
+
+def test_push_without_media_keeps_payload_shape(tmp_path) -> None:
+    ctx = make_ctx(tmp_path, "stream")
+    ctx.host = _FakeHost()
+    ctx.push("环境")
+    call = ctx.host.calls[0]
+    assert "images" not in call
+    assert "videos" not in call
+    assert "audios" not in call
+    assert "key" not in call
+
+
+def test_realm_host_protocol_declares_media_refs() -> None:
+    for method in (RealmHost.push, RealmHost.push_internal):
+        params = inspect.signature(method).parameters
+        for name in ("images", "videos", "audios"):
+            assert name in params
+            assert params[name].default == ()

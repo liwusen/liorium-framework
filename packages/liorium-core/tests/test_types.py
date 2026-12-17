@@ -18,6 +18,11 @@ from liorium.core.types import (
     ALL_EVENT_TYPES,
     CONTEXT_CLOSE,
     CONTEXT_OPEN,
+    AUDIO_REF_BLOCK,
+    AUDIO_REF_URI,
+    IMAGE_REF_BLOCK,
+    VIDEO_REF_BLOCK,
+    VIDEO_REF_URI,
     Binary,
     ContextItem,
     Event,
@@ -27,6 +32,12 @@ from liorium.core.types import (
     content_size,
     content_to_text,
     context_tag,
+    audio_ref_block,
+    image_ref_block,
+    multimodal_text_content,
+    normalize_audios,
+    normalize_videos,
+    video_ref_block,
     ev_compact_delta,
     ev_compact_done,
     ev_compact_start,
@@ -348,3 +359,79 @@ def test_render_keeps_text_payload_untouched() -> None:
     assert render_context_block([ContextItem(source="x", text=body)], "00:00") == (
         f'<context source="x" at="00:00">{body}{CONTEXT_CLOSE}'
     )
+
+
+# ---------------------------------------------------------------------------
+# 图片引用（计划 §8）：ContextItem.images / 消息 content 形状
+# ---------------------------------------------------------------------------
+
+
+def test_context_item_images_default_is_empty() -> None:
+    assert ContextItem(source="memory:recall", text="x").images == ()
+
+
+def test_context_item_normalizes_images() -> None:
+    """去空白、丢空串、归一成 tuple；非 str ⇒ TypeError（与其它字段一致）。"""
+    item = ContextItem(
+        source="realm:stream",
+        text="一帧",
+        images=["  stream://watches/w1/frame.png  ", "", "artifact://read_1"],
+    )
+    assert item.images == ("stream://watches/w1/frame.png", "artifact://read_1")
+    with pytest.raises(TypeError):
+        ContextItem(source="x", text="y", images=[b"bytes"])  # type: ignore[list-item]
+
+
+def test_multimodal_text_content_keeps_plain_string_without_images() -> None:
+    """没有图片时 content 仍是字符串（历史格式不变）。"""
+    assert multimodal_text_content("正文") == "正文"
+    assert multimodal_text_content("正文", ()) == "正文"
+    assert multimodal_text_content("正文", None) == "正文"
+
+
+def test_multimodal_text_content_emits_private_image_ref_blocks() -> None:
+    """有图片时是 ``text`` 块 + 私有 ``image_ref`` 块（只放 URI，绝不放 bytes）。"""
+    content = multimodal_text_content("正文", ["stream://watches/w1/frame.png"])
+    assert content == [
+        {"type": "text", "text": "正文"},
+        {"type": "image_ref", "uri": "stream://watches/w1/frame.png"},
+    ]
+    assert image_ref_block("artifact://read_9") == {
+        "type": IMAGE_REF_BLOCK,
+        "uri": "artifact://read_9",
+    }
+
+
+def test_multimodal_text_content_emits_all_media_and_normalizes_context() -> None:
+    content = multimodal_text_content(
+        "这一段",
+        videos=["  stream://w1/clip.mp4 ", ""],
+        audios=["stream://w1/audio.wav"],
+    )
+    assert content == [
+        {"type": "text", "text": "这一段"},
+        {"type": "video_ref", "uri": "stream://w1/clip.mp4"},
+        {"type": "audio_ref", "uri": "stream://w1/audio.wav"},
+    ]
+    assert video_ref_block("stream://clip") == {
+        "type": VIDEO_REF_BLOCK,
+        VIDEO_REF_URI: "stream://clip",
+    }
+    assert audio_ref_block("stream://audio") == {
+        "type": AUDIO_REF_BLOCK,
+        AUDIO_REF_URI: "stream://audio",
+    }
+    item = ContextItem(
+        source="realm:stream",
+        text="",
+        videos=[" stream://clip "],
+        audios=[" stream://audio "],
+    )
+    assert item.videos == ("stream://clip",)
+    assert item.audios == ("stream://audio",)
+    assert normalize_videos(None) == ()
+    assert normalize_audios(()) == ()
+    with pytest.raises(TypeError, match="videos"):
+        normalize_videos([b"video"])  # type: ignore[list-item]
+    with pytest.raises(TypeError, match="audios"):
+        normalize_audios([b"audio"])  # type: ignore[list-item]

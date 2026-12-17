@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from liorium.agent import AgentSpec, BootSpec, LioriumAgent, Limits, RealmSpec
+from liorium.agent import AgentSpec, BootSpec, ImageOptions, Limits, LioriumAgent, RealmSpec
 from liorium.frontend import FrontendBinding
 from liorium.provider import ChatModelPool, ProviderConfigError, ProviderRegistry
 
@@ -94,6 +94,18 @@ def build_profile(
         realms=realms,
         toolsets={name: tuple(ids) for name, ids in profile.toolsets.items()},
         limits=limits,
+        images=ImageOptions(
+            file_api=profile.images.file_api,
+            max_per_request=profile.images.max_per_request,
+            max_inline_bytes=profile.images.max_inline_bytes,
+            max_request_bytes=int(
+                getattr(resolved.provider, "max_request_bytes", 0)
+                or 64 * 1024 * 1024
+            ),
+            detail=profile.images.detail,
+            native_audio=profile.images.native_audio,
+            native_video=profile.images.native_video,
+        ),
         boot=BootSpec(message=profile.boot.message),
         workspace_root=workspace,
     )

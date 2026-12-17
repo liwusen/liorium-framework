@@ -10,7 +10,7 @@ import time
 from pathlib import Path
 from typing import Callable
 
-from .process import decode_output, terminate_process
+from .process import decode_output, ensure_utf8_env, terminate_process
 from .python_resolve import resolve_python
 from .models import ExecRequest, ExecResult, Execution, RunnerSpec, TaskExecution
 
@@ -167,7 +167,7 @@ class PythonSessionRunner:
                         "id": cell_id,
                         "code": request.code,
                         "cwd": str(cwd) if cwd is not None else "",
-                        "env": dict(request.env or {}),
+                        "env": ensure_utf8_env(request.env),
                     }
                 )
             except (OSError, BrokenPipeError):
@@ -210,6 +210,9 @@ class PythonSessionRunner:
                 stderr=decode_output(bytes(self._stderr)),
                 duration=time.monotonic() - started,
                 session_state=state,
+                tool_mm_refs=tuple(
+                    str(item) for item in (done.get("tool_mm_refs") or ())
+                ),
             )
 
     async def _wait_done(self, cell_id: str, timeout: float | None) -> dict:
@@ -247,7 +250,6 @@ class PythonSessionRunner:
                 session_state="lost",
                 timed_out=True,
             )
-        del done
         return ExecResult(
             returncode=130,
             stdout=decode_output(bytes(self._stdout)),
@@ -255,6 +257,9 @@ class PythonSessionRunner:
             duration=time.monotonic() - started,
             session_state="reused",
             timed_out=True,
+            tool_mm_refs=tuple(
+                str(item) for item in (done.get("tool_mm_refs") or ())
+            ),
         )
 
     # ------------------------------------------------------------------
@@ -276,8 +281,9 @@ class PythonSessionRunner:
             raise RuntimeError("Python 内核控制通道启动失败（没有监听 socket）")
         port = int(sockets[0].getsockname()[1])
 
-        env = dict(os.environ)
+        env = ensure_utf8_env(os.environ)
         env.update(self._spec.env)
+        env = ensure_utf8_env(env)
         env["LIORIUM_KERNEL_PORT"] = str(port)
         env["LIORIUM_KERNEL_TOKEN"] = token
         if self._keep_stdin:

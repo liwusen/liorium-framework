@@ -106,6 +106,88 @@ CONTEXT_OPEN = "<context"
 CONTEXT_CLOSE = "</context>"
 """物化消息的标签。格式一旦上线不可改（改格式 = 全历史前缀失效）。"""
 
+IMAGE_REF_BLOCK = "image_ref"
+VIDEO_REF_BLOCK = "video_ref"
+AUDIO_REF_BLOCK = "audio_ref"
+"""私有媒体内容块类型：只引用媒体，**不携带字节 / data URL**。
+
+历史消息与 checkpoint 里只留 ``{"type": "image_ref", "uri": "stream://..."}``
+（音视频同理）；真正的读取 / 缩放 / base64 编码由 ``mm_bridge`` 在**那一次
+模型请求内**完成，绝不写回 graph state。
+"""
+
+IMAGE_REF_URI = "uri"
+VIDEO_REF_URI = "uri"
+AUDIO_REF_URI = "uri"
+"""私有媒体引用块的字段名（值为 ``<scheme>://...`` 或 ``artifact://<id>``）。"""
+
+
+def _normalize_refs(refs: Sequence[str] | None, field_name: str) -> tuple[str, ...]:
+    if not refs:
+        return ()
+    out: list[str] = []
+    for ref in refs:
+        if not isinstance(ref, str):
+            raise TypeError(f"{field_name} 元素必须是 str，得到 {type(ref).__name__}")
+        uri = ref.strip()
+        if uri:
+            out.append(uri)
+    return tuple(out)
+
+
+def normalize_images(images: Sequence[str] | None) -> tuple[str, ...]:
+    """把图片引用归一成去空白的 ``str`` 元组（``None`` / 空序列 ⇒ ``()``）。"""
+    return _normalize_refs(images, "images")
+
+
+def normalize_videos(videos: Sequence[str] | None) -> tuple[str, ...]:
+    """把视频引用归一成去空白的 ``str`` 元组（``None`` / 空序列 ⇒ ``()``）。"""
+    return _normalize_refs(videos, "videos")
+
+
+def normalize_audios(audios: Sequence[str] | None) -> tuple[str, ...]:
+    """把音频引用归一成去空白的 ``str`` 元组（``None`` / 空序列 ⇒ ``()``）。"""
+    return _normalize_refs(audios, "audios")
+
+
+def image_ref_block(uri: str) -> dict[str, str]:
+    """构造一个私有 ``image_ref`` 内容块（历史里只放引用，不放字节）。"""
+    return {"type": IMAGE_REF_BLOCK, IMAGE_REF_URI: str(uri)}
+
+
+def video_ref_block(uri: str) -> dict[str, str]:
+    """构造一个私有 ``video_ref`` 内容块（历史里只放引用，不放字节）。"""
+    return {"type": VIDEO_REF_BLOCK, VIDEO_REF_URI: str(uri)}
+
+
+def audio_ref_block(uri: str) -> dict[str, str]:
+    """构造一个私有 ``audio_ref`` 内容块（历史里只放引用，不放字节）。"""
+    return {"type": AUDIO_REF_BLOCK, AUDIO_REF_URI: str(uri)}
+
+
+def multimodal_text_content(
+    text: str,
+    images: Sequence[str] | None = (),
+    videos: Sequence[str] | None = (),
+    audios: Sequence[str] | None = (),
+) -> str | list[dict[str, str]]:
+    """文本 + 图片 / 视频 / 音频引用的消息 content。
+
+    没有任何引用时返回**纯字符串**（历史格式不变）；有引用时返回 ``text`` 块
+    加三类私有引用块，由 ``mm_bridge`` 在请求期解析。
+    """
+    image_refs = normalize_images(images)
+    video_refs = normalize_videos(videos)
+    audio_refs = normalize_audios(audios)
+    if not (image_refs or video_refs or audio_refs):
+        return text
+    return [
+        {"type": "text", "text": text},
+        *(image_ref_block(uri) for uri in image_refs),
+        *(video_ref_block(uri) for uri in video_refs),
+        *(audio_ref_block(uri) for uri in audio_refs),
+    ]
+
 
 @dataclass(frozen=True, slots=True)
 class ContextItem:
@@ -115,18 +197,26 @@ class ContextItem:
     - ``source`` 形如 ``memory:recall`` / ``subagent:research-1`` / ``trigger:desktop``
     - ``interrupt`` 预留给 v1.1：是否像用户插话那样叫停当前工作。
       v1 的 ``inject()`` 永不打断（计划 §D7），因此该字段当前只被记录、不生效。
+    - ``images`` / ``videos`` / ``audios`` 是媒体引用，**不是字节**；物化成 user
+      消息时落成对应的私有引用块，由 mm_bridge 在请求期解析。
     """
 
     source: str
     text: str
     meta: dict[str, Any] = field(default_factory=dict)
     interrupt: bool = False
+    images: tuple[str, ...] = ()
+    videos: tuple[str, ...] = ()
+    audios: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if not self.source:
             raise ValueError("ContextItem.source 不能为空")
         if not isinstance(self.text, str):
             raise TypeError("ContextItem.text 必须是 str")
+        object.__setattr__(self, "images", normalize_images(self.images))
+        object.__setattr__(self, "videos", normalize_videos(self.videos))
+        object.__setattr__(self, "audios", normalize_audios(self.audios))
 
 
 def context_tag(item: ContextItem, at: str) -> str:
@@ -304,18 +394,31 @@ def ev_realm(
 __all__ = [
     "AGENT_EVENT_TYPES",
     "ALL_EVENT_TYPES",
+    "AUDIO_REF_BLOCK",
+    "AUDIO_REF_URI",
     "Binary",
     "CONTEXT_CLOSE",
     "CONTEXT_OPEN",
     "ContextItem",
     "Event",
+    "IMAGE_REF_BLOCK",
+    "IMAGE_REF_URI",
+    "VIDEO_REF_BLOCK",
+    "VIDEO_REF_URI",
     "Image",
     "Text",
     "VfsContent",
+    "audio_ref_block",
     "content_kind",
     "content_size",
     "content_to_text",
     "context_tag",
+    "image_ref_block",
+    "multimodal_text_content",
+    "normalize_audios",
+    "normalize_images",
+    "normalize_videos",
+    "video_ref_block",
     "ev_compact_delta",
     "ev_compact_done",
     "ev_compact_start",

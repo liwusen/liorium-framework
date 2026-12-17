@@ -62,7 +62,7 @@ from .realm.subagent import SubagentRealm
 from .runtime.hub import EventHub, Subscription
 from .runtime.inbox import BatchWindow, Bucket, Entry, Flag, Inbox
 from .runtime.usage_ledger import UsageTotals
-from .spec import AgentSpec, BootSpec, Limits, RealmSpec
+from .spec import AgentSpec, BootSpec, ImageOptions, Limits, RealmSpec
 from .status import AgentStatus, ApplyResult, CacheEpoch, RealmStatus
 from .usage import UsageSnapshot
 
@@ -81,6 +81,7 @@ __all__ = [
     "EventHub",
     "Flag",
     "HookOutcome",
+    "ImageOptions",
     "Inbox",
     "Limits",
     "ModelCall",
@@ -93,7 +94,9 @@ __all__ = [
     "RealmHost",
     "RealmManager",
     "RealmMessage",
+    "RealmRecord",
     "RealmSpec",
+    "RealmTaskScope",
     "RealmStatus",
     "Subscription",
     "SubagentRealm",

@@ -16,9 +16,10 @@ RealmState = Literal["pending", "starting", "running", "failed", "stopped"]
 
 @dataclass(frozen=True)
 class CacheEpoch:
-    """缓存世代：**仅当** 工具 schema 集合 + system prompt 变化时 +1。
+    """缓存世代：工具 schema + system prompt 变化时 +1；删图时强制 +1。
 
-    v1 只观测记账（计划 §E4）：不重排、不拆段、不预热。
+    v1 只观测记账（计划 §E4）：不重排、不拆段、不预热。``invalidated()``
+    用于请求期图片被删掉（无 Files API 的请求体兜底），因为历史前缀已经改变。
     """
 
     value: int = 0
@@ -26,13 +27,22 @@ class CacheEpoch:
     prompt_fp: str = ""
     reason: str = ""
 
-    def bumped(self, *, tool_schema_fp: str, prompt_fp: str, reason: str) -> "CacheEpoch":
+    def bumped(self, *, tool_schema_fp: str, prompt_fp: str, reason: str) -> CacheEpoch:
         if tool_schema_fp == self.tool_schema_fp and prompt_fp == self.prompt_fp:
             return self
         return CacheEpoch(
             value=self.value + 1,
             tool_schema_fp=tool_schema_fp,
             prompt_fp=prompt_fp,
+            reason=reason,
+        )
+
+    def invalidated(self, *, reason: str) -> CacheEpoch:
+        """强制 +1：图片从请求中被删掉时，前缀缓存必然失效。"""
+        return CacheEpoch(
+            value=self.value + 1,
+            tool_schema_fp=self.tool_schema_fp,
+            prompt_fp=self.prompt_fp,
             reason=reason,
         )
 

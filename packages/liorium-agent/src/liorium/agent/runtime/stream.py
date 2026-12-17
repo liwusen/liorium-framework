@@ -25,7 +25,6 @@ from collections import deque
 from typing import Any
 
 from langchain_core.messages import BaseMessage, ToolMessage
-
 from liorium.core.types import (
     Event,
     ev_delta,

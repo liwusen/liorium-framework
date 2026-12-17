@@ -8,8 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Any
 
 from liorium.core.ports import ArtifactStore
 from liorium.core.types import ContextItem, Event
@@ -37,6 +38,12 @@ class TurnRequest:
     turn_id: str
     text: str
     context: Sequence[ContextItem] = ()
+    images: tuple[str, ...] = ()
+    """开回合条目自带的图片引用；随 user 消息落成私有 ``image_ref`` 块。"""
+    videos: tuple[str, ...] = ()
+    """开回合条目自带的视频引用；随 user 消息落成私有 ``video_ref`` 块。"""
+    audios: tuple[str, ...] = ()
+    """开回合条目自带的音频引用；随 user 消息落成私有 ``audio_ref`` 块。"""
     origin: str = "user"
     inputs: tuple[str, ...] = ()
     """本回合开始时会话消费的入站条目 id（开回合条目 + 并入的 context 条目）。"""

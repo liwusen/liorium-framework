@@ -36,12 +36,12 @@ import json
 import re
 import shutil
 import time
+from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, AsyncIterator, Mapping
+from typing import TYPE_CHECKING, Any
 
 from langchain_core.tools import tool
-
 from liorium.core.log import get_logger
 from liorium.core.types import ContextItem, Text, VfsContent, content_to_text
 from liorium.vfs.fs import VirtualFileSystem
@@ -120,8 +120,8 @@ class ChildRecord:
     created_at: float | None = None
     started_at: float | None = None
     finished_at: float | None = None
-    task: "asyncio.Task[Any] | None" = None
-    agent: "LioriumAgent | None" = None
+    task: asyncio.Task[Any] | None = None
+    agent: LioriumAgent | None = None
 
     def overview(self) -> dict[str, Any]:
         return {
@@ -151,7 +151,7 @@ class ChildRecord:
         }
 
     @classmethod
-    def from_meta(cls, meta: Mapping[str, Any], *, inbox: Path) -> "ChildRecord":
+    def from_meta(cls, meta: Mapping[str, Any], *, inbox: Path) -> ChildRecord:
         """从名册条目重建记录（正文由调用方回填）。坏条目抛 ``ValueError``。"""
         name = str(meta.get("name") or "").strip()
         if not _NAME_RE.match(name):
@@ -188,7 +188,7 @@ class SubagentRealm(BaseRealm):
     context_every = 1
     """每回合都给一次注入机会：有子代理转场就提醒，没有就返回空（不消费周期）。"""
 
-    def __init__(self, *, parent: "LioriumAgent", config: dict[str, Any] | None = None) -> None:
+    def __init__(self, *, parent: LioriumAgent, config: dict[str, Any] | None = None) -> None:
         super().__init__()  # 提供 self.ctx / self.log（start() 之前也能安全读）
         self.parent = parent
         self.config = dict(config or {})
@@ -727,7 +727,7 @@ class SubagentRealm(BaseRealm):
             raise ValueError(f"{label} 需要非空文本内容")
         return text.strip()
 
-    async def _ensure_agent(self, record: ChildRecord) -> "LioriumAgent":
+    async def _ensure_agent(self, record: ChildRecord) -> LioriumAgent:
         existing = record.agent
         if existing is not None:
             if existing.started:
@@ -941,7 +941,7 @@ class SubagentRealm(BaseRealm):
         if task is not None and not task.done():
             try:
                 await asyncio.wait_for(asyncio.shield(task), timeout=timeout)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 return json.dumps(
                     {
                         "ok": False,

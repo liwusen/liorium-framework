@@ -62,6 +62,8 @@ class ExecResult:
     timed_out: bool = False
     cancelled: bool = False
     """是否被宿主取消（取消也返回正常结果，状态字段是权威）。"""
+    tool_mm_refs: tuple[str, ...] = ()
+    """本次 Python cell 通过 ``toolMMOutput.put`` 追加的图片引用。"""
     label: str = ""
     """实际解释器 / shell 的展示名（池在返回前补上）。"""
 

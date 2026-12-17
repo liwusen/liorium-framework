@@ -207,7 +207,13 @@ async def test_prompt_fragment_lists_present_tools(tmp_path: Path) -> None:
 
 async def test_prompt_fragment_mentions_execute_when_present(tmp_path: Path) -> None:
     realm, _ctx = await started(tmp_path, params={"tools": ["execute"]})
-    assert "execute" in realm.prompt_fragment()
+    fragment = realm.prompt_fragment()
+    assert "execute" in fragment
+    assert "toolMMOutput.put" in fragment
+    assert "base64" in fragment
+    assert "批量" in fragment
+    assert "tool.list" in fragment
+    assert "reset=True" in fragment
 
 
 async def test_prompt_fragment_before_start_uses_full_workflow(tmp_path: Path) -> None:
@@ -215,6 +221,7 @@ async def test_prompt_fragment_before_start_uses_full_workflow(tmp_path: Path) -
     fragment = realm.prompt_fragment()
     for name in ("read", "write", "search", "execute", "job"):
         assert name in fragment
+    assert "toolMMOutput.put" in fragment
 
 
 # ---------------------------------------------------------------------------

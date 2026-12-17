@@ -37,8 +37,8 @@ class SubagentResultRealm(BaseRealm):
     def __init__(
         self,
         *,
-        owner: "SubagentRealm",
-        record: "ChildRecord",
+        owner: SubagentRealm,
+        record: ChildRecord,
         spec: Any = None,
     ) -> None:
         super().__init__(spec)

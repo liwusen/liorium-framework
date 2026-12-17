@@ -11,6 +11,7 @@ import pytest
 from liorium.core_tool.runner.models import ExecRequest, RunnerSpec
 from liorium.core_tool.runner.one_shot import OneShotRunner
 from liorium.core_tool.runner.pool import RunnerPool
+from liorium.core_tool.runner.process import decode_output, ensure_utf8_env
 from liorium.core_tool.runner.shell_session import ShellSessionRunner
 from liorium.core_tool.runner.python_resolve import resolve_python
 from liorium.core_tool.runner.shell_plan import shell_plan
@@ -199,3 +200,15 @@ async def test_shell_aclose_kills_process(workspace: Path) -> None:
     assert proc is not None and proc.returncode is None
     await runner.aclose()
     assert proc.returncode is not None
+
+
+def test_ensure_utf8_env_overrides_legacy_locale() -> None:
+    env = ensure_utf8_env({"PYTHONUTF8": "0", "PYTHONIOENCODING": "gbk", "X": "1"})
+    assert env["PYTHONUTF8"] == "1"
+    assert env["PYTHONIOENCODING"] == "utf-8"
+    assert env["X"] == "1"
+
+
+def test_decode_output_is_utf8_only() -> None:
+    assert decode_output("中文🚀".encode("utf-8")) == "中文🚀"
+    assert "\ufffd" in decode_output(b"bad \xff")

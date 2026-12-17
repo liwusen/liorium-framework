@@ -217,14 +217,46 @@ def _install_bridge(ns: dict):
             except Exception:
                 return False
 
+    class _ToolMMOutputProxy:
+        """本次 cell 的图片收集器：put 后自动并入 execute 的多模态结果。"""
+
+        def __init__(self, target):
+            self._target = target
+            self._refs: list[str] = []
+
+        def reset(self) -> None:
+            self._refs.clear()
+
+        @property
+        def refs(self) -> tuple[str, ...]:
+            return tuple(self._refs)
+
+        async def put(self, image_base64: str, *, mime: str = ""):
+            result = await asyncio.to_thread(
+                self._target.put_image, image_base64, mime=mime
+            )
+            uri = str((result or {}).get("uri") or "")
+            if uri:
+                self._refs.append(uri)
+            return result
+
     ns["tool"] = _AsyncProxy(bridge.tool)
     ns["vfs"] = _AsyncProxy(bridge.vfs)
     ns["harness"] = _AsyncProxy(bridge.harness)
     ns["artifacts"] = _AsyncProxy(bridge.artifacts)
+    ns["toolMMOutput"] = _ToolMMOutputProxy(bridge.artifacts)
     ns["BridgeError"] = bridge.BridgeError
     ns["modules"] = _ModulesProxy()
 
-    _BUILTIN = {"tool", "vfs", "harness", "artifacts", "BridgeError", "modules"}
+    _BUILTIN = {
+        "tool",
+        "vfs",
+        "harness",
+        "artifacts",
+        "toolMMOutput",
+        "BridgeError",
+        "modules",
+    }
 
     def refresh() -> None:
         """把当前注册的模块名注入顶层（已有的用户变量不覆盖）。"""
@@ -295,6 +327,10 @@ def main() -> int:
                 # execute 启动后新注册的能力包模块也要在顶层可见（惰性代理，代价一次 RPC）。
                 refresh_modules()
             cell_id = frame.get("id")
+            tool_mm = ns.get("toolMMOutput")
+            reset_tool_mm = getattr(tool_mm, "reset", None)
+            if callable(reset_tool_mm):
+                reset_tool_mm()
             _CELL_ACTIVE.set()
             try:
                 _send(sock, {"type": "started", "id": cell_id})
@@ -315,6 +351,7 @@ def main() -> int:
             finally:
                 _CELL_ACTIVE.clear()
                 _clear_interrupt()
+            refs = list(getattr(tool_mm, "refs", ()) or ())
             try:
                 _send(
                     sock,
@@ -323,6 +360,7 @@ def main() -> int:
                         "id": cell_id,
                         "status": status,
                         "exit_code": exit_code,
+                        "tool_mm_refs": refs,
                     },
                 )
             except OSError:

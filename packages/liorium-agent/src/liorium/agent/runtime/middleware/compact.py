@@ -41,7 +41,8 @@
 from __future__ import annotations
 
 import uuid
-from typing import Any, Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from typing import Any
 
 from langchain.agents.middleware.summarization import SummarizationMiddleware
 from langchain_core.messages import (
@@ -54,9 +55,18 @@ from langchain_core.messages import (
 )
 from langchain_core.tools import BaseTool, StructuredTool
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
-
 from liorium.core.log import get_logger
-from liorium.core.types import Event, ev_compact_delta, ev_compact_start
+from liorium.core.types import (
+    AUDIO_REF_BLOCK,
+    AUDIO_REF_URI,
+    IMAGE_REF_BLOCK,
+    IMAGE_REF_URI,
+    VIDEO_REF_BLOCK,
+    VIDEO_REF_URI,
+    Event,
+    ev_compact_delta,
+    ev_compact_start,
+)
 
 from ..repair import repair_dangling_tool_calls
 from ..usage import (
@@ -137,12 +147,19 @@ Liorium 用它替代原型里对 ``vng``（视觉小说模式通知）的硬依�
 # ---------------------------------------------------------------------------
 
 
+_PRIVATE_REF_BLOCKS = {
+    IMAGE_REF_BLOCK: ("图片", IMAGE_REF_URI),
+    VIDEO_REF_BLOCK: ("视频", VIDEO_REF_URI),
+    AUDIO_REF_BLOCK: ("音频", AUDIO_REF_URI),
+}
+
+
 def message_content_to_text(content: Any) -> str:
     """把消息 content 归一化成纯文本（§14.5，与原型逐字一致）。
 
-    ``None`` → ``""``；``str`` → 原样；``list`` → 只拼接 ``type`` 归一化后等于
-    ``"text"`` 的块的 ``text`` 字段（image / reasoning / tool_use / thinking 一律丢弃）；
-    其他类型 → ``str(content)``。
+    ``None`` → ``""``；``str`` → 原样；``list`` → 拼接文本块，并把三类私有
+    媒体引用计成 ``[图片/视频/音频: <uri>]``；媒体引用也是历史内容，不能丢掉。
+    image / reasoning / tool_use / thinking 一律丢弃；其他类型 → ``str(content)``。
     """
     if content is None:
         return ""
@@ -156,10 +173,16 @@ def message_content_to_text(content: Any) -> str:
                 continue
             if not isinstance(block, dict):
                 continue
-            if str(block.get("type") or "").strip().lower() == "text":
+            block_type = str(block.get("type") or "").strip().lower()
+            if block_type == "text":
                 text_val = block.get("text")
                 if text_val is not None:
                     parts.append(str(text_val))
+            elif block_type in _PRIVATE_REF_BLOCKS:
+                label, uri_field = _PRIVATE_REF_BLOCKS[block_type]
+                uri = str(block.get(uri_field) or "").strip()
+                if uri:
+                    parts.append(f"[{label}: {uri}]")
         return "".join(parts)
     return str(content)
 
@@ -213,11 +236,39 @@ def _is_compact_summary(message: Any) -> bool:
     return str(kwargs.get("lc_source") or "") == "liorium_compact"
 
 
+def _private_refs_as_text(messages: list[AnyMessage]) -> list[AnyMessage]:
+    """把三类私有媒体块改写成文本块（**不碰源消息、不读字节**）。
+
+    压缩调用直接打模型、不经过 mm_bridge：私有块发出去就是 provider 的未知块。
+    """
+    out: list[AnyMessage] = []
+    for message in messages:
+        blocks = getattr(message, "content", None)
+        if not isinstance(blocks, list):
+            out.append(message)
+            continue
+        converted: list[Any] = []
+        changed = False
+        for block in blocks:
+            block_type = str(block.get("type") or "") if isinstance(block, dict) else ""
+            if block_type in _PRIVATE_REF_BLOCKS:
+                label, uri_field = _PRIVATE_REF_BLOCKS[block_type]
+                uri = str(block.get(uri_field) or "").strip()
+                converted.append({"type": "text", "text": f"[{label}: {uri}]" if uri else f"[{label}]"})
+                changed = True
+            else:
+                converted.append(block)
+        out.append(message.model_copy(update={"content": converted}) if changed else message)
+    return out
+
+
 def _is_injected_context(message: Any) -> bool:
     """运行中注入的 ``<context ...>`` 不是真实用户回合（不能当任务锚点）。"""
     if not isinstance(message, HumanMessage):
         return False
-    return str(getattr(message, "content", "") or "").lstrip().startswith("<context")
+    return message_content_to_text(getattr(message, "content", None)).lstrip().startswith(
+        "<context"
+    )
 
 
 def _reported_tokens(messages: Sequence[AnyMessage], api_format: str | None = None) -> int:
@@ -691,9 +742,9 @@ class CompactMiddleware(SummarizationMiddleware):
         cost_control = self._cost_control_active()
         if cost_control:
             messages = self._apply_input_cap(list(messages))
-        # I9：先修复，再追加指令。
+        # I9：先修复，再追加指令；私有 image_ref 块换成文本（摘要模型不接受私有块）。
         payload: list[AnyMessage] = [
-            *repair_dangling_tool_calls(list(messages)),
+            *repair_dangling_tool_calls(_private_refs_as_text(list(messages))),
             HumanMessage(content=COMPACT_INSTRUCTION),
         ]
 

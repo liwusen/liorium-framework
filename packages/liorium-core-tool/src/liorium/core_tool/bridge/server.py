@@ -2,7 +2,7 @@
 
 - 只绑 ``127.0.0.1``，端口随机；
 - 每次 ``BridgeServer`` 一个 bearer token，只经环境变量交给子进程；
-- 请求 / 响应上限 16 MiB，单次 RPC 300s；
+- 请求 / 响应上限 16 MiB，单次 RPC 默认 3600s；
 - 服务器线程把调用投回宿主事件循环，服务实现不需要跨线程锁。
 """
 
@@ -28,7 +28,8 @@ from .errors import BridgeError
 from .service import BridgeService
 
 MAX_BODY = 16 * 1024 * 1024
-RPC_TIMEOUT = 300.0
+#: 视频 process 可能持续数十分钟；与 execute 的 3600s 上限对齐。
+RPC_TIMEOUT = float(os.environ.get("LIORIUM_BRIDGE_TIMEOUT", "3600"))
 VERSION = 1
 
 
@@ -48,6 +49,13 @@ def _make_handler(
 
         def log_message(self, format: str, *args: Any) -> None:
             del format, args
+
+        def handle(self) -> None:
+            try:
+                super().handle()
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                # 客户端超时/取消后写响应可能失败；不要污染 stderr。
+                self.close_connection = True
 
         def _authorized(self) -> bool:
             header = self.headers.get("Authorization", "")
@@ -74,7 +82,11 @@ def _make_handler(
             if status == 401:
                 self.send_header("WWW-Authenticate", "Bearer")
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                self.wfile.write(body)
+            except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+                # 客户端先超时/断开会走到这里；请求线程不应再抛栈。
+                pass
             self.close_connection = True
 
         def do_GET(self) -> None:  # noqa: N802 - BaseHTTPRequestHandler API
@@ -230,6 +242,7 @@ class BridgeServer:
         env["LIORIUM_BRIDGE_TOKEN"] = self._token
         env["LIORIUM_BRIDGE_SESSION"] = self._session_id
         env["LIORIUM_BRIDGE_VERSION"] = str(VERSION)
+        env["LIORIUM_BRIDGE_TIMEOUT"] = str(RPC_TIMEOUT)
         return env
 
     def _write_launchers(self) -> None:

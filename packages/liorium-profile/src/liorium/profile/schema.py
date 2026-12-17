@@ -13,13 +13,11 @@ import dataclasses
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, field_validator
-
 from liorium.agent.spec import Limits
 from liorium.frontend import FrontendEntry
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, create_model, field_validator
 
 if TYPE_CHECKING:  # pragma: no cover - 只用于类型
-    from liorium.agent import AgentSpec
     from liorium.provider import ProviderRegistry
 
     from .build import ProfileBuild
@@ -59,6 +57,19 @@ class BootConfig(BaseModel):
     message: str | None = None
 
 
+class ImageConfig(BaseModel):
+    """图片入站配置；``file_api=false`` 时一律 inline。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    file_api: bool = True
+    max_per_request: int = Field(default=16, ge=1)
+    max_inline_bytes: int = Field(default=6 * 1024 * 1024, ge=0)
+    detail: Literal["auto", "low", "high"] = "auto"
+    native_audio: bool | None = None
+    native_video: bool | None = None
+
+
 class RealmEntry(BaseModel):
     """一条 realm 声明：``id`` + 可选 ``source`` + ``config``。"""
 
@@ -88,6 +99,7 @@ class AgentProfile(BaseModel):
     prompt: list[str] = Field(default_factory=list)
     boot: BootConfig = Field(default_factory=BootConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)  # type: ignore[assignment]
+    images: ImageConfig = Field(default_factory=ImageConfig)
     toolsets: dict[str, list[str]] = Field(default_factory=dict)
     realms: list[RealmEntry] = Field(default_factory=list)
     frontends: list[FrontendEntry] = Field(default_factory=list)
@@ -135,7 +147,7 @@ class AgentProfile(BaseModel):
         *,
         env: Any = None,
         vars: Any = None,
-    ) -> "AgentProfile":
+    ) -> AgentProfile:
         """读一个 profile 文件并完成全部加载期校验（决策 D1）。
 
         ``vars`` 由池注入（``conversation`` 必注入），优先级高于 ``env`` / 进程环境。
@@ -153,7 +165,7 @@ class AgentProfile(BaseModel):
         env: Any = None,
         default_id: str | None = None,
         vars: Any = None,
-    ) -> "AgentProfile":
+    ) -> AgentProfile:
         """从已解析的 JSON 对象加载（测试 / 配置存在数据库里的宿主用）。"""
         from .loader import from_dict
 
@@ -189,9 +201,9 @@ class AgentProfile(BaseModel):
     def build(
         self,
         *,
-        registry: "ProviderRegistry | None" = None,
+        registry: ProviderRegistry | None = None,
         model: str | None = None,
-    ) -> "ProfileBuild":
+    ) -> ProfileBuild:
         """编译成 ``AgentSpec`` + realm 工厂 + 模型池（计划 F1）。"""
         from .build import build_profile
 
@@ -200,7 +212,7 @@ class AgentProfile(BaseModel):
     def build_agent(
         self,
         *,
-        registry: "ProviderRegistry | None" = None,
+        registry: ProviderRegistry | None = None,
         model: str | None = None,
         **ports: Any,
     ) -> Any:

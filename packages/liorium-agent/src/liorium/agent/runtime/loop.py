@@ -28,7 +28,6 @@ from collections.abc import AsyncGenerator, AsyncIterator
 from typing import Any
 
 from langchain_core.messages import HumanMessage
-
 from liorium.core.errors import TurnError, TurnInterrupted
 from liorium.core.log import get_logger
 from liorium.core.types import (
@@ -38,6 +37,7 @@ from liorium.core.types import (
     ev_input,
     ev_round_aborted,
     ev_start,
+    multimodal_text_content,
     render_context_block,
 )
 
@@ -113,6 +113,9 @@ def _audit_records(
             message_id=message_id,
             turn_id=turn_id,
             meta=dict(item.meta),
+            images=tuple(item.images),
+            videos=tuple(item.videos),
+            audios=tuple(item.audios),
         ).to_dict()
         for item in items
     ]
@@ -139,13 +142,24 @@ def _message_payload(
     items: list[ContextItem],
     *,
     turn_id: str,
+    images: tuple[str, ...] = (),
+    videos: tuple[str, ...] = (),
+    audios: tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """一条 user 消息 + 它的审计记录；首次请求与抢占后的续跑共用这一条路径。"""
+    """一条 user 消息 + 它的审计记录；首次请求与抢占后的续跑共用这一条路径。
+
+    有媒体时 content 是 ``text`` 块 + 三类私有引用块（只放 URI）：bytes 绝不
+    进 state / checkpoint / OutputStore，解析发生在 ``mm_bridge`` 的那次请求里。
+    """
     at = time.strftime("%H:%M")
     message_id = uuid.uuid4().hex
-    payload: dict[str, Any] = {
-        "messages": [HumanMessage(content=_user_content(text, items, at), id=message_id)]
-    }
+    content = multimodal_text_content(
+        _user_content(text, items, at),
+        [*images, *(uri for item in items for uri in item.images)],
+        [*videos, *(uri for item in items for uri in item.videos)],
+        [*audios, *(uri for item in items for uri in item.audios)],
+    )
+    payload: dict[str, Any] = {"messages": [HumanMessage(content=content, id=message_id)]}
     records = _audit_records(
         _context_channel(runtime),
         items,
@@ -247,7 +261,15 @@ async def execute_turn(
 
     yield ev_start(request.turn_id, origin=request.origin, inputs=request.inputs)
 
-    payload = _message_payload(runtime, request.text, items, turn_id=request.turn_id)
+    payload = _message_payload(
+        runtime,
+        request.text,
+        items,
+        turn_id=request.turn_id,
+        images=tuple(request.images),
+        videos=tuple(request.videos),
+        audios=tuple(request.audios),
+    )
 
     try:
         while True:
@@ -311,6 +333,9 @@ async def execute_turn(
                 str(getattr(aborted, "text", "")),
                 entry_items,
                 turn_id=request.turn_id,
+                images=tuple(getattr(aborted, "images", ()) or ()),
+                videos=tuple(getattr(aborted, "videos", ()) or ()),
+                audios=tuple(getattr(aborted, "audios", ()) or ()),
             )
     except (TurnError, TurnInterrupted):
         # 收尾前把"只发过 start、没等到 end"的工具调用补齐（[已中断]）：

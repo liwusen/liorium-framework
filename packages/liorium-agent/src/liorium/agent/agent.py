@@ -20,15 +20,22 @@
 from __future__ import annotations
 
 import asyncio
-import time
 import weakref
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, AsyncIterator, Callable, Mapping, Sequence
+from typing import Any
 
 from liorium.core.errors import SpecError, ToolNameConflictError, TurnError
 from liorium.core.log import get_logger
-from liorium.core.types import ContextItem, Event, ev_input
+from liorium.core.types import (
+    ContextItem,
+    Event,
+    ev_input,
+    normalize_audios,
+    normalize_images,
+    normalize_videos,
+)
 from liorium.vfs.fs import VirtualFileSystem
 
 from .context import ContextChannel
@@ -132,7 +139,7 @@ class LioriumAgent:
         memory: Any = None,
         realm_factories: Mapping[str, RealmFactory] | None = None,
         artifacts: Any = None,
-        root_agent: "LioriumAgent | None" = None,
+        root_agent: LioriumAgent | None = None,
         api_format: str | None = None,
         checkpoint_path: Path | None = None,
         thread_id: str | None = None,
@@ -148,7 +155,7 @@ class LioriumAgent:
         # 血缘树的根：`instance_scope="tree"` 的 realm 归根 Agent 那份实例。
         self._tree_root: LioriumAgent = root_agent._tree_root if root_agent is not None else self
         # 存活的子 Agent（弱引用）：树级 realm 在有子 Agent 时不许停/重启/开关。
-        self._live_children: "weakref.WeakSet[LioriumAgent]" = weakref.WeakSet()
+        self._live_children: weakref.WeakSet[LioriumAgent] = weakref.WeakSet()
         if root_agent is not None:
             self._tree_root._live_children.add(self)
         self.memory = memory if memory is not None else (root_agent.memory if root_agent else None)
@@ -213,6 +220,7 @@ class LioriumAgent:
             workspace_root=spec.effective_workspace_root,
             artifacts=self.artifacts,
             aux_model_factory=lambda: self._aux_for(spec),
+            chat_model_factory=lambda: self._chat_for(spec),
         )
 
         self._started = False
@@ -230,6 +238,7 @@ class LioriumAgent:
         # 持久累计用量；建 Agent 时读一次，回合/压缩结束落盘。
         self._subagent_realm: SubagentRealm | None = None
         self._artifacts_mount_owned = False
+        self._uploads_mount_owned = False
         self._warned_compact_disabled = False
 
         # 入站队列 / 扇出中心 / 常驻 worker（定稿 §1：worker 拥有回合）
@@ -304,7 +313,7 @@ class LioriumAgent:
         return list(self._tools)
 
     @property
-    def tree_root(self) -> "LioriumAgent":
+    def tree_root(self) -> LioriumAgent:
         """血缘树的根 Agent（顶层 Agent 返回自己）；树级 realm 的实例归它。"""
         return self._tree_root
 
@@ -345,6 +354,7 @@ class LioriumAgent:
         self.realms.assemble(self.spec.realms)
         await self.realms.start_all()
         await self._mount_artifacts()
+        await self._mount_uploads()
         await self._build_runtime()
         self._started = True
         self._worker.start()
@@ -370,6 +380,10 @@ class LioriumAgent:
         """
         factory = self.compact_model_factory or self.model_factory
         return factory(spec.model)
+
+    def _chat_for(self, spec: AgentSpec) -> Any:
+        """realm 的主模型（``ctx.chat_model``）：始终走主模型工厂（可思考、可 bind_tools）。"""
+        return self.model_factory(spec.model)
 
     def _hook_middleware(self, realm_id: str, instance: Any) -> Any:
         """只读钩子的适配器：没覆盖钩子的 realm 返回 ``None``（不装空转中间件）。"""
@@ -442,6 +456,25 @@ class LioriumAgent:
             return
         self._artifacts_mount_owned = True
 
+    async def _mount_uploads(self) -> None:
+        """把 ``<inbox_dir>/uploads`` 投影到本 Agent VFS 的 ``/uploads``。
+
+        图片由 ``ConversationHandle.deliver`` 直接落盘；这里只提供只读投影，
+        读文件时按需取字节。投影不把图片预加载进内存，也不参与 search/find。
+        """
+        from .runtime.uploads import build_uploads_vfs
+
+        projection = build_uploads_vfs(
+            Path(self.spec.inbox_dir).expanduser().resolve() / "uploads",
+            owner_id=f"{self.spec.id}:uploads",
+        )
+        try:
+            self.vfs.mount_vfs("/uploads", projection, readonly=True)
+        except Exception as exc:  # noqa: BLE001 - 回读不可用不该拖垮 start
+            log.warning("挂载 /uploads 失败（上传图片回读可能不可用）: %s", exc)
+            return
+        self._uploads_mount_owned = True
+
     async def close(self) -> None:
         if self._closed:
             return
@@ -459,6 +492,9 @@ class LioriumAgent:
                 await self._subagent_realm.shutdown()
             await self.realms.stop_all()
         finally:
+            if self._uploads_mount_owned:
+                self.vfs.unmount("/uploads")
+                self._uploads_mount_owned = False
             if self._artifacts_mount_owned:
                 self.vfs.unmount("/artifacts")
                 self._artifacts_mount_owned = False
@@ -497,12 +533,14 @@ class LioriumAgent:
 
     async def _prepare_runtime(self, spec: AgentSpec) -> _RuntimeParts:
         """构建新运行时；全部是局部变量，失败时 ``self`` 保持原样。"""
-        from .runtime.state import LioriumState  # 延迟导入，避免包导入期依赖 langgraph
-        from .runtime.tools import wrap_tools
+        from langchain.agents import create_agent
+
+        from .runtime.checkpoint import thread_config
+        from .runtime.image_transport import build_image_transport
         from .runtime.middleware import build_chain
         from .runtime.middleware.compact import CompactMiddleware
-        from .runtime.checkpoint import thread_config
-        from langchain.agents import create_agent
+        from .runtime.state import LioriumState  # 延迟导入，避免包导入期依赖 langgraph
+        from .runtime.tools import wrap_tools
 
         model = self.model_factory(spec.model)
         compact_model = (
@@ -580,8 +618,20 @@ class LioriumAgent:
             usage_sink=self._usage.record,
         )
 
+        image_transport = build_image_transport(
+            model,
+            spec.images,
+            cache_path=spec.inbox_dir / "image_cache.json",
+            api_format=self.api_format,
+        )
         chain = build_chain(
             artifacts=self.artifacts,
+            image_options=spec.images,
+            image_transport=image_transport,
+            api_format=self.api_format,
+            on_image_dropped=lambda uri: self._invalidate_cache_epoch(
+                f"image_dropped:{uri}"
+            ),
             compact=compact,
             # realm 自己的中间件 + 只读钩子适配器（每个 realm：middleware 在外、钩子紧随）
             realm_middlewares=self.realms.realm_middlewares(hook_factory=self._hook_middleware),
@@ -589,6 +639,8 @@ class LioriumAgent:
             on_context_materialized=self._worker.on_context_materialized,
             # 回合进行中按 env_interval 节流注入 ENVIRONMENT（不开回合、不打扰模型）。
             env_context=self._worker.pull_env_context,
+            # image_ref 引用（stream:// / artifact://）只在模型请求内解析成图片块。
+            vfs=self.vfs,
         )
 
         saver = await self.checkpoint.open()
@@ -712,6 +764,9 @@ class LioriumAgent:
             reason="apply" if self._epoch.value else "start",
         )
 
+    def _invalidate_cache_epoch(self, reason: str) -> None:
+        self._epoch = self._epoch.invalidated(reason=reason)
+
     # ------------------------------------------------------------------
     # 入站 / 出站（事件流原生）
     # ------------------------------------------------------------------
@@ -726,6 +781,9 @@ class LioriumAgent:
         origin: str = "user",
         timeout: float | None = None,
         context: Sequence[ContextItem] = (),
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
     ) -> None:
         """投递一条入站条目：**同步、无返回值、入队即返回**。
 
@@ -739,7 +797,9 @@ class LioriumAgent:
           ``QUEUE_MAX`` 时丢弃并发 ``input.dropped``）；
         - ``timeout`` 是**消费截止时间**（秒，monotonic）：条目在被物化进消息之前到期
           即作废，永不物化，发 ``input.expired``；
-        - ``context`` 并入本回合的 user 消息（退回形态①）。
+        - ``context`` 并入本回合的 user 消息（退回形态①）；
+        - ``images`` 是图片**引用**（``stream://...`` / ``artifact://...``），不是字节：
+          随 user 消息落成私有 ``image_ref`` 块，由 mm_bridge 在那一次模型请求里解析。
 
         节奏控制（什么时候该开口）**不属于 Core**：VTuber 场景由适配器自己的合批
         缓冲 + 开口闸门在 ``push`` 之前完成（定稿 §10）。
@@ -752,6 +812,9 @@ class LioriumAgent:
             origin=origin,
             timeout=timeout,
             context=context,
+            images=images,
+            videos=videos,
+            audios=audios,
         )
         self._submit_entry(entry)
 
@@ -765,6 +828,9 @@ class LioriumAgent:
         origin: str = "user",
         timeout: float | None = None,
         context: Sequence[ContextItem] = (),
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
     ) -> None:
         """宿主内部投递：**绕过** push gateway（Agile 的 muted 摘要用它，避免自我 mute）。
 
@@ -779,6 +845,9 @@ class LioriumAgent:
             origin=origin,
             timeout=timeout,
             context=context,
+            images=images,
+            videos=videos,
+            audios=audios,
         )
         self._deliver_entry(entry)
 
@@ -792,6 +861,9 @@ class LioriumAgent:
         origin: str,
         timeout: float | None,
         context: Sequence[ContextItem],
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
     ) -> Entry:
         """校验并构造 Entry（``push`` / ``push_internal`` / gateway 共用）。"""
         if self._closed:
@@ -812,6 +884,9 @@ class LioriumAgent:
             origin=origin,
             timeout=timeout,
             context=tuple(context),
+            images=normalize_images(images),
+            videos=normalize_videos(videos),
+            audios=normalize_audios(audios),
         )
 
     def _submit_entry(self, entry: Entry) -> None:
@@ -835,16 +910,24 @@ class LioriumAgent:
         if flags & Flag.AUTO and bucket is Bucket.MAJOR and self._worker.turn_running:
             # AUTO + 忙碌 ⇒ 注入当前回合的 context（安全点物化），不开新回合。
             self._worker.forget_delivered(entry.id)
-            self.context_channel.queue(
-                [
-                    ContextItem(
-                        source=entry.origin,
-                        text=entry.text,
-                        meta={"input_id": entry.id},
-                    ),
-                    *entry.context,
-                ]
+            item = ContextItem(
+                source=entry.origin,
+                text=entry.text,
+                meta={
+                    "input_id": entry.id,
+                    "bucket": bucket.value,
+                    "needs_turn": True,
+                },
+                images=tuple(entry.images),
+                videos=tuple(entry.videos),
+                audios=tuple(entry.audios),
             )
+            # 同 id 仍在 pending ⇒ 原位替换（文本 + 图片），保留队列位置；
+            # 已物化 ⇒ 历史不可改写，迟到更新排到下一个安全点。
+            if not self.context_channel.replace_pending(item):
+                self.context_channel.queue([item, *entry.context])
+            elif entry.context:
+                self.context_channel.queue(list(entry.context))
             self._hub.publish(ev_input(entry.id, "accepted"))
             return
 
@@ -995,6 +1078,7 @@ class LioriumAgent:
             workspace_root=spec.effective_workspace_root,
             artifacts=self.artifacts,
             aux_model_factory=lambda: self._aux_for(spec),
+            chat_model_factory=lambda: self._chat_for(spec),
         )
         old_parts = old.part_fingerprints()
         new_parts = spec.part_fingerprints()
@@ -1071,6 +1155,7 @@ class LioriumAgent:
                 workspace_root=old.effective_workspace_root,
                 artifacts=self.artifacts,
                 aux_model_factory=lambda: self._aux_for(old),
+                chat_model_factory=lambda: self._chat_for(old),
             )
             self.realms.assemble(old.realms)
             await self.realms.start_all()

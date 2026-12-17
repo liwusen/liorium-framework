@@ -25,13 +25,13 @@ from __future__ import annotations
 
 import time
 import uuid
-from typing import Any, Callable, Sequence
+from collections.abc import Callable, Sequence
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import HumanMessage
-
 from liorium.core.log import get_logger
-from liorium.core.types import ContextItem, render_context_block
+from liorium.core.types import ContextItem, multimodal_text_content, render_context_block
 
 from ...context import ContextChannel
 from ..state import CURRENT_TURN_ID
@@ -76,8 +76,14 @@ class ContextMergeMiddleware(AgentMiddleware):
         if not items:
             return None
         at = time.strftime("%H:%M")
+        # 媒体只留引用块（bytes 绝不进 state / checkpoint；mm_bridge 在请求期解析）。
+        images = [uri for item in items for uri in item.images]
+        videos = [uri for item in items for uri in item.videos]
+        audios = [uri for item in items for uri in item.audios]
         message = HumanMessage(
-            content=render_context_block(items, at),
+            content=multimodal_text_content(
+                render_context_block(items, at), images, videos, audios
+            ),
             id=uuid.uuid4().hex,
         )
         self.channel.record_materialized(

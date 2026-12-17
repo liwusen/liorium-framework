@@ -18,6 +18,7 @@ from .models import (
     RunnerFactory,
     RunnerSpec,
 )
+from .process import ensure_utf8_env
 
 BridgeEnvFactory = Callable[[], Awaitable[Mapping[str, str]]]
 
@@ -73,8 +74,9 @@ class RunnerPool:
     ) -> ExecResult:
         if self._closed:
             raise RuntimeError("RunnerPool 已关闭")
-        env = dict(self._base_env)
+        env = ensure_utf8_env(self._base_env)
         env.update(await self._bridge_env())
+        env = ensure_utf8_env(env)
 
         if not persistent:
             spec = RunnerSpec(

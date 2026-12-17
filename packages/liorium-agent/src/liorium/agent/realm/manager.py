@@ -14,15 +14,15 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
+from collections.abc import Callable, Iterable
 from contextvars import ContextVar
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterable
+from typing import TYPE_CHECKING, Any
 
 from liorium.core.errors import (
     RealmDependencyError,
     RealmError,
     RealmNotFoundError,
-    RealmStartError,
     ToolNameConflictError,
 )
 from liorium.core.log import get_logger
@@ -94,8 +94,8 @@ class RealmManager:
         factories: dict[str, RealmFactory] | None = None,
         on_turn_event: Callable[[Event], None] | None = None,
         conversation_id: str = "main",
-        context_channel: "ContextChannel | None" = None,
-        parent: "RealmManager | None" = None,
+        context_channel: ContextChannel | None = None,
+        parent: RealmManager | None = None,
         agent_spec: Any = None,
         workspace_root: Path | None = None,
         artifacts: Any = None,
@@ -142,6 +142,8 @@ class RealmManager:
         """
         self._aux_model_factory: Callable[[], Any] | None = None
         """零参 aux 模型工厂（``ctx.model`` 用）；由 :meth:`configure` 注入。"""
+        self._chat_model_factory: Callable[[], Any] | None = None
+        """零参主模型工厂（``ctx.chat_model`` 用）；由 :meth:`configure` 注入。"""
         self.log = get_logger(f"realm.manager.{agent_id}")
 
     def configure(
@@ -151,6 +153,7 @@ class RealmManager:
         workspace_root: Path | None = None,
         artifacts: Any = None,
         aux_model_factory: Callable[[], Any] | None = None,
+        chat_model_factory: Callable[[], Any] | None = None,
     ) -> None:
         """绑定运行期上下文（Agent 在构造 / ``start()`` / ``apply()`` 时调用）。
 
@@ -158,16 +161,23 @@ class RealmManager:
         ``RealmSpec.config``：config 参与指纹，绝对路径会污染它。
 
         ``aux_model_factory`` 是零参工厂：realm 通过 ``ctx.model`` 每次取**当前** aux
-        模型（``apply()`` 换模型后不会拿到过期实例）。
+        模型（``apply()`` 换模型后不会拿到过期实例）。``chat_model_factory`` 同理，
+        供 ``ctx.chat_model`` 取当前主模型（可思考、可 bind_tools）。
         """
         self._agent_spec = agent_spec
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._artifacts = artifacts
         self._aux_model_factory = aux_model_factory
+        self._chat_model_factory = chat_model_factory
 
     def _current_aux(self) -> Any:
         """``ctx.model`` 的入口：每次访问都读**当前**工厂（``apply()`` 后可换）。"""
         factory = self._aux_model_factory
+        return factory() if factory is not None else None
+
+    def _current_chat(self) -> Any:
+        """``ctx.chat_model`` 的入口：每次访问都读**当前**工厂。"""
+        factory = self._chat_model_factory
         return factory() if factory is not None else None
 
     def _caller(self) -> Caller:
@@ -369,6 +379,7 @@ class RealmManager:
                 state=JsonStateStore(self._state_path(realm_id, instance), realm_id=realm_id),
                 config=dict(self._spec_config(realm_id)),
                 model_factory=self._current_aux,
+                chat_model_factory=self._current_chat,
                 agent_id=self.agent_id,
                 inbox_dir=self.state_dir.parent,
                 workspace_root=self._workspace_root,

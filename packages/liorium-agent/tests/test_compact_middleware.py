@@ -587,3 +587,75 @@ async def test_force_compact_reports_usage_to_sink():
     assert seen[0].input_tokens == 800
     assert seen[0].output_tokens == 40
     assert seen[0].total_tokens == 840
+
+
+# ── image_ref：算历史内容，但不是 provider 未知块 ─────────────────────────
+
+
+def test_message_content_to_text_counts_image_ref_as_content():
+    """私有 image_ref 块算消息内容（预算 / 摘要都看得到），不当未知块丢掉。"""
+    from liorium.agent.runtime.middleware.compact import message_content_to_text
+
+    content = [
+        {"type": "text", "text": "00:01-00:03 有人在挥手"},
+        {"type": "image_ref", "uri": "stream://watches/w1/frame.png"},
+        {"type": "video_ref", "uri": "stream://watches/w1/clip.mp4"},
+        {"type": "audio_ref", "uri": "stream://watches/w1/audio.wav"},
+    ]
+    text = message_content_to_text(content)
+    assert "有人在挥手" in text
+    assert "[图片: stream://watches/w1/frame.png]" in text
+    assert "[视频: stream://watches/w1/clip.mp4]" in text
+    assert "[音频: stream://watches/w1/audio.wav]" in text
+
+
+async def test_compact_payload_replaces_image_ref_blocks_with_text():
+    """压缩调用不发私有块（provider 会 400），改成 ``[图片: uri]`` 文本。"""
+    fake = _FakeStream()
+    mw = _make_middleware(
+        fake=fake, keep_rounds=1, context_window=1000, threshold_ratio=0.5
+    )
+    messages = _messages_above_threshold()
+    messages[3] = HumanMessage(
+        content=[
+            {"type": "text", "text": "r2"},
+            {"type": "image_ref", "uri": "stream://watches/w1/frame.png"},
+            {"type": "video_ref", "uri": "stream://watches/w1/clip.mp4"},
+            {"type": "audio_ref", "uri": "stream://watches/w1/audio.wav"},
+        ],
+        id="h2",
+    )
+    await mw.abefore_model({"messages": messages}, None)
+
+    assert fake.calls, "压缩调用没有发生"
+    sent = fake.calls[0]
+    blocks = [block for message in sent for block in message.content if isinstance(block, dict)] if any(
+        isinstance(message.content, list) for message in sent
+    ) else []
+    assert all(block.get("type") not in {"image_ref", "video_ref", "audio_ref"} for block in blocks)
+    texts = {block.get("text") for block in blocks}
+    assert "[图片: stream://watches/w1/frame.png]" in texts
+    assert "[视频: stream://watches/w1/clip.mp4]" in texts
+    assert "[音频: stream://watches/w1/audio.wav]" in texts
+    # 源消息没被改写
+    assert [block["type"] for block in messages[3].content[1:]] == [
+        "image_ref", "video_ref", "audio_ref"
+    ]
+
+
+def test_message_content_to_text_keeps_tool_image_refs_as_content() -> None:
+    """工具结果里的 ``image_refs`` JSON 也是历史内容（压缩看到的不是空串）。"""
+    import json
+
+    from liorium.agent.runtime.middleware.compact import message_content_to_text
+
+    content = json.dumps(
+        {
+            "kind": "multimodal_tool_result",
+            "text": "图片: frame.png (68 bytes)",
+            "image_refs": ["stream://watches/w1/frame.png"],
+        }
+    )
+    text = message_content_to_text(content)
+    assert "stream://watches/w1/frame.png" in text
+    assert "image_refs" in text

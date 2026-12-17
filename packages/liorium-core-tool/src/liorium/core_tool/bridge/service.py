@@ -7,6 +7,8 @@ VFS 路径只接受 ``scheme://``；裸路径 / ``file://`` 直接报错，避�
 from __future__ import annotations
 
 import base64
+import binascii
+import io
 import posixpath
 from dataclasses import asdict, is_dataclass
 from enum import Enum
@@ -27,6 +29,78 @@ from liorium.vfs import VfsNode
 from .errors import BridgeError
 
 _MAX_TREE_DEPTH = 20
+#: toolMMOutput 单张图片的原始字节上限（base64 后仍可放进 16 MiB RPC）。
+MAX_MM_IMAGE_BYTES = 8 * 1024 * 1024
+
+_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
+    (b"\x89PNG\r\n\x1a\n", "image/png"),
+    (b"\xff\xd8\xff", "image/jpeg"),
+    (b"GIF87a", "image/gif"),
+    (b"GIF89a", "image/gif"),
+    (b"BM", "image/bmp"),
+)
+
+
+def _detect_image_mime(raw: bytes) -> str:
+    for magic, mime in _IMAGE_MAGIC:
+        if raw.startswith(magic):
+            return mime
+    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
+        return "image/webp"
+    return ""
+
+
+def _probe_image(raw: bytes) -> dict[str, Any]:
+    """校验图片字节并返回尺寸；没有 Pillow 时至少要求可识别的图片签名。"""
+
+    detected = _detect_image_mime(raw)
+    if not detected:
+        raise BridgeError("bad_request", "图片数据不是支持的 PNG/JPEG/GIF/BMP/WebP")
+    try:
+        from PIL import Image as PILImage  # noqa: PLC0415 - 可选依赖，用到才导入
+    except ImportError:
+        return {"mime": detected, "width": None, "height": None}
+    try:
+        with PILImage.open(io.BytesIO(raw)) as image:
+            image.verify()
+        with PILImage.open(io.BytesIO(raw)) as image:
+            width, height = int(image.width), int(image.height)
+    except Exception as exc:  # noqa: BLE001 - 任何解码异常都算坏图
+        raise BridgeError("bad_request", f"图片校验失败: {type(exc).__name__}: {exc}") from None
+    return {"mime": detected, "width": width, "height": height}
+
+
+def _decode_image_base64(params: Mapping[str, Any]) -> tuple[bytes, str, dict[str, Any]]:
+    """解 base64 / data URL，校验大小、签名、MIME 与实际图片。"""
+
+    encoded = _require_str(params, "image_base64").strip()
+    if encoded.startswith("data:"):
+        _, separator, encoded = encoded.partition(",")
+        if not separator:
+            raise BridgeError("bad_request", "图片 data URL 缺少 base64 数据")
+    try:
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise BridgeError("bad_request", f"图片 base64 非法: {exc}") from None
+    if not raw:
+        raise BridgeError("bad_request", "图片数据为空")
+    if len(raw) > MAX_MM_IMAGE_BYTES:
+        raise BridgeError(
+            "bad_request",
+            f"图片过大: {len(raw)} bytes，上限 {MAX_MM_IMAGE_BYTES}",
+        )
+    info = _probe_image(raw)
+    requested = str(params.get("mime") or "").strip().lower()
+    if requested == "image/jpg":
+        requested = "image/jpeg"
+    if requested and not requested.startswith("image/"):
+        raise BridgeError("bad_request", f"mime 必须是 image/*，收到 {requested!r}")
+    if requested and requested != info["mime"]:
+        raise BridgeError(
+            "bad_request",
+            f"mime 与图片实际格式不符: 声明 {requested}，实际 {info['mime']}",
+        )
+    return raw, str(info["mime"]), info
 
 
 def _jsonable(value: Any) -> Any:
@@ -92,6 +166,7 @@ class BridgeService:
             "artifacts.summary": self.artifacts_summary,
             "artifacts.exists": self.artifacts_exists,
             "artifacts.put": self.artifacts_put,
+            "artifacts.put_image": self.artifacts_put_image,
             "harness.info": self.harness_info,
             "harness.log": self.harness_log,
             "harness.emit": self.harness_emit,
@@ -403,6 +478,31 @@ class BridgeService:
             metadata=dict(metadata),
         )
         return {"id": artifact_id}
+
+    async def artifacts_put_image(self, params: Mapping[str, Any]) -> Any:
+        """校验并保存一张图片；返回 ``artifact://`` 引用而不是原始字节。"""
+
+        raw, mime, info = _decode_image_base64(params)
+        artifact_id = self._runtime.artifacts.put_multimodal(
+            {
+                "text": "",
+                "images": [{"data": raw, "mime": mime}],
+                "meta": {
+                    "width": info["width"],
+                    "height": info["height"],
+                    "bytes": len(raw),
+                },
+            },
+            tool_name=str(params.get("tool_name") or "execute"),
+        )
+        return {
+            "id": artifact_id,
+            "uri": f"artifact://{artifact_id}",
+            "mime": mime,
+            "bytes": len(raw),
+            "width": info["width"],
+            "height": info["height"],
+        }
 
     # ------------------------------------------------------------------
     # harness

@@ -7,7 +7,7 @@ import os
 import subprocess
 import time
 
-from .process import decode_output, terminate_process
+from .process import decode_output, ensure_utf8_env, terminate_process
 from .shell_plan import shell_plan
 from .models import ExecRequest, ExecResult, Execution, RunnerSpec, TaskExecution
 
@@ -51,6 +51,7 @@ class OneShotRunner:
         merged.update(self._spec.env)
         if request.env:
             merged.update(request.env)
+        merged = ensure_utf8_env(merged)
 
         plan = shell_plan(request.code, self._spec.shell, persistent=False)
         kwargs: dict[str, object] = {

@@ -11,7 +11,7 @@ import asyncio
 import json
 import os
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -39,7 +39,7 @@ class UsageTotals:
     context_tokens: int = 0
     updated_at: str = ""
 
-    def plus(self, usage: Usage, *, at: str = "") -> "UsageTotals":
+    def plus(self, usage: Usage, *, at: str = "") -> UsageTotals:
         """累加一次调用；``context_tokens`` 只保留最近一次的值。"""
         return replace(
             self,
@@ -68,7 +68,7 @@ class UsageTotals:
         }
 
     @classmethod
-    def from_dict(cls, raw: Any) -> "UsageTotals":
+    def from_dict(cls, raw: Any) -> UsageTotals:
         """从磁盘 JSON 恢复；非 dict / 非法字段一律按 0，绝不因账本损坏拒绝启动。"""
         if not isinstance(raw, dict):
             return cls()
@@ -186,7 +186,7 @@ def _count(value: Any) -> int:
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now(UTC).isoformat(timespec="seconds")
 
 
 def _write_atomic(path: Path, payload: dict[str, Any]) -> None:

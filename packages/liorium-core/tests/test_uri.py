@@ -355,3 +355,39 @@ def test_vfs_uri_roundtrip_preserves_hierarchy(scheme: str, sub: str) -> None:
     parsed = parse(vfs_uri(scheme, sub))
     assert parsed.vfs_path() == normalize_vfs_path(f"/{scheme}/{sub}")
     assert parsed.vfs_path() == f"/{scheme}/{sub}"
+
+
+# ---------------------------------------------------------------------------
+# resource_vfs_path：资源引用的规范挂载点（别名归一）
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("memories://work/photo.png", "/memories/work/photo.png"),
+        ("memory://work/photo.png", "/memories/work/photo.png"),
+        ("skills://my-skill/a.png", "/skills/my-skill/a.png"),
+        ("skill://my-skill/a.png", "/skills/my-skill/a.png"),
+        ("artifact://read_1", "/artifacts/read_1"),
+        ("artifacts://read_1", "/artifacts/read_1"),
+        ("sourceCode://pkg/main.py", "/code/pkg/main.py"),
+        ("code://pkg/main.py", "/code/pkg/main.py"),
+        ("agent://notes/a.md", "/notes/a.md"),
+        ("stream://watches/w1/frame.png", "/stream/watches/w1/frame.png"),
+        ("file:///C:/tmp/a.png", "/C:/tmp/a.png"),
+        ("相对/路径.png", "相对/路径.png"),
+    ],
+)
+def test_resource_vfs_path_applies_mount_aliases(raw: str, expected: str) -> None:
+    from liorium.core.uri import resource_vfs_path
+
+    assert resource_vfs_path(raw) == expected
+
+
+def test_resource_vfs_path_leaves_generic_schemes_on_vfs_path_rule() -> None:
+    """不在别名表里的 scheme 仍走 ``/<scheme>/<path>``（规则 1 不被改写）。"""
+    from liorium.core.uri import resource_vfs_path
+
+    assert resource_vfs_path("unknown://a/b") == "/unknown/a/b"
+    assert parse("memory://a").vfs_path() == "/memory/a"

@@ -11,9 +11,31 @@
 - 需要在 Python 里通过桥调用 `tool.*` / `vfs.*` / `harness.*` / `artifacts.*`；
 - 需要跨多次调用保留 Shell 变量、`cd` 或 Python 命名空间。
 
-不要用它绕开专用工具：读文件用 `read`，写文件用 `write` / `edit`，找内容用
-`search` / `find`。`execute` 只做前台执行，stdin 恒为 NUL/EOF；后台任务见
-`agent://docs/core/JOBS.md`。
+单文件读写/搜索优先用 `read` / `write` / `edit` / `search` / `find`。跨多个文件的
+批处理、结构化解析、重复调用工具或桥能力时，用一次 `execute(language="python")`
+cell 完成整条流水线：少开进程、少写临时脚本、状态可复用。`execute` 只做前台执行，
+stdin 恒为 NUL/EOF；后台任务见 `agent://docs/core/JOBS.md`。
+
+## 编程化用法
+
+```python
+# 一个 cell 完成：列 VFS、批量读取、结构化汇总
+await vfs.list("agent://notes")
+for path in await vfs.find("*.md", "agent://notes"):
+    text = await vfs.read_text(path)
+    print(path, len(text.splitlines()))
+```
+
+- 先 `await tool.list()` / `await harness.info()` 确认当前可见能力；不要猜工具名。
+- 工具：`await tool.call("read", {"path": ...})` 或 `await tool.read({...})`。
+- VFS：`await vfs.read_text / write_text / find / tree / edit_text / remove`。
+- 产物：`await artifacts.put(...)` / `await artifacts.get(...)`；结果直接处理。
+- 会话：变量、导入、`cd` 跨调用保留；同一任务先复用，只有状态损坏或需要隔离才
+  `reset=True`。需要长期驻留的命令用 `job`，不要占住 `execute`。
+- 图片：`await toolMMOutput.put(base64_str)`，不要把原始 base64 打印到 stdout。
+- 输出统一 UTF-8：Python 子进程设置 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`，
+  PowerShell 设置 UTF-8 输出；stdout/stderr 只按 UTF-8 解码，不再回退系统代码页。
+  需要完整中文/emoji 时用默认 PowerShell；显式 `shell="cmd"` 仍受 cmd 控制台代码页限制。
 
 ## 参数
 
@@ -51,6 +73,10 @@ execute(
 `[Session: ...]` 只在状态不是 `reused` 时出现：`new` / `reset` / `restarted` / `lost`。
 空输出显示 `(无输出)`。非零退出码不会让工具失败。
 
+Python cell 里用 `await toolMMOutput.put(base64_str)` 放入的图片会自动并入本次结果，
+返回 `{"kind":"multimodal_tool_result","text":<常规输出>,"image_refs":[...]}`；图片由
+下一次模型请求还原成图片块。每次 cell 开始时清空，跨 cell 不累积。
+
 ## 超时
 
 - Shell：杀掉整棵进程树，会话丢失；下一次调用自动重建。
@@ -61,7 +87,8 @@ execute(
 被执行的代码可以回调当前 Agent：
 
 - Python：`await tool.read({"path": "..."})`、`await vfs.read_text("agent://...")`、
-  `await harness.info()`、`await artifacts.get("...")`。
+  `await harness.info()`、`await artifacts.get("...")`、
+  `await toolMMOutput.put(base64_str)`（校验后自动并入本次多模态结果）。
 - Shell：`liorium-bridge --help`。
 
 完整 API 见 `agent://docs/core/BRIDGE.md`。

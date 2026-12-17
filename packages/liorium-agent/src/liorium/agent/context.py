@@ -15,8 +15,9 @@ from __future__ import annotations
 
 import time
 from collections import deque
+from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import Any, Sequence
+from typing import Any
 
 from liorium.core.types import ContextItem
 
@@ -31,9 +32,12 @@ class ContextRecord:
     message_id: str | None = None
     turn_id: str | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    images: tuple[str, ...] = ()
+    videos: tuple[str, ...] = ()
+    audios: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload = {
             "source": self.source,
             "text": self.text,
             "at": self.at,
@@ -41,6 +45,14 @@ class ContextRecord:
             "turn_id": self.turn_id,
             "meta": dict(self.meta),
         }
+        # 审计只留引用（URI），**绝不**写 bytes / data URL。
+        if self.images:
+            payload["images"] = list(self.images)
+        if self.videos:
+            payload["videos"] = list(self.videos)
+        if self.audios:
+            payload["audios"] = list(self.audios)
+        return payload
 
 
 class ContextChannel:
@@ -59,6 +71,21 @@ class ContextChannel:
         for item in items:
             self._pending.append(item)
 
+    def replace_pending(self, item: ContextItem) -> bool:
+        """按 ``meta["input_id"]`` 原位替换一条待物化项（保留队列位置）。
+
+        返回是否替换成功。已物化（不在 pending 里）⇒ ``False`` —— 历史不可改写，
+        调用方应改为新排一条（迟到更新走下一回合的安全点）。
+        """
+        target = str(item.meta.get("input_id") or "")
+        if not target:
+            return False
+        for index, existing in enumerate(self._pending):
+            if str(existing.meta.get("input_id") or "") == target:
+                self._pending[index] = item
+                return True
+        return False
+
     def has_pending(self) -> bool:
         return bool(self._pending)
 
@@ -73,6 +100,14 @@ class ContextChannel:
 
     def peek_pending(self) -> list[ContextItem]:
         return list(self._pending)
+
+    def pending_needs_turn(self) -> list[ContextItem]:
+        """尚未物化、且要求回合结束后继续处理的条目（环境注入不算）。"""
+        return [
+            item
+            for item in self._pending
+            if bool(item.meta.get("needs_turn"))
+        ]
 
     def remove_input(self, input_id: str) -> ContextItem | None:
         """按 ``meta["input_id"]`` 摘除一条待物化项（手工 mute 用）。
@@ -108,6 +143,9 @@ class ContextChannel:
                 message_id=message_id,
                 turn_id=turn_id,
                 meta=dict(item.meta),
+                images=tuple(item.images),
+                videos=tuple(item.videos),
+                audios=tuple(item.audios),
             )
             self._records.append(rec)
             records.append(rec)

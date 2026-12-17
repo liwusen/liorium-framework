@@ -25,7 +25,8 @@ import contextlib
 import inspect
 import itertools
 import time
-from typing import TYPE_CHECKING, Any, Sequence
+from collections.abc import Sequence
+from typing import TYPE_CHECKING, Any
 
 from liorium.core.errors import TurnError, TurnInterrupted
 from liorium.core.log import get_logger
@@ -50,7 +51,7 @@ class TurnWorker:
 
     def __init__(
         self,
-        agent: "LioriumAgent",
+        agent: LioriumAgent,
         *,
         inbox: Inbox,
         hub: Any,
@@ -242,7 +243,10 @@ class TurnWorker:
         text = "\n".join(entry.text for entry in batched if entry.text)
         items = [item for entry in batched for item in entry.context]
         items.extend(self._items_from_entries(environment))
-        if not text and not items:
+        images = tuple(image for entry in batched for image in entry.images)
+        videos = tuple(video for entry in batched for video in entry.videos)
+        audios = tuple(audio for entry in batched for audio in entry.audios)
+        if not text and not items and not (images or videos or audios):
             # 退化输入（既无正文也无 context）：不开回合，条目已消费，只留一条日志。
             log.debug("合批到期但无可投递内容，丢弃整批: %s", [entry.id for entry in entries])
             return None
@@ -257,6 +261,9 @@ class TurnWorker:
                 else Flag.NONE
             ),
             context=tuple(items),
+            images=images,
+            videos=videos,
+            audios=audios,
             input_ids=tuple(entry.id for entry in entries),
         )
 
@@ -393,7 +400,31 @@ class TurnWorker:
             raise
         except Exception as exc:  # noqa: BLE001 - 观测者出 bug 不许吃掉终态帧
             log.error("on_turn_end 派发失败（已忽略）: %s: %s", type(exc).__name__, exc)
+        if kind == "done" and not self._closing:
+            self._continue_pending_context(turn)
         self._hub.publish(frame)
+
+    def _continue_pending_context(self, turn: TurnInfo) -> None:
+        """回合结束时仍有 AUTO context 没物化：开一个续跑回合。
+
+        这些条目是回合最后阶段才到的，下一次模型调用已经不存在；只清 gate
+        inflight 不会消费它们。若队列里已经有用户回合，那个回合同样会取走
+        pending，不能重复开。
+        """
+        pending = self._agent.context_channel.pending_needs_turn()
+        if not pending:
+            return
+        if self._inbox.peek_turn_entry() is not None:
+            return
+        try:
+            self._agent.push_internal(
+                "上一回合结束前仍有未处理的上下文；请继续处理。",
+                id=f"context-continuation:{turn.id}",
+                bucket=Bucket.MAJOR,
+                origin="context-continuation",
+            )
+        except Exception as exc:  # noqa: BLE001 - 续跑失败不能阻止终态帧
+            log.error("创建 context 续跑回合失败（已忽略）: %s: %s", type(exc).__name__, exc)
 
     async def _fire_turn_hooks(
         self,
@@ -481,6 +512,9 @@ class TurnWorker:
             turn_id=turn_id,
             text=entry.text,
             context=tuple(items),
+            images=tuple(entry.images),
+            videos=tuple(entry.videos),
+            audios=tuple(entry.audios),
             origin=entry.origin,
             inputs=tuple(input_ids),
         )
@@ -517,12 +551,15 @@ class TurnWorker:
     def _items_from_entries(entries: Sequence[Entry]) -> list[ContextItem]:
         items: list[ContextItem] = []
         for entry in entries:
-            if entry.text:
+            if entry.text or entry.images or entry.videos or entry.audios:
                 items.append(
                     ContextItem(
                         source=entry.origin,
                         text=entry.text,
                         meta={"input_id": entry.id, "bucket": entry.bucket.value},
+                        images=tuple(entry.images),
+                        videos=tuple(entry.videos),
+                        audios=tuple(entry.audios),
                     )
                 )
             items.extend(entry.context)

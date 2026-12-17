@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,7 @@ def make_agent(
     realm: SlowRealm | None = None,
     batch_window: BatchWindow | None = None,
     env_interval: float = 30.0,
+    api_format: str | None = None,
 ) -> tuple[LioriumAgent, Any]:
     factory = make_scripted_factory(responses)
     spec = AgentSpec(
@@ -93,6 +95,7 @@ def make_agent(
         realm_factories={"slow": lambda _spec: realm} if realm is not None else None,
         batch_window=batch_window,
         env_interval=env_interval,
+        api_format=api_format,
     )
     return agent, factory.model
 
@@ -521,4 +524,410 @@ async def test_environment_injected_mid_turn_keeps_single_turn(agent_workspace: 
         assert "观众数 42" in human_texts(model)[-1], "作为独立 <context> 消息进当前回合"
     finally:
         realm.release.set()
+        await agent.close()
+
+
+# ---------------------------------------------------------------------------
+# 图片入站（计划 §8）：AUTO 保留 / 同 id 原位替换 / 请求期解析 / 审计无 bytes
+# ---------------------------------------------------------------------------
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+"""真实可解码的 1×1 PNG：mm_bridge 会先校验再 base64（坏图必须降级成文本）。"""
+
+
+def _mount_stream_images(agent: LioriumAgent, *uris: str) -> None:
+    """把若干个 ``<scheme>://<path>`` 挂成图片节点（模拟 stream:// 投影）。"""
+    from liorium.core.types import Image as VfsImage
+    from liorium.vfs.node import VfsNode
+
+    scheme = uris[0].partition("://")[0]
+    root = VfsNode(name=scheme, is_directory=True)
+    for uri in uris:
+        parts = [part for part in uri.partition("://")[2].split("/") if part]
+        cursor = root
+        for name in parts[:-1]:
+            child = cursor.children.get(name)
+            if child is None:
+                child = VfsNode(name=name, is_directory=True)
+                cursor.add_child(child)
+            cursor = child
+        cursor.add_child(
+            VfsNode(name=parts[-1], content=VfsImage(data=PNG_BYTES, mime="image/png"))
+        )
+    agent.vfs.mount_node(f"/{scheme}", root)
+
+
+def _last_human(call: list[Any]) -> HumanMessage:
+    for message in reversed(call):
+        if isinstance(message, HumanMessage):
+            return message
+    raise AssertionError("模型调用里没有 HumanMessage")
+
+
+async def _state_dump(agent: LioriumAgent) -> str:
+    import json
+
+    state = await agent.graph.aget_state({"configurable": {"thread_id": agent.thread_id}})
+    messages = (state.values or {}).get("messages") or []
+    # System prompt 文档会提到 base64；这里审计的是对话媒体，不是静态说明文字。
+    return json.dumps(
+        [message.model_dump() for message in messages if message.type != "system"],
+        default=str,
+        ensure_ascii=False,
+    )
+
+
+async def test_idle_auto_with_images_reaches_model_without_storing_bytes(
+    agent_workspace: Path,
+) -> None:
+    """空闲 AUTO：模型看到图片块，checkpoint / 审计 / OutputStore 只有引用。"""
+    agent, model = make_agent(agent_workspace, ["看到了"])
+    await agent.start()
+    uri = "stream://watches/w1/segments/s1/frame.png"
+    try:
+        _mount_stream_images(agent, uri)
+        events = await collect_turn(
+            agent, "这帧是什么", flags=Flag.AUTO, images=[uri]
+        )
+        assert events[-1].type == "done"
+
+        user = _last_human(model.calls[0])
+        assert isinstance(user.content, list)
+        assert user.content[0]["type"] == "text" and "这帧是什么" in user.content[0]["text"]
+        assert user.content[1]["type"] == "image_url"
+        assert user.content[1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+        dumped = await _state_dump(agent)
+        assert "image_ref" in dumped and uri in dumped
+        assert "data:image" not in dumped          # 历史 / checkpoint 绝不含 data URL
+        assert "base64" not in dumped
+        assert agent.artifacts.list_ids() == []    # 不复制进 OutputStore
+        assert agent.context_channel.history() == []  # 条目自带图片，没有 context 项
+    finally:
+        await agent.close()
+
+
+async def test_idle_auto_with_audio_video_reaches_gemini_without_storing_bytes(
+    agent_workspace: Path,
+) -> None:
+    from liorium.core.types import Binary
+    from liorium.vfs.node import VfsNode
+
+    agent, model = make_agent(
+        agent_workspace, ["看到了"], api_format="google_gemini"
+    )
+    await agent.start()
+    video = "stream://watches/w1/clip.mp4"
+    audio = "stream://watches/w1/audio.wav"
+    try:
+        root = VfsNode(name="stream", is_directory=True)
+        watches = VfsNode(name="watches", is_directory=True)
+        w1 = VfsNode(name="w1", is_directory=True)
+        w1.add_child(VfsNode(name="clip.mp4", content=Binary(data=b"mp4", mime="video/mp4")))
+        w1.add_child(VfsNode(name="audio.wav", content=Binary(data=b"wav", mime="audio/wav")))
+        watches.add_child(w1)
+        root.add_child(watches)
+        agent.vfs.mount_node("/stream", root)
+
+        events = await collect_turn(
+            agent,
+            "这一段",
+            flags=Flag.AUTO,
+            videos=[video],
+            audios=[audio],
+        )
+        assert events[-1].type == "done"
+        user = _last_human(model.calls[0])
+        assert [block["type"] for block in user.content] == ["text", "video", "audio"]
+        assert user.content[1]["base64"] == base64.b64encode(b"mp4").decode("ascii")
+        assert user.content[2]["base64"] == base64.b64encode(b"wav").decode("ascii")
+
+        dumped = await _state_dump(agent)
+        assert "video_ref" in dumped and video in dumped
+        assert "audio_ref" in dumped and audio in dumped
+        assert "base64" not in dumped and "data:video" not in dumped
+        assert agent.artifacts.list_ids() == []
+    finally:
+        await agent.close()
+
+
+async def test_auto_busy_pending_same_id_replaces_text_and_images_in_place(
+    agent_workspace: Path,
+) -> None:
+    """忙碌 AUTO：同 input_id 仍在 pending ⇒ 原位替换文本 + 图片，队列位置不变。"""
+    realm = SlowRealm()
+    agent, model = make_agent(agent_workspace, [TOOL_CALL, "第二轮"], realm=realm)
+    await agent.start()
+    try:
+        _mount_stream_images(agent, "stream://v0.png", "stream://v1.png")
+        iterator = agent.stream().__aiter__()
+        agent.push("A", id="a")
+        await asyncio.wait_for(realm.entered.wait(), timeout=2.0)
+
+        agent.push(
+            "第一版",
+            id="auto-1",
+            flags=Flag.AUTO,
+            images=["stream://v0.png"],
+            videos=["stream://v0.mp4"],
+        )
+        assert agent.status().pending_context == 1
+
+        agent.push(
+            "第二版",
+            id="auto-1",
+            flags=Flag.AUTO,
+            images=["stream://v1.png"],
+            videos=["stream://v1.mp4"],
+            audios=["stream://v1.wav"],
+        )
+        assert agent.status().pending_context == 1  # 原位替换，不是追加
+        pending = agent.context_channel.peek_pending()
+        assert [item.text for item in pending] == ["第二版"]
+        assert pending[0].images == ("stream://v1.png",)
+        assert pending[0].videos == ("stream://v1.mp4",)
+        assert pending[0].audios == ("stream://v1.wav",)
+        assert pending[0].meta["input_id"] == "auto-1"
+
+        realm.release.set()
+        events = await drain(iterator)
+        assert agent.status().pending_context == 0
+        assert types(events).count("start") == 1
+        # 第二版在安全点物化成独立 user 消息，图片同样进入请求
+        user = _last_human(model.calls[1])
+        assert "第二版" in str(user.content)
+        assert any(
+            isinstance(block, dict) and block.get("type") == "image_url"
+            for block in user.content
+        )
+        dumped = await _state_dump(agent)
+        assert "stream://v1.png" in dumped and "data:image" not in dumped
+        records = agent.context_channel.history()
+        assert [record["text"] for record in records] == ["第二版"]
+        assert records[0]["images"] == ["stream://v1.png"]
+        assert records[0]["videos"] == ["stream://v1.mp4"]
+        assert records[0]["audios"] == ["stream://v1.wav"]
+    finally:
+        realm.release.set()
+        await agent.close()
+
+
+class GatedRealm(BaseRealm):
+    """两次工具调用各有一道闸：用来在"第一次安全点已物化"之后注入迟到更新。"""
+
+    id = "gated"
+
+    def __init__(self) -> None:
+        self.entered = [asyncio.Event(), asyncio.Event()]
+        self.gates = [asyncio.Event(), asyncio.Event()]
+        self.calls = 0
+
+    def tools(self) -> list:
+        realm = self
+
+        @tool
+        async def slow() -> str:
+            """停住回合，直到测试放行第 N 次。"""
+            index = realm.calls
+            realm.calls += 1
+            realm.entered[index].set()
+            await realm.gates[index].wait()
+            return f"第{index + 1}步"
+
+        return [slow]
+
+
+async def test_auto_after_materialization_does_not_rewrite_history(
+    agent_workspace: Path,
+) -> None:
+    """已物化后同 id 再推 ⇒ 历史不动，迟到更新按新 pending 排到下一个安全点。"""
+    realm = GatedRealm()
+    second_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "slow", "args": {}, "id": "c2", "type": "tool_call"}],
+    )
+    factory = make_scripted_factory([TOOL_CALL, second_call, "完成"])
+    spec = AgentSpec(
+        id="gated-agent",
+        inbox_dir=agent_workspace,
+        model="fake::chat",
+        prompt_sources=("AGENT.md",),
+        realms=(RealmSpec(id="gated"),),
+        limits=Limits(context_window=8000, max_turns=10),
+        workspace_root=agent_workspace,
+    )
+    agent = LioriumAgent(
+        spec=spec,
+        model_factory=factory,
+        realm_factories={"gated": lambda _spec: realm},
+    )
+    model = factory.model
+    await agent.start()
+    try:
+        _mount_stream_images(agent, "stream://v0.png", "stream://v1.png")
+        iterator = agent.stream().__aiter__()
+        agent.push("A", id="a")
+        await asyncio.wait_for(realm.entered[0].wait(), timeout=2.0)
+
+        agent.push("第一版", id="auto-1", flags=Flag.AUTO, images=["stream://v0.png"])
+        realm.gates[0].set()
+        # 第一次安全点：第一版物化进历史
+        await asyncio.wait_for(realm.entered[1].wait(), timeout=5.0)
+        history_before = agent.context_channel.history()
+        assert [record["text"] for record in history_before] == ["第一版"]
+        materialized_id = history_before[0]["message_id"]
+
+        agent.push("第二版", id="auto-1", flags=Flag.AUTO, images=["stream://v1.png"])
+        # 历史记录对象没有变（不重写已物化的消息）
+        assert agent.context_channel.history() == history_before
+        assert history_before[0]["message_id"] == materialized_id
+        assert agent.status().pending_context == 1
+
+        realm.gates[1].set()
+        events = await drain(iterator)
+        assert types(events).count("start") == 1
+        records = agent.context_channel.history()
+        assert [record["text"] for record in records] == ["第一版", "第二版"]
+        assert records[0]["message_id"] == materialized_id
+        # 第三次模型调用看到迟到更新，且历史里没有任何 data URL
+        user = _last_human(model.calls[2])
+        assert "第二版" in str(user.content)
+        dumped = await _state_dump(agent)
+        assert "data:image" not in dumped
+    finally:
+        for gate in realm.gates:
+            gate.set()
+        await agent.close()
+
+
+async def test_vfs_read_image_reaches_model_without_growing_output_store(
+    agent_workspace: Path,
+) -> None:
+    """``read`` VFS 图片 → ``image_refs``（不复制进 OutputStore）→ 请求期解析成图片块。"""
+    import json
+
+    from liorium.core.types import Image as VfsImage
+    from liorium.core_tool_realm import CoreToolRealm
+    from liorium.vfs.node import VfsNode
+
+    uri = "stream://watches/w1/frame.png"
+    read_call = AIMessage(
+        content="",
+        tool_calls=[{"name": "read", "args": {"uri": uri}, "id": "r1", "type": "tool_call"}],
+    )
+    factory = make_scripted_factory([read_call, "看到了"])
+    spec = AgentSpec(
+        id="vfs-image",
+        inbox_dir=agent_workspace,
+        model="fake::chat",
+        prompt_sources=("AGENT.md",),
+        realms=(RealmSpec(id="core"),),
+        limits=Limits(context_window=8000, max_turns=10),
+        workspace_root=agent_workspace,
+    )
+    agent = LioriumAgent(
+        spec=spec,
+        model_factory=factory,
+        realm_factories={"core": lambda _spec: CoreToolRealm(_spec)},
+        tool_names=("read",),
+    )
+    await agent.start()
+    try:
+        root = VfsNode(name="stream", is_directory=True)
+        watches = VfsNode(name="watches", is_directory=True)
+        w1 = VfsNode(name="w1", is_directory=True)
+        w1.add_child(VfsNode(name="frame.png", content=VfsImage(data=PNG_BYTES, mime="image/png")))
+        watches.add_child(w1)
+        root.add_child(watches)
+        agent.vfs.mount_node("/stream", root)
+
+        await collect_turn(agent, "看看这帧")
+
+        # 工具输出只有引用：没有 base64 / data URL
+        tool_messages = [
+            message
+            for message in factory.model.calls[1]
+            if type(message).__name__ == "ToolMessage"
+        ]
+        assert tool_messages
+        payload = json.loads(tool_messages[-1].content)
+        assert payload["image_refs"] == [uri]
+        assert "data:image" not in json.dumps(payload) and "base64" not in json.dumps(payload)
+        # 本次请求补的 user 消息里是真正的图片块
+        user = _last_human(factory.model.calls[1])
+        assert any(
+            isinstance(block, dict) and block.get("type") == "image_url"
+            for block in user.content
+        )
+        # OutputStore 零增长；checkpoint 里也只有引用
+        assert agent.artifacts.list_ids() == []
+        dumped = await _state_dump(agent)
+        assert uri in dumped and "data:image" not in dumped and "base64" not in dumped
+    finally:
+        await agent.close()
+
+
+async def test_pending_and_muted_records_preserve_image_refs(agent_workspace: Path) -> None:
+    """忙碌 AUTO pending 的队列视图与 mute 记录都带图片引用（不是字节）。"""
+    realm = SlowRealm()
+    agent, _model = make_agent(agent_workspace, [TOOL_CALL, "第二轮"], realm=realm)
+    await agent.start()
+    uri = "stream://watches/w1/frame.png"
+    try:
+        iterator = agent.stream().__aiter__()
+        agent.push("A", id="a")
+        await asyncio.wait_for(realm.entered.wait(), timeout=2.0)
+
+        video = "stream://watches/w1/clip.mp4"
+        audio = "stream://watches/w1/audio.wav"
+        agent.push(
+            "一段",
+            id="auto-img",
+            flags=Flag.AUTO,
+            images=[uri],
+            videos=[video],
+            audios=[audio],
+        )
+        listed = [item for item in agent.queues.list() if item["id"] == "auto-img"]
+        assert listed and listed[0]["extra"]["images"] == [uri]
+        assert listed[0]["extra"]["videos"] == [video]
+        assert listed[0]["extra"]["audios"] == [audio]
+
+        muted = await agent.queues.mute("auto-img", reason="不需要", group="img")
+        assert muted["status"] == "muted"
+        assert muted["record"]["extra"]["images"] == [uri]
+        assert muted["record"]["extra"]["videos"] == [video]
+        assert muted["record"]["extra"]["audios"] == [audio]
+        assert agent.status().pending_context == 0
+
+        realm.release.set()
+        await drain(iterator)
+    finally:
+        realm.release.set()
+        await agent.close()
+
+
+async def test_missing_image_degrades_to_text_and_turn_completes(
+    agent_workspace: Path,
+) -> None:
+    """文件不存在 ⇒ 文本替代，原 segment 文本保留，回合照常 done。"""
+    from liorium.agent.runtime.middleware.mm_bridge import IMAGE_UNAVAILABLE_TEXT
+
+    agent, model = make_agent(agent_workspace, ["看到了"])
+    await agent.start()
+    uri = "stream://watches/w1/gone.png"
+    try:
+        events = await collect_turn(agent, "这一段是什么", flags=Flag.AUTO, images=[uri])
+        assert events[-1].type == "done"
+
+        user = _last_human(model.calls[0])
+        blocks = [block for block in user.content if isinstance(block, dict)]
+        assert blocks[0]["type"] == "text" and "这一段是什么" in blocks[0]["text"]
+        assert blocks[1]["type"] == "text"
+        assert IMAGE_UNAVAILABLE_TEXT in blocks[1]["text"] and uri in blocks[1]["text"]
+        assert not any(block.get("type") == "image_url" for block in blocks)
+        assert agent.artifacts.list_ids() == []
+    finally:
         await agent.close()

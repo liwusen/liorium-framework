@@ -6,8 +6,10 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, Iterator, Sequence
+from typing import Any
 
 import pytest
 from langchain_core.callbacks import CallbackManagerForLLMRun
@@ -15,7 +17,6 @@ from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_core.messages import AIMessage, AIMessageChunk, BaseMessage, HumanMessage
 from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResult
 from langchain_core.tools import tool
-
 from liorium.agent import (
     AgentSpec,
     BaseRealm,
@@ -27,7 +28,7 @@ from liorium.agent import (
     RealmSpec,
 )
 from liorium.agent.agent import _TurnEmitter
-from liorium.core.types import Event
+from liorium.core.types import ContextItem, Event
 from liorium_testkit import make_scripted_factory
 
 TERMINAL = ("done", "interrupted", "error")
@@ -52,7 +53,7 @@ class GatedChatModel(BaseChatModel):
     def _llm_type(self) -> str:
         return "liorium-gated"
 
-    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> "GatedChatModel":
+    def bind_tools(self, tools: Sequence[Any], **kwargs: Any) -> GatedChatModel:
         return self
 
     def _next(self) -> Any:
@@ -569,8 +570,18 @@ async def test_batched_opens_turn_when_idle(agent_workspace: Path) -> None:
     try:
         subscription = agent.stream()
         iterator = subscription.__aiter__()
-        agent.push("弹幕一", id="b1", bucket=Bucket.BATCHED)
-        agent.push("弹幕二", id="b2", bucket=Bucket.BATCHED)
+        agent.push(
+            "弹幕一",
+            id="b1",
+            bucket=Bucket.BATCHED,
+            videos=["stream://b1.mp4"],
+        )
+        agent.push(
+            "弹幕二",
+            id="b2",
+            bucket=Bucket.BATCHED,
+            audios=["stream://b2.wav"],
+        )
         agent.push("观众数 42", id="e1", bucket=Bucket.ENVIRONMENT)
 
         events = await collect(iterator)
@@ -578,9 +589,13 @@ async def test_batched_opens_turn_when_idle(agent_workspace: Path) -> None:
         assert len(starts) == 1, "一批只开一个回合"
         assert starts[0].get("inputs") == ["b1", "b2", "e1"]
 
-        text = human_texts(model)[0]
+        user = _last_human(model.calls[0])
+        text = user.content[0]["text"]
         assert text.startswith("弹幕一\n弹幕二"), "正文按队列序换行拼接"
         assert "<context" in text and "观众数 42" in text, "ENVIRONMENT 并入同一条 user 消息"
+        rendered = str(user.content)
+        assert "stream://b1.mp4" in rendered and "stream://b2.wav" in rendered
+        assert "不支持原生视频" in rendered and "不支持原生音频" in rendered
 
         delivered = [
             event for event in events if event.type == "input" and event.get("state") == "delivered"
@@ -744,7 +759,7 @@ async def test_reset_dialog_drops_pending(agent_workspace: Path) -> None:
         reset = asyncio.create_task(agent.reset_dialog())
         realm.release.set()
 
-        events = await collect(iterator)
+        await collect(iterator)
         await asyncio.wait_for(reset, timeout=5.0)
         dropped: list[str] = []
         while len(dropped) < 2:
@@ -793,4 +808,124 @@ async def test_ids_filter_sees_only_its_turn(agent_workspace: Path) -> None:
         assert len([e for e in events if e.type == "done"]) == 1
         await asyncio.sleep(0.05)
     finally:
+        await agent.close()
+
+
+_TINY_PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+"""真实可解码的 1×1 PNG（请求期会先校验图片字节）。"""
+
+
+def _mount_stream_image(agent: LioriumAgent, uri: str, *, data: bytes = _TINY_PNG) -> None:
+    """把 ``<scheme>://<path>`` 挂成图片节点（模拟 stream:// 投影）。"""
+    from liorium.core.types import Image as VfsImage
+    from liorium.vfs.node import VfsNode
+
+    scheme, _, rest = uri.partition("://")
+    parts = [part for part in rest.split("/") if part]
+    root = VfsNode(name=scheme, is_directory=True)
+    cursor = root
+    for name in parts[:-1]:
+        child = VfsNode(name=name, is_directory=True)
+        cursor.add_child(child)
+        cursor = child
+    cursor.add_child(VfsNode(name=parts[-1], content=VfsImage(data=data, mime="image/png")))
+    agent.vfs.mount_node(f"/{scheme}", root)
+
+
+def _last_human(call: list[Any]) -> HumanMessage:
+    for message in reversed(call):
+        if isinstance(message, HumanMessage):
+            return message
+    raise AssertionError("模型调用里没有 HumanMessage")
+
+
+@pytest.mark.asyncio
+async def test_immediate_preemption_carries_images_into_provider(
+    agent_workspace: Path,
+) -> None:
+    """``IMMEDIATE`` 抢占续跑：抢占条目的图片引用同样进入模型请求，历史只留 URI。"""
+    import json
+
+    model, gate = make_gated(["第一段", "回应B"])
+    agent = make_agent(agent_workspace, model)
+    await agent.start()
+    uri = "stream://watches/w1/segments/s1/frame.png"
+    try:
+        _mount_stream_image(agent, uri)
+        subscription = agent.stream()
+        iterator = subscription.__aiter__()
+        agent.push("A", id="a1")
+        await asyncio.wait_for(model.entered.wait(), timeout=2.0)
+        agent.push(
+            "B",
+            id="b1",
+            bucket=Bucket.IMMEDIATE,
+            images=[uri],
+            videos=["stream://w1/clip.mp4"],
+            audios=["stream://w1/audio.wav"],
+        )
+        gate.set()
+        events = await collect(iterator)
+
+        assert types(events).count("round_aborted") == 1
+        assert types(events).count("done") == 1
+        # 续跑那一轮的请求里，图片引用已解析成 image_url 块
+        user = _last_human(model.calls[1])
+        assert isinstance(user.content, list)
+        blocks = [block for block in user.content if isinstance(block, dict)]
+        assert blocks[0]["type"] == "text" and "B" in blocks[0]["text"]
+        assert any(block.get("type") == "image_url" for block in blocks), blocks
+        assert any("不支持原生视频" in str(block) for block in blocks)
+        assert any("不支持原生音频" in str(block) for block in blocks)
+        # checkpoint / 历史里只有引用，没有 bytes / data URL
+        state = await agent.graph.aget_state(
+            {"configurable": {"thread_id": agent.thread_id}}
+        )
+        dumped = json.dumps(
+            [message.model_dump() for message in (state.values or {}).get("messages") or []],
+            default=str,
+            ensure_ascii=False,
+        )
+        assert f'"uri": "{uri}"' in dumped
+        assert "data:image" not in dumped
+        assert "base64" not in dumped
+    finally:
+        gate.set()
+        await agent.close()
+
+@pytest.mark.asyncio
+async def test_late_context_opens_continuation_turn(agent_workspace: Path) -> None:
+    """回合最后阶段到达的 AUTO context 不能只留在 pending；done 后自动续跑。"""
+    model, gate = make_gated(["第一段", "续跑回复"])
+    agent = make_agent(agent_workspace, model)
+    await agent.start()
+    try:
+        iterator = agent.stream().__aiter__()
+        agent.push("开始", id="a1")
+        await asyncio.wait_for(model.entered.wait(), timeout=2.0)
+        agent.context_channel.queue(
+            [
+                ContextItem(
+                    source="stream",
+                    text="迟到的视频片段",
+                    meta={"input_id": "late-1", "needs_turn": True},
+                )
+            ]
+        )
+        gate.set()
+
+        events = []
+        while sum(1 for event in events if event.type == "done") < 2:
+            events.append(await asyncio.wait_for(iterator.__anext__(), timeout=5.0))
+        starts = [event for event in events if event.type == "start"]
+        assert len(starts) == 2
+        assert any(
+            "迟到的视频片段" in str(getattr(message, "content", ""))
+            for message in model.calls[1]
+        )
+        assert not agent.context_channel.pending_needs_turn()
+    finally:
+        gate.set()
         await agent.close()

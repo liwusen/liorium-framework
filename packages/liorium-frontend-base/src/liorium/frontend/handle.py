@@ -17,7 +17,7 @@ from collections.abc import AsyncIterator, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from liorium.core.types import Event, Image
+from liorium.core.types import Event
 from liorium.core.uri import normalize_vfs_path, parse
 
 from .types import Attachment, Inbound, Outbound
@@ -27,7 +27,6 @@ if TYPE_CHECKING:  # pragma: no cover - 只用于类型
 
 _SAFE = re.compile(r"[^A-Za-z0-9._-]+")
 _DISK_BAD = re.compile(r'[<>:"/\\|?*\x00-\x1f]+')
-_UPLOAD_ROOT = "/uploads"
 _DISK_UPLOAD_ROOT = "uploads"
 
 __all__ = ["ConversationHandle", "iter_outbound"]
@@ -40,7 +39,7 @@ class ConversationHandle:
 
     def __init__(
         self,
-        agent: "LioriumAgent",
+        agent: LioriumAgent,
         conversation: str,
         *,
         frontend_id: str = "",
@@ -85,31 +84,35 @@ class ConversationHandle:
     async def deliver(self, inbound: Inbound, *, origin: str | None = None) -> str:
         """附件落地 → ``push()`` 入队；返回关联键 ``message_id``。
 
-        图片写 Agent VFS 的 ``/uploads/<message_id>/<name>``（供 ``mm_bridge``
-        还原成多模态块）；**非图片**（文件 / 音频 / 视频）直接写磁盘
-        ``<inbox_dir>/uploads/<message_id>/<name>``，提示里给绝对路径。
+        所有附件都落磁盘 ``<inbox_dir>/uploads/<message_id>/<name>``：
+        图片额外通过 ``push(images=...)`` 传 ``agent://uploads/...`` 引用，
+        由 ``mm_bridge`` 在请求期还原成图片块；文本里也留同一路径的指针。
+        非图片只给绝对磁盘路径。磁盘是真相源，Agent 启动时把该目录投影到
+        VFS 的 ``/uploads``，因此进程重启后图片仍可读。
         """
         text = inbound.text
-        uris: list[str] = []
+        hints: list[str] = []
+        image_refs: list[str] = []
         for index, attachment in enumerate(inbound.attachments):
             data = attachment.read()
             if data is None:
                 continue
+            path = self._disk_upload_path(inbound.message_id, attachment, index)
+            await asyncio.to_thread(_write_disk, path, data)
             if _is_image(attachment):
-                path = self._upload_path(inbound.message_id, attachment, index)
-                await self._agent.vfs.write(path, _image_content(attachment, data))
-                uris.append(path)
+                uri = f"agent://{path.relative_to(self.inbox_dir).as_posix()}"
+                hints.append(uri)
+                image_refs.append(uri)
             else:
-                path = self._disk_upload_path(inbound.message_id, attachment, index)
-                await asyncio.to_thread(_write_disk, path, data)
-                uris.append(str(path))
-        if uris:
-            hint = "\n".join(f"[附件] {uri}" for uri in uris)
+                hints.append(str(path))
+        if hints:
+            hint = "\n".join(f"[附件] {uri}" for uri in hints)
             text = f"{text}\n\n{hint}".strip() if text else hint
         self._agent.push(
             text,
             id=inbound.message_id,
             origin=origin or self._default_origin(),
+            images=image_refs,
         )
         return inbound.message_id
 
@@ -150,10 +153,10 @@ class ConversationHandle:
         """本 Agent 的 inbox 根（跨 conversation 唯一，用于把外部资源绑到 Agent）。"""
         return Path(self._agent.spec.inbox_dir).expanduser().resolve()
 
-    def status(self) -> "AgentStatus":
+    def status(self) -> AgentStatus:
         return self._agent.status()
 
-    async def usage(self) -> "UsageSnapshot":
+    async def usage(self) -> UsageSnapshot:
         """当前上下文 + 持久累计用量（供 ``/usage`` / ``/status``）。"""
         return await self._agent.usage()
 
@@ -190,26 +193,13 @@ class ConversationHandle:
         return f"frontend:{self._frontend_id}" if self._frontend_id else "frontend"
 
     @staticmethod
-    def _safe_upload_parts(
-        message_id: str, attachment: Attachment, index: int
-    ) -> tuple[str, str]:
-        safe_id = _SAFE.sub("_", message_id).strip("._") or f"msg{index}"
-        raw_name = attachment.name or f"{attachment.kind}-{index}"
-        safe_name = (
-            _SAFE.sub("_", Path(raw_name).name).strip("._")
-            or f"{attachment.kind}-{index}"
-        )
-        return safe_id, safe_name
-
-    @classmethod
-    def _upload_path(cls, message_id: str, attachment: Attachment, index: int) -> str:
-        safe_id, safe_name = cls._safe_upload_parts(message_id, attachment, index)
-        return f"{_UPLOAD_ROOT}/{safe_id}/{safe_name}"
+    def _safe_upload_id(message_id: str, index: int) -> str:
+        return _SAFE.sub("_", message_id).strip("._") or f"msg{index}"
 
     def _disk_upload_path(
         self, message_id: str, attachment: Attachment, index: int
     ) -> Path:
-        safe_id, _ = self._safe_upload_parts(message_id, attachment, index)
+        safe_id = self._safe_upload_id(message_id, index)
         fallback = f"{attachment.kind}-{index}"
         name = _disk_name(attachment.name or fallback, fallback)
         inbox = Path(self._agent.spec.inbox_dir).expanduser().resolve()
@@ -243,11 +233,6 @@ def _disk_name(raw: str, fallback: str) -> str:
 def _write_disk(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(data)
-
-
-def _image_content(attachment: Attachment, data: bytes) -> Any:
-    mime = attachment.mime or "image/png"
-    return Image(data=data, mime=mime)
 
 
 def _split(text: str, max_chars: int) -> list[str]:

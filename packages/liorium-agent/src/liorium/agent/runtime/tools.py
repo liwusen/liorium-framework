@@ -24,11 +24,11 @@ from __future__ import annotations
 import asyncio
 import inspect
 import json
+from collections.abc import Sequence
 from functools import wraps
-from typing import Any, Sequence
+from typing import Any
 
 from langchain_core.tools import BaseTool
-
 from liorium.core.log import get_logger
 
 from .output_store import OutputStore
@@ -51,8 +51,12 @@ def _summarize_result(store: OutputStore, tool_name: str, result: Any, max_chars
     """把一次工具返回值搬进 store，返回给模型看的那段文本。"""
     payload = _as_multimodal_payload(result)
     if payload is not None:
-        # 已经是引用形态（read artifact:// 的产物）→ 不重复存副本。
-        if payload.get("artifact") and not payload.get("images"):
+        # 三类纯引用形态都不复制进 OutputStore；字节仍只由 mm_bridge 在请求期读取。
+        has_inline_media = any(payload.get(key) for key in ("images", "videos", "audios"))
+        has_refs = payload.get("artifact") or any(
+            payload.get(key) for key in ("image_refs", "video_refs", "audio_refs")
+        )
+        if not has_inline_media and has_refs:
             return json.dumps(payload, ensure_ascii=False)
         artifact_id = store.put_multimodal(payload, tool_name=tool_name)
         text = str(payload.get("text") or "")

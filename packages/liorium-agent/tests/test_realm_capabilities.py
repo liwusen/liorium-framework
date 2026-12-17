@@ -520,3 +520,62 @@ async def test_turn_end_runs_before_terminal_frame(agent_workspace: Path) -> Non
     assert len(summary) == 1 and summary[0].get("name") == "turn.summary"
     assert types.index("realm") < types.index("done")
     assert types.count("done") == 1
+
+
+def test_push_forwards_images_and_stable_key() -> None:
+    """``RealmHostPort.push`` 把图片引用与稳定 key 原样交给 ``agent.push``。"""
+    calls: list[dict] = []
+
+    class FakeAgent:
+        def push(self, text, **kwargs):
+            calls.append({"text": text, **kwargs})
+            return "id"
+
+    port = RealmHostPort(FakeAgent(), "stream")
+    entry_id = port.push(
+        "一段",
+        bucket="major",
+        auto=True,
+        images=["stream://w1/frame.png"],
+        videos=["stream://w1/clip.mp4"],
+        audios=["stream://w1/audio.wav"],
+        key="w1:s1",
+    )
+    assert entry_id == "realm:stream:w1:s1"
+    assert calls[0]["images"] == ("stream://w1/frame.png",)
+    assert calls[0]["videos"] == ("stream://w1/clip.mp4",)
+    assert calls[0]["audios"] == ("stream://w1/audio.wav",)
+    assert calls[0]["id"] == "realm:stream:w1:s1"
+    # 计数器路径不变（不给 key）
+    assert port.push("环境", bucket="environment") == "realm:stream:1"
+
+
+def test_push_internal_carries_bucket_flags_images_and_stable_id() -> None:
+    """``push_internal`` 能显式表达 ``MAJOR + AUTO + images + stable id``。"""
+    from liorium.agent.runtime.inbox import Bucket, Flag
+
+    calls: list[dict] = []
+
+    class FakeAgent:
+        def push_internal(self, text, **kwargs):
+            calls.append({"text": text, **kwargs})
+
+    port = RealmHostPort(FakeAgent(), "stream")
+    port.push_internal(
+        "实时片段",
+        bucket="major",
+        auto=True,
+        images=["stream://w1/segments/s1/frame.png"],
+        videos=["stream://w1/segments/s1/clip.mp4"],
+        audios=["stream://w1/segments/s1/audio.wav"],
+        key="w1:s1",
+    )
+    assert calls[0]["id"] == "realm:stream:w1:s1"
+    assert calls[0]["bucket"] is Bucket.MAJOR
+    assert calls[0]["flags"] == Flag.AUTO
+    assert calls[0]["images"] == ("stream://w1/segments/s1/frame.png",)
+    assert calls[0]["videos"] == ("stream://w1/segments/s1/clip.mp4",)
+    assert calls[0]["audios"] == ("stream://w1/segments/s1/audio.wav",)
+    port.push_internal("显式 flags", id="fixed", bucket="batched", flags=Flag.EXCLUSIVE)
+    assert calls[1]["flags"] == Flag.EXCLUSIVE
+    assert calls[1]["bucket"] is Bucket.BATCHED

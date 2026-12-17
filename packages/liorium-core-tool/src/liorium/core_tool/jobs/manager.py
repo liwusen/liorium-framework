@@ -6,10 +6,11 @@ import asyncio
 import os
 import time
 from dataclasses import replace
-from typing import Any, Callable, TYPE_CHECKING
+from typing import Callable, TYPE_CHECKING
 
 from liorium.core.log import get_logger
 
+from ..runner.process import ensure_utf8_env
 from .models import JobRecord, JobSpec, TERMINAL_STATES
 from .process import JobProcess, PythonJobProcess, ShellJobProcess
 
@@ -93,6 +94,7 @@ class JobManager:
                 env.update(await self._runtime.bridge_env())
             except Exception as exc:  # noqa: BLE001 - 没有桥也能跑普通命令
                 logger.warning("后台任务拿不到桥环境: %s", exc)
+            env = ensure_utf8_env(env)
             if spec.language == "python":
                 process: JobProcess = PythonJobProcess(
                     code=spec.command,

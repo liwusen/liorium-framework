@@ -19,6 +19,11 @@ SHELL_CHOICES = ("auto", "cmd", "powershell", "sh")
 _POWERSHELL_EXIT_WRAP = "$global:LASTEXITCODE = 0\n{command}\nexit $LASTEXITCODE"
 """一次性 PowerShell：``-Command`` 不传播原生命令退出码，先归零再 ``exit``。"""
 
+_POWERSHELL_UTF8 = (
+    "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); "
+    "$OutputEncoding = [Console]::OutputEncoding; "
+)
+
 
 @dataclass(frozen=True, slots=True)
 class ShellPlan:
@@ -53,7 +58,7 @@ def _powershell_command(command: str) -> str:
     body = command.lstrip()
     if body[:1] in ("\"", "'"):
         body = "& " + body
-    return _POWERSHELL_EXIT_WRAP.format(command=body)
+    return _POWERSHELL_UTF8 + _POWERSHELL_EXIT_WRAP.format(command=body)
 
 
 def _windows_plan(command: str, shell: str, *, persistent: bool) -> ShellPlan:

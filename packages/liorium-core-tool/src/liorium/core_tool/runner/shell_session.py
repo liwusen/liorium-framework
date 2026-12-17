@@ -22,7 +22,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .models import ExecRequest, ExecResult, Execution, RunnerSpec, TaskExecution
-from .process import decode_output, terminate_process
+from .process import decode_output, ensure_utf8_env, terminate_process
 from .shell_plan import shell_plan
 
 
@@ -215,8 +215,9 @@ class ShellSessionRunner:
     async def _spawn(self) -> None:
         await self._kill()
         plan = self._plan
-        env = dict(os.environ)
+        env = ensure_utf8_env(os.environ)
         env.update(self._spec.env)
+        env = ensure_utf8_env(env)
         if plan.session_kind == "powershell":
             await self._spawn_powershell(env)
             return

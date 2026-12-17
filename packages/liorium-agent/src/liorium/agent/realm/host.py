@@ -9,7 +9,7 @@
 - ``emit``：往事件流发一帧 ``realm``。**不开回合、不是终态**、不落 checkpoint；
   从回合任务的上下文里发出时自动带 ``turn_id``（后台任务通常没有，符合"它不属于那个回合"）；
 - ``push``：投一条入站条目，完全复用 ``LioriumAgent.push()``（``input.*`` 帧、timeout、
-  同 id 覆盖语义全部一致），id 自动生成为 ``realm:<realm_id>:<n>``；
+  同 id 覆盖语义全部一致），id 默认 ``realm:<realm_id>:<n>``，给 ``key`` 时是稳定 id；
 - ``interrupt``：叫停当前回合（``worker.interrupt``，同步）；
 - ``turn_info``：当前回合身份（没有回合时为 ``None``）。
 
@@ -25,10 +25,11 @@
 from __future__ import annotations
 
 import itertools
-from typing import TYPE_CHECKING, Any, Mapping
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
 
 from liorium.core.errors import RealmError
-from liorium.core.types import ev_realm
+from liorium.core.types import ev_realm, normalize_audios, normalize_images, normalize_videos
 
 from ..runtime.inbox import Bucket, Flag
 from ..runtime.state import CURRENT_TURN_ID
@@ -42,7 +43,7 @@ if TYPE_CHECKING:  # pragma: no cover
 class RealmHostPort:
     """一个 realm 的宿主端口（构造一次，随 ``RealmContext`` 存活）。"""
 
-    def __init__(self, agent: "LioriumAgent", realm_id: str) -> None:
+    def __init__(self, agent: LioriumAgent, realm_id: str) -> None:
         self._agent = agent
         self._realm_id = realm_id
         self._seq = itertools.count(1)
@@ -70,8 +71,16 @@ class RealmHostPort:
         origin: str = "",
         timeout: float | None = None,
         context: Any = (),
+        images: Any = (),
+        videos: Any = (),
+        audios: Any = (),
+        key: str = "",
     ) -> str:
-        """投入站条目，返回自动生成的条目 id（``context`` 可选附加 ContextItem）。"""
+        """投入站条目，返回条目 id（``context`` 可选附加 ContextItem）。
+
+        ``key`` 非空时 id 是 ``realm:<realm_id>:<key>``（稳定：同 id 原位替换），
+        缺省仍用计数器。``images`` 是图片引用，不是字节。
+        """
         try:
             bucket_value = Bucket(bucket)
         except ValueError as exc:  # 枚举的报错信息对 realm 作者不够直观
@@ -83,7 +92,7 @@ class RealmHostPort:
             raise RealmError(
                 f"realm {self._realm_id!r} 的 push(auto=True) 只允许 bucket='major'"
             )
-        entry_id = f"realm:{self._realm_id}:{next(self._seq)}"
+        entry_id = self._stable_id(key)
         self._agent.push(
             text,
             id=entry_id,
@@ -92,14 +101,24 @@ class RealmHostPort:
             origin=origin or f"realm:{self._realm_id}",
             timeout=timeout,
             context=tuple(context or ()),
+            images=normalize_images(images),
+            videos=normalize_videos(videos),
+            audios=normalize_audios(audios),
         )
         return entry_id
+
+    def _stable_id(self, key: str = "") -> str:
+        """带 realm 前缀的输入 id：给了 ``key`` 就稳定（同 id 原位替换），否则计数器。"""
+        stable = str(key or "").strip()
+        if stable:
+            return f"realm:{self._realm_id}:{stable}"
+        return f"realm:{self._realm_id}:{next(self._seq)}"
 
     def interrupt(self, reason: str = "realm") -> bool:
         """叫停当前回合；返回是否真的打断了。"""
         return self._agent._worker.interrupt(reason or "realm")
 
-    def turn_info(self) -> "TurnInfo | None":
+    def turn_info(self) -> TurnInfo | None:
         """当前回合身份；没有回合在跑时为 ``None``。"""
         return self._agent._worker.current_turn_info
 
@@ -151,20 +170,36 @@ class RealmHostPort:
         self,
         text: str,
         *,
-        id: str,
+        id: str = "",
         bucket: str = "environment",
+        flags: int = 0,
+        auto: bool = False,
         origin: str = "agile",
         timeout: float | None = None,
         context: Any = (),
+        images: Any = (),
+        videos: Any = (),
+        audios: Any = (),
+        key: str = "",
     ) -> None:
-        """宿主内部投递（绕过 onPush）；Agile 的 muted 摘要用它。"""
+        """宿主内部投递（绕过 onPush）；Agile 的 muted 摘要与实时视频用它。
+
+        ``bucket`` / ``flags`` 显式表达投递语义（``auto=True`` 等价于追加
+        ``Flag.AUTO``），因此 realm 能固定走 ``MAJOR + AUTO`` 而绕开 Agile 裁决。
+        ``id`` 空时用 ``key``（稳定 id）或计数器。
+        """
+        entry_id = str(id or "").strip() or self._stable_id(key)
         self._agent.push_internal(
             text,
-            id=id,
+            id=entry_id,
             bucket=Bucket(bucket),
+            flags=Flag(flags) | (Flag.AUTO if auto else Flag.NONE),
             origin=origin,
             timeout=timeout,
             context=tuple(context),
+            images=normalize_images(images),
+            videos=normalize_videos(videos),
+            audios=normalize_audios(audios),
         )
 
     @property

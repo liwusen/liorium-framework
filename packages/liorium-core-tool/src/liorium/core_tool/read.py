@@ -29,7 +29,17 @@ from langchain_core.tools import BaseTool, tool
 
 from liorium.core.log import get_logger
 from liorium.core.types import Binary, Image, Text, VfsContent
-from liorium.core.uri import SCHEME_FILE, ParsedUri, normalize_vfs_path, parse
+from liorium.core.uri import (
+    MOUNT_AGENT,
+    MOUNT_ARTIFACTS,
+    MOUNT_CODE,
+    MOUNT_MEMORIES,
+    MOUNT_SKILLS,
+    SCHEME_FILE,
+    ParsedUri,
+    normalize_vfs_path,
+    parse,
+)
 from liorium.vfs import VirtualFileSystem, VfsNode
 
 from .format import (
@@ -62,33 +72,20 @@ SCHEME_IMG_SOURCE = "img_source"
 SCHEME_CODE = "code"
 SCHEME_SOURCE_CODE = "sourcecode"
 
-ARTIFACT_ROOT = "/artifacts"
-"""工具输出挂载点：``artifacts://`` ⇔ ``/artifacts``。"""
+ARTIFACT_ROOT = MOUNT_ARTIFACTS
+"""工具输出挂载点：``artifacts://`` ⇔ ``/artifacts``（规范值见 ``core.uri``）。"""
 
-MEMORY_ROOT = "/memories"
+MEMORY_ROOT = MOUNT_MEMORIES
 """记忆挂载点：``memories://``（兼容单数 ``memory://``）⇔ ``/memories``。"""
 
-SKILL_ROOT = "/skills"
+SKILL_ROOT = MOUNT_SKILLS
 """技能挂载点：``skills://``（兼容单数 ``skill://``）⇔ ``/skills``。"""
 
-CODE_ROOT = "/code"
+CODE_ROOT = MOUNT_CODE
 """只读代码树挂载点：``code://``（兼容 ``sourceCode://``）⇔ ``/code``。"""
 
-AGENT_BASE = ""
+AGENT_BASE = MOUNT_AGENT
 """``agent://`` 落在 VFS 根（计划 §3.6 挂载表：``/`` ⇔ ``agent://``）。"""
-
-_MOUNT_BASE: dict[str, str] = {
-    SCHEME_ARTIFACT: ARTIFACT_ROOT,
-    SCHEME_ARTIFACTS: ARTIFACT_ROOT,
-    SCHEME_MEMORY: MEMORY_ROOT,
-    SCHEME_MEMORIES: MEMORY_ROOT,
-    SCHEME_SKILL: SKILL_ROOT,
-    SCHEME_SKILLS: SKILL_ROOT,
-    SCHEME_CODE: CODE_ROOT,
-    SCHEME_SOURCE_CODE: CODE_ROOT,
-    SCHEME_AGENT: AGENT_BASE,
-}
-"""``scheme -> 挂载点基路径``；不在表里的 scheme 走 ``ParsedUri.vfs_path()`` 的通用规则。"""
 
 IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
 """图片文件后缀（``.svg`` 也算图片，与既有实现一致）。"""
@@ -337,7 +334,13 @@ async def _read_artifact(
             }
         )
     if isinstance(content, Binary):
-        return _binary_result(content, name=node.name, reference=f"artifacts://{output_id}")
+        return _binary_result(
+            content,
+            name=node.name,
+            reference=f"artifacts://{output_id}",
+            uri=f"artifact://{output_id}",
+            force_plain_text=force_plain_text,
+        )
 
     text = content.text
     if parsed.selector_lines or show_line_number:
@@ -385,11 +388,17 @@ async def _read_memory(
             {
                 "kind": MULTIMODAL_KIND,
                 "text": description,
-                "images": [_image_block(content)],
+                "image_refs": [f"{SCHEME_MEMORY}://{path}"],
             }
         )
     if isinstance(content, Binary):
-        return _binary_result(content, name=node.name, reference=f"artifacts://memories/{path}")
+        return _binary_result(
+            content,
+            name=node.name,
+            reference=f"artifacts://memories/{path}",
+            uri=f"{SCHEME_MEMORY}://{path}",
+            force_plain_text=force_plain_text,
+        )
 
     text = content.text
     if parsed.selector_lines or show_line_number:
@@ -849,9 +858,17 @@ def _content_result(
 ) -> str:
     """按**内容类型**产出结果（计划 §4.5：与 scheme 无关）。"""
     if isinstance(content, Image):
-        return _image_result(content, name=name, force_plain_text=force_plain_text)
+        return _image_result(
+            content, name=name, uri=uri_label, force_plain_text=force_plain_text
+        )
     if isinstance(content, Binary):
-        return _binary_result(content, name=name, reference=binary_reference)
+        return _binary_result(
+            content,
+            name=name,
+            reference=binary_reference,
+            uri=uri_label,
+            force_plain_text=force_plain_text,
+        )
     text = content.text
     if mode == "resource":
         return apply_selector(text, parsed.selector, show_line_number=show_line_number)
@@ -885,44 +902,58 @@ def _render_file_text(
     return truncate_300(content)[0]
 
 
-def _image_result(content: Image, *, name: str, force_plain_text: bool) -> str:
-    """``Image`` 节点 → 多模态 JSON（绝不把 base64 放进给人看的文本）。"""
+def _image_result(
+    content: Image, *, name: str, uri: str = "", force_plain_text: bool
+) -> str:
+    """``Image`` 节点 → 多模态 JSON（**只给引用**，绝不返回 data URL / base64）。
+
+    图片本体由 mm_bridge 在那一次模型请求里按 ``image_refs`` 读回并编码；
+    这样 VFS 图片不会进 OutputStore，也不会随 checkpoint 落盘。
+    """
     size = len(content.data)
     if force_plain_text:
         return f"[图片: {name}]\n大小: {size} bytes\n类型: {content.mime}"
-    return _json(
-        {
-            "kind": MULTIMODAL_KIND,
-            "text": f"图片: {name} ({size} bytes)",
-            "images": [_image_block(content)],
-        }
-    )
+    payload: dict = {
+        "kind": MULTIMODAL_KIND,
+        "text": f"图片: {name} ({size} bytes)",
+    }
+    if uri:
+        payload["image_refs"] = [uri]
+    return _json(payload)
 
 
 def _binary_result(
-    content: Binary, *, name: str, reference: str, guessed: str | None = None
+    content: Binary,
+    *,
+    name: str,
+    reference: str,
+    guessed: str | None = None,
+    uri: str = "",
+    force_plain_text: bool = False,
 ) -> str:
-    """``Binary`` 节点 → 文本说明（类型 + 大小 + ``artifacts://`` 引用占位）。
+    """音视频 ``Binary`` 给纯引用；其它二进制保持文本说明。
 
-    ``reference`` 只是**占位**：真正的 artifact id 由 agent 侧包装层落盘后生成
-    （``read`` 不碰 OutputStore，计划 §4.5）。
-
-    ``guessed`` 是扩展名猜到的类型。2026-11-08 之前 ``类型:`` 填的就是它，于是
-    纯文本（UTF-16 / GBK）被内容判定为二进制时会出现 ``类型: text/plain`` 与
-    ``[二进制: xxx.txt]`` 并存的矛盾。现在 ``类型:`` 恒为内容类型
-    （``application/octet-stream``），扩展名猜测降级成一句注脚。
+    MIME 以节点声明的准确 ``audio/*`` / ``video/*`` 为准，不按扩展名猜测。
+    音视频引用由 mm_bridge 在模型请求期读回，绝不在这里内嵌字节或写 OutputStore。
     """
+    mime = content.mime.partition(";")[0].strip().lower()
+    if not force_plain_text and uri and (mime.startswith("audio/") or mime.startswith("video/")):
+        kind = "audio" if mime.startswith("audio/") else "video"
+        label = "音频" if kind == "audio" else "视频"
+        return _json(
+            {
+                "kind": MULTIMODAL_KIND,
+                "text": f"{label}: {name} ({len(content.data)} bytes)",
+                f"{kind}_refs": [uri],
+            }
+        )
+
     lines = [f"[二进制: {name}]", f"类型: {content.mime}"]
     if guessed and guessed != content.mime:
         lines.append(f"扩展名: 猜到的类型是 {guessed}，但内容不是文本")
     lines.append(f"大小: {len(content.data)} bytes")
     lines.append(f"引用: {reference}")
     return "\n".join(lines)
-
-
-def _image_block(content: Image) -> dict[str, str]:
-    """多模态 payload 的单个图片块（生产者形状见 vfs-output-mw.md §4.6）。"""
-    return {"url": _data_url(content.data, content.mime)}
 
 
 def _data_url(data: bytes, mime: str) -> str:

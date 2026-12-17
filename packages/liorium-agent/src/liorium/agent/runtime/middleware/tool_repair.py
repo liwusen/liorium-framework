@@ -21,7 +21,6 @@ from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain.agents.middleware.types import ModelRequest, ModelResponse
-
 from liorium.core.log import get_logger
 
 from ..repair import PLACEHOLDER_CONTENT, count_violations, repair_dangling_tool_calls

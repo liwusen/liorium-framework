@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -71,6 +72,22 @@ def _timeout_message(result: ExecResult, language: str, limit: float) -> str:
     return "\n".join(parts)
 
 
+def _with_tool_images(text: str, result: ExecResult) -> str:
+    """本次 cell 放过图片时，把常规输出和图片引用合成多模态工具结果。"""
+
+    refs = tuple(getattr(result, "tool_mm_refs", ()) or ())
+    if not refs:
+        return text
+    return json.dumps(
+        {
+            "kind": "multimodal_tool_result",
+            "text": text,
+            "image_refs": list(refs),
+        },
+        ensure_ascii=False,
+    )
+
+
 def make_execute_tool(runtime: ToolRuntime):
     """构造绑定 ``runtime`` 的 ``execute`` 工具。"""
 
@@ -86,9 +103,12 @@ def make_execute_tool(runtime: ToolRuntime):
     ) -> str:
         """执行命令（Shell）或 Python cell；默认在同一 Agent 内常驻，状态跨调用保留。
 
-        适合：跑测试、构建、git、装好的命令行工具；Python 里做多步计算 / 导入一次反复用。
+        适合：跑测试、构建、git、装好的命令行工具；Python 里做多步计算、批量文件操作、
+        JSON/表格解析、重复调用工具或桥能力。一次 Python cell 完成整条流水线，比多轮
+        execute / Shell 拼接更快，也避免重复启动和丢失状态。
         不适合：需要交互输入的命令（stdin 恒为 NUL/EOF）；长期驻留的服务。
-        不要用它绕开专用工具：读文件用 read，写文件用 write / edit，找内容用 search / find。
+        单文件读取、写入、编辑与搜索优先用 read / write / edit / search / find；跨多个
+        文件的批处理、结构化解析、脚本化调用再用 execute。
 
         Shell：
         - 默认常驻：变量、`export`、`cd` 跨调用保留；`cwd` 参数会在本命令前永久切换目录。
@@ -99,6 +119,7 @@ def make_execute_tool(runtime: ToolRuntime):
         - `language="python"` 打开常驻内核；导入 / 变量跨 cell 保留，最后表达式自动 `repr`，
           支持顶层 `await`；异常打印 traceback 且内核继续。
         - 每次 cell 开始都会切到 `cwd`（或工作区），cell 内的 `os.chdir` 不影响下一次。
+        - 常驻会话保留变量、导入和模块缓存；先复用，只有状态损坏或需要隔离才 `reset=True`。
         - 一次性 Python 同样走内核（`persistent=False`）。
 
         会话：
@@ -107,7 +128,12 @@ def make_execute_tool(runtime: ToolRuntime):
         - 首行 `[Shell: ...]` / `[Python: ...]`；非 `reused` 时多一行 `[Session: ...]`。
 
         桥（被执行的代码可回调当前 Agent）：
-        - Python 内核预置 `tool` / `vfs` / `harness` / `artifacts`（async）。
+        - Python 内核预置 `tool` / `vfs` / `harness` / `artifacts` / `toolMMOutput`（async）。
+        - 先 `await tool.list()` / `await harness.info()` 确认能力；工具用
+          `await tool.call(name, args)` 或 `await tool.<name>(args)`，VFS 用 `await vfs.*`，
+          产物用 `await artifacts.*`，不要用 Shell 拼 JSON 调桥。
+        - 多模态输出：`await toolMMOutput.put(base64_str)`；图片校验后自动并入本次工具结果，
+          与 stdout/stderr 一起成为 `multimodal_tool_result`。不要把 base64 打印到 stdout。
         - Shell 里用 `liorium-bridge` CLI（`liorium-bridge --help`）。
         - 完整文档：`read agent://docs/core/EXECUTE.md`、`read agent://docs/core/BRIDGE.md`。
 
@@ -171,8 +197,8 @@ def make_execute_tool(runtime: ToolRuntime):
             return f"[{kind}: {kind.lower()}]\n命令执行失败: {exc}"
 
         if result.timed_out:
-            return _timeout_message(result, lang, limit)
-        return _format_result(result, language=lang)
+            return _with_tool_images(_timeout_message(result, lang, limit), result)
+        return _with_tool_images(_format_result(result, language=lang), result)
 
     return execute
 

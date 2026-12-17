@@ -83,7 +83,27 @@ class RealmHost(Protocol):
         origin: str = "",
         timeout: float | None = None,
         context: Sequence["ContextItem"] = (),
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
+        key: str = "",
     ) -> str: ...
+
+    def push_internal(
+        self,
+        text: str,
+        *,
+        id: str = "",
+        bucket: str = "environment",
+        flags: int = 0,
+        auto: bool = False,
+        origin: str = "agile",
+        timeout: float | None = None,
+        context: Sequence["ContextItem"] = (),
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
+    ) -> None: ...
 
     def interrupt(self, reason: str = "realm") -> bool: ...
 
@@ -224,6 +244,8 @@ class RealmContext:
     为什么是工厂：realm 在 ``start()`` 时早于主模型构建，而 ``apply()`` 换模型后
     不会重启 realm —— 固定实例必然过期。独立使用时为 ``None``（``ctx.model is None``）。
     """
+    chat_model_factory: Callable[[], Any] | None = None
+    """主模型工厂（零参，可思考、可 bind_tools）。``ctx.chat_model`` 每次访问都取当前模型。"""
     requires: tuple[str, ...] = ()
     """该 realm 声明的依赖（``Realm.requires`` 的副本；``capability()`` 的权限边界）。"""
     capability_resolver: Callable[[str], Any] | None = field(default=None, repr=False)
@@ -240,6 +262,15 @@ class RealmContext:
         realm **不得** close 它：所有权在宿主 / ``ChatModelPool``。
         """
         factory = self.model_factory
+        return factory() if factory is not None else None
+
+    @property
+    def chat_model(self) -> Any:
+        """当前 Agent 的主模型（可思考、可 bind_tools）；独立使用时为 ``None``。
+
+        realm **不得** close 它：所有权在宿主 / ``ChatModelPool``。
+        """
+        factory = self.chat_model_factory
         return factory() if factory is not None else None
 
     @property
@@ -352,6 +383,10 @@ class RealmContext:
         origin: str | None = None,
         timeout: float | None = None,
         context: Sequence[ContextItem] = (),
+        images: Sequence[str] = (),
+        videos: Sequence[str] = (),
+        audios: Sequence[str] = (),
+        key: str = "",
     ) -> str:
         """投一条入站条目，返回条目 id（``realm:<realm_id>:<n>``）。
 
@@ -364,6 +399,10 @@ class RealmContext:
 
         ``timeout`` 是消费截止时间（秒），过期的条目不会物化。
         ``context`` 是该条目的附加 ``ContextItem``（2026-12-04，Agile 完整 push）；
+        ``images`` / ``videos`` / ``audios`` 是媒体**引用**（``stream://...`` /
+        ``artifact://...``），不是字节：随条目进入历史，模型只在请求期看到媒体本体。
+        ``key`` 给出时用 ``realm:<realm_id>:<key>`` 作为稳定条目 id（同 id 原位替换），
+        缺省仍按计数器生成。
         没有宿主时抛 ``RealmError``：它会改变 Agent 行为，静默失败比报错更糟。
         """
         if not isinstance(text, str) or not text.strip():
@@ -382,6 +421,18 @@ class RealmContext:
             kwargs["context"] = items
         if auto:
             kwargs["auto"] = True
+        refs = tuple(image for image in (images or ()) if image)
+        if refs:
+            kwargs["images"] = refs
+        clips = tuple(video for video in (videos or ()) if video)
+        if clips:
+            kwargs["videos"] = clips
+        sounds = tuple(audio for audio in (audios or ()) if audio)
+        if sounds:
+            kwargs["audios"] = sounds
+        stable = str(key or "").strip()
+        if stable:
+            kwargs["key"] = stable
         return self.host.push(text, **kwargs)
 
     def interrupt(self, reason: str = "realm") -> bool:
@@ -431,6 +482,7 @@ class TreeRealmContext(RealmContext):
             "turn",
             "emit",
             "push",
+            "push_internal",
             "interrupt",
             "inject",
             "inject_items",

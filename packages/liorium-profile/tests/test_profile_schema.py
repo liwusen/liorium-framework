@@ -65,3 +65,5 @@ def test_defaults() -> None:
     assert profile.realms == []
     assert profile.limits.context_window == 0
     assert profile.boot.message is None
+    assert profile.images.native_audio is None
+    assert profile.images.native_video is None

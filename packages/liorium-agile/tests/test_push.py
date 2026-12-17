@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import time
 
@@ -252,6 +253,10 @@ async def test_two_ids_run_in_parallel_and_are_both_muted(tmp_path):
             context=[ContextItem(source="x", text="0.4")],
         )
         await wait_until(lambda: len(storage_of(agent).get("events", [])) >= 4)
+        # 模块事件落盘 ≠ mute 记录写完（记录由宿主侧另写）：等两份记录都出现再断言，
+        # 否则这条用例会随调度快慢随机失败。
+        await wait_until(lambda: agent.vfs.exists("/agile/muted/agile/pa.json"))
+        await wait_until(lambda: agent.vfs.exists("/agile/muted/agile/pb.json"))
         events = storage_of(agent)["events"]
         starts = [e for e in events if e[0] == "start"]
         ends = [e for e in events if e[0] == "end"]
@@ -397,5 +402,127 @@ async def test_realm_disable_fails_open_for_inflight_push(tmp_path):
         await asyncio.sleep(0.2)
         assert await agent.set_realm_enabled("agile", False) is False
         await wait_until(lambda: len(agent.model_factory.model.calls) > calls, timeout=10)
+    finally:
+        await agent.close()
+
+
+# ---------------------------------------------------------------------------
+# 图片引用（计划 §8.1）：普通 push 经 Agile 也不能丢图
+# ---------------------------------------------------------------------------
+
+IMAGE_POLICY = '''
+from agile_base import AgileModule, AgileContext, Continue, Mute
+
+module = AgileModule("images", "图片入站")
+
+@module.onPush()
+async def images(entry, agile: AgileContext):
+    agile.storage.set("seen", {
+        "id": entry.id,
+        "images": list(entry.images),
+        "videos": list(entry.videos),
+        "audios": list(entry.audios),
+        "context": [dict(item) for item in entry.context],
+    })
+    if entry.origin == "mute-image":
+        return Mute(reason="不需要", group="img")
+    return Continue()
+
+def get_agile_module():
+    return module
+'''
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+"""真实可解码的 1×1 PNG（mm_bridge 请求期会先校验再 base64）。"""
+
+
+def _mount_stream_image(agent, uri: str) -> None:
+    from liorium.core.types import Image as VfsImage
+    from liorium.vfs.node import VfsNode
+
+    scheme, _, rest = uri.partition("://")
+    parts = [part for part in rest.split("/") if part]
+    root = VfsNode(name=scheme, is_directory=True)
+    cursor = root
+    for name in parts[:-1]:
+        child = VfsNode(name=name, is_directory=True)
+        cursor.add_child(child)
+        cursor = child
+    cursor.add_child(VfsNode(name=parts[-1], content=VfsImage(data=PNG_BYTES, mime="image/png")))
+    agent.vfs.mount_node(f"/{scheme}", root)
+
+
+async def test_continue_keeps_image_refs_through_gateway_and_turn(tmp_path):
+    """onPush 看到 images；Continue 投递后模型请求里也有图片块（引用不丢）。"""
+    from langchain_core.messages import HumanMessage
+
+    agent = build_agent(tmp_path, responses=["看到了"])
+    await agent.start()
+    uri = "stream://watches/w1/frame.png"
+    try:
+        assert (await install(agent, "images", IMAGE_POLICY))["ok"]
+        _mount_stream_image(agent, uri)
+        subscription = agent.stream(ids=["i1"])
+        iterator = subscription.__aiter__()
+        try:
+            agent.push(
+                "看这一段",
+                id="i1",
+                bucket=Bucket.MAJOR,
+                images=[uri],
+                videos=["stream://watches/w1/clip.mp4"],
+                audios=["stream://watches/w1/audio.wav"],
+            )
+            await next_frame(iterator, lambda f: f.type in ("done", "error"))
+        finally:
+            await subscription.aclose()
+
+        seen = storage_of(agent, "images")["seen"]
+        assert seen["id"] == "i1" and seen["images"] == [uri]
+        assert seen["videos"] == ["stream://watches/w1/clip.mp4"]
+        assert seen["audios"] == ["stream://watches/w1/audio.wav"]
+
+        user = next(
+            message
+            for message in reversed(agent.model_factory.model.calls[0])
+            if isinstance(message, HumanMessage)
+        )
+        assert any(
+            isinstance(block, dict) and block.get("type") == "image_url"
+            for block in user.content
+        )
+        assert agent.artifacts.list_ids() == []
+    finally:
+        await agent.close()
+
+
+async def test_mute_record_preserves_image_refs(tmp_path):
+    """Mute 写进 VFS 的记录带图片引用（不是字节）。"""
+    agent = build_agent(tmp_path)
+    await agent.start()
+    try:
+        assert (await install(agent, "images", IMAGE_POLICY))["ok"]
+        subscription = agent.stream(ids=["m1"])
+        iterator = subscription.__aiter__()
+        try:
+            agent.push(
+                "skip",
+                id="m1",
+                bucket=Bucket.MAJOR,
+                origin="mute-image",
+                images=["stream://watches/w1/frame.png"],
+                videos=["stream://watches/w1/clip.mp4"],
+                audios=["stream://watches/w1/audio.wav"],
+            )
+            await next_frame(iterator, lambda f: f.payload.get("state") == "muted")
+        finally:
+            await subscription.aclose()
+        record = json.loads(await agent.vfs.read_text("/agile/muted/agile/m1.json"))
+        assert record["extra"]["images"] == ["stream://watches/w1/frame.png"]
+        assert record["extra"]["videos"] == ["stream://watches/w1/clip.mp4"]
+        assert record["extra"]["audios"] == ["stream://watches/w1/audio.wav"]
+        assert "data:image" not in json.dumps(record)
     finally:
         await agent.close()

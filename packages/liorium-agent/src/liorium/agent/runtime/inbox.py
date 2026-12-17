@@ -28,11 +28,16 @@ from __future__ import annotations
 import asyncio
 import time
 from collections import deque
+from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum, IntFlag
-from typing import Callable
 
-from liorium.core.types import ContextItem
+from liorium.core.types import (
+    ContextItem,
+    normalize_audios,
+    normalize_images,
+    normalize_videos,
+)
 
 QUEUE_MAX = 50
 """Inbox 深度上限。只有带 ``Flag.DROPPABLE`` 的条目会因此被立即丢弃。"""
@@ -110,6 +115,12 @@ class Entry:
     origin: str = "user"
     timeout: float | None = None
     context: tuple[ContextItem, ...] = ()
+    images: tuple[str, ...] = ()
+    """图片引用（``stream://...`` / ``artifact://...``）；**不是字节**。"""
+    videos: tuple[str, ...] = ()
+    """视频引用；物化成私有 ``video_ref`` 块，由 mm_bridge 在请求期解析。"""
+    audios: tuple[str, ...] = ()
+    """音频引用；物化成私有 ``audio_ref`` 块，由 mm_bridge 在请求期解析。"""
     input_ids: tuple[str, ...] = ()
     """本条目在事件流上代表的一组入站 id（→ ``start.inputs``）；空 = 只用 ``id``。
 
@@ -210,6 +221,9 @@ class Inbox:
         if entry.flags & Flag.AUTO and entry.bucket is Bucket.IMMEDIATE:
             raise ValueError("Flag.AUTO 与 Bucket.IMMEDIATE 互斥")
         entry.context = tuple(entry.context)
+        entry.images = normalize_images(entry.images)
+        entry.videos = normalize_videos(entry.videos)
+        entry.audios = normalize_audios(entry.audios)
 
         now = self._clock()
         if entry.flags & Flag.DROPPABLE and self.depth() >= self._queue_max:

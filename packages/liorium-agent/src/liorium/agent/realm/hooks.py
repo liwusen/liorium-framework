@@ -19,12 +19,12 @@ from __future__ import annotations
 
 import inspect
 import time
+from collections.abc import Callable, Sequence
 from types import MappingProxyType
-from typing import Any, Callable, Sequence
+from typing import Any
 
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
-
 from liorium.core.log import get_logger
 from liorium.realm_base import (
     HookOutcome,
@@ -70,7 +70,7 @@ class RealmHooksMiddleware(AgentMiddleware):
         *,
         realm_id: str,
         model: str,
-        turn_info: Callable[[], "TurnInfo | None"],
+        turn_info: Callable[[], TurnInfo | None],
     ) -> None:
         super().__init__()
         self.realm = realm
@@ -105,7 +105,7 @@ class RealmHooksMiddleware(AgentMiddleware):
                 exc,
             )
 
-    def _current_turn(self) -> "TurnInfo | None":
+    def _current_turn(self) -> TurnInfo | None:
         try:
             return self._turn_info()
         except Exception:  # noqa: BLE001 - 回合信息取不到不该影响调用
@@ -175,7 +175,7 @@ def hook_middleware(
     *,
     realm_id: str,
     model: str,
-    turn_info: Callable[[], "TurnInfo | None"],
+    turn_info: Callable[[], TurnInfo | None],
 ) -> RealmHooksMiddleware | None:
     """该 realm 需要钩子适配器吗？不需要返回 ``None``（保持链条最短）。"""
     if not has_model_tool_hooks(instance):

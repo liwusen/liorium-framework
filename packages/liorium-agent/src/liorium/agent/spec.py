@@ -10,9 +10,10 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from liorium.core.canonical import fingerprint
 from liorium.core.errors import SpecError
@@ -61,6 +62,42 @@ class Limits:
             raise SpecError("Limits.compact_keep_rounds 必须 >= 1")
         if self.context_window < 0:
             raise SpecError("Limits.context_window 不能为负")
+
+
+@dataclass(frozen=True)
+class ImageOptions:
+    """图片入站策略：provider Files API；无 Files API 时用请求体上限兜底。"""
+
+    file_api: bool = True
+    """是否允许使用 provider 的 Files API；关闭后一律 inline。"""
+
+    max_per_request: int = 16
+    """兼容字段：不再参与裁剪；有 Files API 时完全不做图片预算。"""
+
+    max_inline_bytes: int = 6 * 1024 * 1024
+    """兼容字段：不再单独限制 inline 字节，统一用 ``max_request_bytes``。"""
+
+    max_request_bytes: int = 64 * 1024 * 1024
+    """没有 Files API 时的请求体兜底上限；来自 ``provider.json``，默认 64MB。"""
+
+    detail: str = "auto"
+    """OpenAI 图片 detail；其它 provider 忽略。"""
+
+    native_audio: bool | None = None
+    """原生音频能力覆盖；``None`` 使用已知 provider 矩阵，未知 provider 默认关闭。"""
+
+    native_video: bool | None = None
+    """原生视频能力覆盖；自定义兼容模型必须显式 opt-in，不做模型名猜测。"""
+
+    def __post_init__(self) -> None:
+        if self.max_per_request <= 0:
+            raise SpecError("ImageOptions.max_per_request 必须 > 0")
+        if self.max_inline_bytes < 0:
+            raise SpecError("ImageOptions.max_inline_bytes 不能为负")
+        if self.max_request_bytes <= 0:
+            raise SpecError("ImageOptions.max_request_bytes 必须 > 0")
+        if self.detail not in {"auto", "low", "high"}:
+            raise SpecError("ImageOptions.detail 必须是 auto / low / high")
 
 
 @dataclass(frozen=True)
@@ -116,6 +153,7 @@ class AgentSpec:
     """工具子集，**由 realm 解释**：`"default"` 键目前归 `core` realm（`CoreToolRealm`）读，
     用来筛核心工具名。Agent 自己不再读它（2026-11-08：Agent 不添加任何工具）。"""
     limits: Limits = field(default_factory=Limits)
+    images: ImageOptions = field(default_factory=ImageOptions)
     boot: BootSpec | None = None
     workspace_root: Path | None = None
 
@@ -170,6 +208,7 @@ class AgentSpec:
                 "realms": self.realms,
                 "toolsets": self.toolsets,
                 "limits": self.limits,
+                "images": self.images,
             }
         )
 
@@ -181,17 +220,18 @@ class AgentSpec:
             "realms": fingerprint(self.realms),
             "toolsets": fingerprint(self.toolsets),
             "limits": fingerprint(self.limits),
+            "images": fingerprint(self.images),
         }
 
     # -- 变换 -----------------------------------------------------------
 
-    def with_realms(self, realms: tuple[RealmSpec, ...]) -> "AgentSpec":
+    def with_realms(self, realms: tuple[RealmSpec, ...]) -> AgentSpec:
         return replace(self, realms=realms)
 
-    def with_toolsets(self, toolsets: Mapping[str, tuple[str, ...]]) -> "AgentSpec":
+    def with_toolsets(self, toolsets: Mapping[str, tuple[str, ...]]) -> AgentSpec:
         return replace(self, toolsets=toolsets)
 
-    def with_limits(self, limits: Limits) -> "AgentSpec":
+    def with_limits(self, limits: Limits) -> AgentSpec:
         return replace(self, limits=limits)
 
-__all__ = ["AgentSpec", "BootSpec", "Limits", "RealmSpec"]
+__all__ = ["AgentSpec", "BootSpec", "ImageOptions", "Limits", "RealmSpec"]

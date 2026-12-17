@@ -45,6 +45,7 @@ model = registry.make_chat_model(
       "key": "oc_sk_...",
       "models": ["deepseek-v4.1-flash", "glm-5.2"],
       "model_context_lengths": {"deepseek-v4.1-flash": 1048576},
+      "max_request_bytes": 67108864,
       "model_api_formats": {"deepseek-v4.1-flash": "openai_responses"},
       "model_catalog_routes": {
         "deepseek-v4.1-flash": {
@@ -58,6 +59,10 @@ model = registry.make_chat_model(
   ]
 }
 ```
+
+`max_request_bytes`：没有 Files API 时的请求体兜底上限（字节，默认 64MB）。
+有 Files API 的 Provider 不使用该预算；超限删图由 `mm_bridge` 报 WARNING 并让
+`CacheEpoch` 强制 +1。
 
 ## 四种 API 格式
 

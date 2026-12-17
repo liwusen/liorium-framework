@@ -16,7 +16,6 @@ from dataclasses import FrozenInstanceError
 from pathlib import Path
 
 import pytest
-
 from liorium.agent.spec import AgentSpec, BootSpec, Limits, RealmSpec
 from liorium.core.canonical import fingerprint
 from liorium.core.errors import SpecError
@@ -106,13 +105,14 @@ def test_identity_and_boot_do_not_change_fingerprint(overrides: dict[str, object
 
 
 def test_part_fingerprints_key_set_is_frozen() -> None:
-    """``apply()`` 的差量替换靠这五个键，增删即破坏 reconcile。"""
+    """``apply()`` 的差量替换靠这些键，增删即破坏 reconcile。"""
     assert set(make_spec().part_fingerprints()) == {
         "model",
         "prompt",
         "realms",
         "toolsets",
         "limits",
+        "images",
     }
 
 
@@ -124,6 +124,7 @@ def test_part_fingerprints_match_individual_fingerprints() -> None:
     assert parts["realms"] == fingerprint(spec.realms)
     assert parts["toolsets"] == fingerprint(spec.toolsets)
     assert parts["limits"] == fingerprint(spec.limits)
+    assert parts["images"] == fingerprint(spec.images)
 
 
 def test_only_the_changed_part_fingerprint_changes() -> None:
@@ -131,7 +132,7 @@ def test_only_the_changed_part_fingerprint_changes() -> None:
     after = make_spec(limits=Limits(max_turns=42)).part_fingerprints()
 
     assert before["limits"] != after["limits"]
-    for key in ("model", "prompt", "realms", "toolsets"):
+    for key in ("model", "prompt", "realms", "toolsets", "images"):
         assert before[key] == after[key]
 
 

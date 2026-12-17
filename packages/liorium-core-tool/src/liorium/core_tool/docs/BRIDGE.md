@@ -30,6 +30,10 @@ await artifacts.get("abc")
 await artifacts.summary("abc")
 await artifacts.exists("abc")
 await artifacts.put("text", tool_name="my-script")
+await artifacts.put_image(base64_str, mime="image/png")
+
+# 本次 execute 的图片：校验后自动并入工具结果（Python cell 内）
+await toolMMOutput.put(base64_str)
 
 await harness.info()
 await harness.log("info", "hello", step=1)
@@ -60,6 +64,11 @@ liorium-bridge rpc vfs.stat '{"path":"agent://"}'
 ## 约束
 
 - VFS 路径只接受 `scheme://`；裸路径 / `file://` 会报错。
-- 请求 / 响应各 16 MiB，单次 RPC 300s。
+- 请求 / 响应各 16 MiB，单次 RPC 默认 3600s（可用 LIORIUM_BRIDGE_TIMEOUT 调整）。
+- `toolMMOutput.put` / `artifacts.put_image` 接受裸 base64 或 `data:` URL；单张原始图片
+  上限 8 MiB，必须可解析为 PNG/JPEG/GIF/BMP/WebP，声明 MIME 与实际格式不符会拒绝。
 - 只绑 `127.0.0.1`，token 只经环境变量传递。
+- 子进程 stdout/stderr、桥请求/响应与 Python cell 环境统一 UTF-8（`PYTHONUTF8=1` /
+  `PYTHONIOENCODING=utf-8`）；解码不按系统代码页猜测。需要完整 Unicode 的 Shell
+  命令用默认 PowerShell；显式 cmd 仍受其控制台代码页限制。
 - `tool.list` 只列当前 Agent 实际可见的工具（子代理 `toolsets` 过滤后）。

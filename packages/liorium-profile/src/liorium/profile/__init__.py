@@ -21,12 +21,20 @@ from __future__ import annotations
 from .build import ProfileBuild, build_profile
 from .errors import ProfileBuildError, ProfileError, ProfileSchemaError, ProfileSourceError
 from .loader import from_dict, load
-from .schema import AgentProfile, BootConfig, FrontendEntry, LimitsConfig, RealmEntry
+from .schema import (
+    AgentProfile,
+    BootConfig,
+    FrontendEntry,
+    ImageConfig,
+    LimitsConfig,
+    RealmEntry,
+)
 
 __all__ = [
     "AgentProfile",
     "BootConfig",
     "FrontendEntry",
+    "ImageConfig",
     "LimitsConfig",
     "ProfileBuild",
     "ProfileBuildError",

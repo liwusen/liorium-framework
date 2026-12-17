@@ -550,3 +550,41 @@ def test_push_normalizes_context_and_sets_timestamps() -> None:
     assert isinstance(entry.context, tuple)
     assert entry.first_at == entry.last_at == entry.pushed_at == 42.0
     assert entry.deadline == 47.0
+
+
+# ---------------------------------------------------------------------------
+# 图片引用（计划 §8.1）：同 id 原位替换带着新图片，位置不动
+# ---------------------------------------------------------------------------
+
+
+def test_same_id_replacement_keeps_new_images_and_position() -> None:
+    clock = FakeClock()
+    inbox = Inbox(clock=clock)
+    inbox.push(Entry(id="a", text="A"))
+    inbox.push(Entry(id="b", text="B", images=["stream://v0.png"], videos=["stream://v0.mp4"]))
+    inbox.push(Entry(id="c", text="C"))
+
+    clock.advance(1)
+    assert inbox.push(
+        Entry(
+            id="b",
+            text="B2",
+            images=["stream://v1.png"],
+            videos=["stream://v1.mp4"],
+            audios=["stream://v1.wav"],
+        )
+    ) == "accepted"
+
+    entries = inbox.entries()
+    assert [entry.id for entry in entries] == ["a", "b", "c"]  # 位置不变
+    assert entries[1].images == ("stream://v1.png",)
+    assert entries[1].videos == ("stream://v1.mp4",)
+    assert entries[1].audios == ("stream://v1.wav",)
+    assert inbox.depth() == 3
+
+
+def test_push_normalizes_entry_images() -> None:
+    clock = FakeClock()
+    inbox = Inbox(clock=clock)
+    inbox.push(Entry(id="a", text="A", images=["  stream://x.png  ", ""]))
+    assert inbox.get("a").images == ("stream://x.png",)

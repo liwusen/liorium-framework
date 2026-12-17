@@ -6,8 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-from liorium.agent import AgentSpec, BaseRealm, Limits, RealmSpec, LioriumAgent
+from liorium.agent import AgentSpec, BaseRealm, Limits, LioriumAgent, RealmSpec
 from liorium_testkit import collect_turn, make_scripted_factory
 
 
@@ -194,8 +193,7 @@ async def test_apply_with_mounted_realms_remounts_without_conflict(agent_workspa
     from dataclasses import replace
 
     from langchain_core.tools import tool
-
-    from liorium.vfs import VirtualFileSystem, VfsMount
+    from liorium.vfs import VfsMount, VirtualFileSystem
 
     class MountRealm(BaseRealm):
         instance_scope = "tree"
@@ -230,7 +228,7 @@ async def test_apply_with_mounted_realms_remounts_without_conflict(agent_workspa
     )
     await agent.start()
     try:
-        assert set(agent.vfs.mounts) == {"/alpha", "/artifacts"}
+        assert set(agent.vfs.mounts) == {"/alpha", "/artifacts", "/uploads"}
         epoch_before = agent.epoch.value
 
         result = await agent.apply(replace(spec, realms=(RealmSpec(id="alpha"), RealmSpec(id="beta"))))
@@ -239,7 +237,7 @@ async def test_apply_with_mounted_realms_remounts_without_conflict(agent_workspa
             "alpha": "running",
             "beta": "running",
         }
-        assert set(agent.vfs.mounts) == {"/alpha", "/beta", "/artifacts"}
+        assert set(agent.vfs.mounts) == {"/alpha", "/beta", "/artifacts", "/uploads"}
         assert {"tool_alpha", "tool_beta"} <= {tool.name for tool in agent.tools}
         assert agent.epoch.value > epoch_before
     finally:

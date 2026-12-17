@@ -21,9 +21,8 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-from pydantic import BaseModel, ValidationError
-
 from liorium.frontend import FrontendEntry, FrontendEntryError, resolve_entries
+from pydantic import BaseModel, ValidationError
 
 from .errors import ProfileSchemaError, ProfileSourceError
 from .schema import BUILTIN_REALMS, AgentProfile, RealmEntry

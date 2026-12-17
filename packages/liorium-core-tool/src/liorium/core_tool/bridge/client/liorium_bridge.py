@@ -21,7 +21,7 @@ from urllib.request import (
     Request,
 )
 
-TIMEOUT = 300.0
+TIMEOUT = float(os.environ.get("LIORIUM_BRIDGE_TIMEOUT", "3600"))
 _OPENER = None
 
 
@@ -79,7 +79,9 @@ def _rpc(method: str, params: Mapping[str, Any] | None = None) -> Any:
         except Exception:
             raise BridgeError("http_error", f"HTTP {exc.code}: {exc.reason}") from exc
         error = payload.get("error") or {}
-        raise BridgeError(error.get("code", "http_error"), error.get("message", str(exc)))
+        raise BridgeError(
+            error.get("code", "http_error"), error.get("message", str(exc))
+        ) from exc
     except URLError as exc:
         raise BridgeError("connection_error", str(exc)) from exc
     try:
@@ -224,6 +226,12 @@ class ArtifactsProxy:
         return _rpc(
             "artifacts.put",
             {"text": text, "tool_name": tool_name, "metadata": dict(metadata or {})},
+        )
+
+    def put_image(self, image_base64: str, *, mime: str = "") -> Any:
+        return _rpc(
+            "artifacts.put_image",
+            {"image_base64": image_base64, "mime": mime},
         )
 
 

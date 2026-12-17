@@ -13,8 +13,9 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Mapping
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -40,6 +41,8 @@ class ModelProvider(BaseModel):
     # ── 模型限制 ──
     model_context_lengths: dict[str, int] = Field(default_factory=dict)
     model_max_output_tokens: dict[str, int] = Field(default_factory=dict)
+    #: 没有 Files API 时的请求体上限（字节）；有大图时按它兜底删图。
+    max_request_bytes: int = Field(default=64 * 1024 * 1024, ge=1024)
 
     # ── 思考 ──
     #: OpenAI Chat 的方言：auto / openai / qwen / deepseek / glm / mimo / minimax / none

@@ -14,7 +14,7 @@ from liorium.core.log import get_logger
 
 from ..runner.models import ExecRequest, ExecResult, RunnerSpec
 from ..runner.python_session import PythonSessionRunner
-from ..runner.process import decode_output, terminate_process
+from ..runner.process import decode_output, ensure_utf8_env, terminate_process
 from ..runner.shell_plan import shell_plan
 
 logger = get_logger("core_tool.jobs.process")
@@ -232,7 +232,7 @@ def merge_env(base: dict[str, str], overlay: dict[str, str] | None = None) -> di
     merged = dict(os.environ)
     merged.update(base)
     merged.update(overlay or {})
-    return merged
+    return ensure_utf8_env(merged)
 
 
 __all__ = [

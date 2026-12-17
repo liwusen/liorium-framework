@@ -7,14 +7,16 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
 from liorium.agent import LioriumAgent
 from liorium.profile import AgentProfile, ProfileBuildError, from_dict
 from liorium.provider import ModelProvider, ModelProviders, ProviderRegistry
 
 
 def make_registry(
-    *, main_model: str | None = "P::m", context_window: int = 4096
+    *,
+    main_model: str | None = "P::m",
+    context_window: int = 4096,
+    max_request_bytes: int = 64 * 1024 * 1024,
 ) -> ProviderRegistry:
     providers = ModelProviders(
         providers=[
@@ -24,6 +26,7 @@ def make_registry(
                 key="sk-test",
                 models=["m", "m2"],
                 model_context_lengths={"m": context_window, "m2": context_window},
+                max_request_bytes=max_request_bytes,
             )
         ],
         main_model=main_model,
@@ -49,6 +52,13 @@ def test_build_maps_every_field(tmp_path: Path) -> None:
         prompt=["AGENT.md", "ROLE.md"],
         boot={"message": "hello"},
         limits={"max_turns": 7},
+        images={
+            "file_api": False,
+            "max_per_request": 3,
+            "detail": "low",
+            "native_audio": True,
+            "native_video": False,
+        },
         toolsets={"default": ["read", "find"]},
     )
     build = profile.build(registry=make_registry())
@@ -63,6 +73,11 @@ def test_build_maps_every_field(tmp_path: Path) -> None:
     assert spec.toolsets == {"default": ("read", "find")}
     assert spec.limits.max_turns == 7
     assert spec.limits.context_window == 4096  # 未显式给出 ⇒ 从 provider 补
+    assert spec.images.file_api is False
+    assert spec.images.max_per_request == 3
+    assert spec.images.detail == "low"
+    assert spec.images.native_audio is True
+    assert spec.images.native_video is False
     assert spec.boot is not None and spec.boot.message == "hello"
 
 
@@ -147,3 +162,13 @@ def test_create_agent_ports(tmp_path: Path) -> None:
     agent = build.create_agent()
     assert isinstance(agent, LioriumAgent)
     assert agent.spec is build.spec
+
+
+def test_provider_max_request_bytes_flows_into_image_options(tmp_path: Path) -> None:
+    """没有 Files API 时的请求体上限来自 provider.json，默认 64MB。"""
+    profile = base_profile(tmp_path, images={"file_api": False})
+    build = profile.build(registry=make_registry(max_request_bytes=12_345_678))
+    assert build.spec.images.max_request_bytes == 12_345_678
+
+    default_build = profile.build(registry=make_registry())
+    assert default_build.spec.images.max_request_bytes == 64 * 1024 * 1024

@@ -3,25 +3,33 @@
 from __future__ import annotations
 
 import asyncio
-import locale
 import os
 import signal
+from collections.abc import Mapping
 
 from liorium.core.log import get_logger
 
 logger = get_logger("core_tool.runner.process")
 
 
+_UTF8_ENV = {
+    "PYTHONUTF8": "1",
+    "PYTHONIOENCODING": "utf-8",
+}
+
+
+def ensure_utf8_env(env: Mapping[str, str] | None = None) -> dict[str, str]:
+    """返回强制 UTF-8 的环境变量副本；覆盖用户/宿主的旧编码设置。"""
+
+    merged = dict(env or {})
+    merged.update(_UTF8_ENV)
+    return merged
+
+
 def decode_output(raw: bytes) -> str:
-    """UTF-8 → 本地区域编码 → replace。"""
-    if not raw:
-        return ""
-    for encoding in ("utf-8", locale.getpreferredencoding(False)):
-        try:
-            return raw.decode(encoding)
-        except (UnicodeDecodeError, LookupError):
-            continue
-    return raw.decode("utf-8", errors="replace")
+    """统一按 UTF-8 解码；非法字节用 U+FFFD，绝不按系统代码页猜测。"""
+
+    return raw.decode("utf-8", errors="replace") if raw else ""
 
 
 async def terminate_process(proc: asyncio.subprocess.Process) -> None:
@@ -57,4 +65,4 @@ async def terminate_process(proc: asyncio.subprocess.Process) -> None:
         logger.warning("子进程回收超时（pid=%s）", proc.pid)
 
 
-__all__ = ["decode_output", "terminate_process"]
+__all__ = ["decode_output", "ensure_utf8_env", "terminate_process"]

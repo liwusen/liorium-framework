@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import sys
 import time
@@ -236,8 +237,21 @@ async def test_execute_python_timeout_keeps_kernel(execute_tool) -> None:
 
 
 async def test_execute_chinese_output(execute_tool) -> None:
-    output = await execute_tool.ainvoke({"command": _python("print('中文输出')")})
-    assert "中文输出" in output
+    output = await execute_tool.ainvoke({"command": _python("print('中文输出🚀')")})
+    assert "中文输出🚀" in output
+
+
+async def test_execute_python_forces_utf8_stdio(execute_tool) -> None:
+    code = (
+        "import os, sys\n"
+        "print(os.environ['PYTHONUTF8'], os.environ['PYTHONIOENCODING'])\n"
+        "print(sys.stdout.encoding)\n"
+        "print('中文🚀')"
+    )
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    assert "1 utf-8" in output
+    assert "utf-8" in output.lower()
+    assert "中文🚀" in output
 
 
 async def test_execute_cwd(execute_tool, workspace: Path) -> None:
@@ -343,3 +357,53 @@ async def test_execute_python_blocked_timeout_kills_kernel(execute_tool) -> None
     assert elapsed < 15
     again = await execute_tool.ainvoke({"command": "1+1", "language": "python"})
     assert _payload(again).strip() == "2"
+
+
+TINY_PNG_B64 = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
+    "hKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+async def test_execute_tool_mm_output_merges_text_and_images(execute_tool) -> None:
+    code = (
+        "print('hello from python')\n"
+        f"await toolMMOutput.put('{TINY_PNG_B64}')\n"
+        f"await toolMMOutput.put('{TINY_PNG_B64}')"
+    )
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    payload = json.loads(output)
+    assert payload["kind"] == "multimodal_tool_result"
+    assert "hello from python" in payload["text"]
+    assert payload["text"].startswith("[Python: ")
+    assert len(payload["image_refs"]) == 2
+    assert all(ref.startswith("artifact://") for ref in payload["image_refs"])
+
+
+async def test_execute_tool_mm_output_resets_between_cells(execute_tool) -> None:
+    first = await execute_tool.ainvoke(
+        {
+            "command": f"await toolMMOutput.put('{TINY_PNG_B64}')",
+            "language": "python",
+        }
+    )
+    assert json.loads(first)["image_refs"]
+    second = await execute_tool.ainvoke({"command": "1 + 1", "language": "python"})
+    assert "multimodal_tool_result" not in second
+    assert _payload(second).strip() == "2"
+
+
+async def test_execute_tool_mm_output_rejects_invalid_image(execute_tool) -> None:
+    output = await execute_tool.ainvoke(
+        {"command": "await toolMMOutput.put('not-an-image')", "language": "python"}
+    )
+    assert "multimodal_tool_result" not in output
+    assert "BridgeError" in output
+    assert "图片" in output or "base64" in output
+
+
+async def test_execute_tool_mm_output_rejects_mime_mismatch(execute_tool) -> None:
+    code = f"await toolMMOutput.put('{TINY_PNG_B64}', mime='image/jpeg')"
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    assert "multimodal_tool_result" not in output
+    assert "mime" in output

@@ -209,7 +209,7 @@ if __name__ == "__main__":
 | `realms` | `tuple[RealmSpec, ...] = ()` | realm 声明（见 [EXTENDING](EXTENDING.md)） |
 | `toolsets` | `Mapping[str, tuple[str, ...]] = {}` | 由 `core` realm 读取：`"default"` 键筛核心工具名；未知名字抛 `ValueError`（Agent 自己不解释它） |
 | `limits` | `Limits()` | 阈值，见第 9 节 |
-| `images` | `ImageOptions()` | 图片入站策略：Files API 开关、OpenAI detail；有 Files API 时不做图片预算，无 Files API 时按 provider `max_request_bytes`（默认 64MB）兜底 |
+| `media` | `MediaOptions()` | 图片 / 视频 / 音频门控：每项 `enabled` / `file_api` / `native`（图片带 `detail`）；Files API 逐模态判断，无 Files API 时按 provider `max_request_bytes`（默认 64MB）预算 inline；旧 `images` 配置报错 |
 | `boot` | `BootSpec \| None = None` | 首次引导语；**库不自动执行**，宿主自己决定要不要 `push(boot.message, id="boot")` |
 | `workspace_root` | `Path \| None = None` | 裸路径的基准；`None` 时等于 `inbox_dir` |
 

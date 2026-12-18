@@ -78,7 +78,9 @@ Python job 里用户代码可以直接 `input()` 读取 stdin。
 
 输出超过 `ToolRuntime.max_output_chars` 时，完整 stdout/stderr 落到
 `artifact://<id>`；`overview.md` 和完成通知会带引用。`output.md` / `stderr.md`
-始终只是滚动尾部，不内联全文。
+始终只是滚动尾部，不内联全文。要按关键词回查完整输出，用
+`search(pattern, path="artifacts://")` 定位后 `read("artifacts://<id>:N-M")`；
+不要指望从 `output.md` 尾部找回被滚掉的内容。
 
 ## 限制
 

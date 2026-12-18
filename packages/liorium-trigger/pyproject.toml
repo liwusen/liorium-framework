@@ -1,6 +1,6 @@
 [project]
 name = "liorium-trigger"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium 触发器能力包：定时 / 事件 / py-eval 触发器 + 四档投递优先级 + 只读 VFS 文档"
 readme = "README.md"
 requires-python = ">=3.11"

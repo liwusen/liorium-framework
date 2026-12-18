@@ -14,13 +14,17 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import base64
+import binascii
 import builtins
 import inspect
 import json
 import os
+from pathlib import Path
 import queue
 import socket
 import sys
+import tempfile
 import threading
 import ctypes
 import traceback
@@ -28,6 +32,24 @@ import traceback
 
 class _Interrupt(BaseException):
     """cell 被宿主中断（不是用户代码的异常）。"""
+
+
+def _decode_mm_base64(value: str) -> bytes:
+    """解 ``toolMMOutput.put`` 的 base64 / data URL；非法输入抛 ValueError。"""
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError("媒体 base64 数据为空")
+    encoded = value.strip()
+    if encoded.startswith("data:"):
+        _, separator, encoded = encoded.partition(",")
+        if not separator:
+            raise ValueError("data URL 缺少 base64 数据")
+    try:
+        raw = base64.b64decode("".join(encoded.split()), validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError(f"媒体 base64 非法: {exc}") from None
+    if not raw:
+        raise ValueError("媒体数据为空")
+    return raw
 
 
 _CELL_ACTIVE = threading.Event()
@@ -203,6 +225,13 @@ def _install_bridge(ns: dict):
             return f"<agile-module {self._name!r}>"
 
     class _ModulesProxy:
+        async def names(self) -> list[str]:
+            """当前已注册的能力包模块名（如 agile / equeue / stream / araya）。"""
+            try:
+                return [str(name) for name in await asyncio.to_thread(bridge.module_names)]
+            except Exception:
+                return []
+
         def __getattr__(self, name: str):
             if name.startswith("_"):
                 raise AttributeError(name)
@@ -218,26 +247,58 @@ def _install_bridge(ns: dict):
                 return False
 
     class _ToolMMOutputProxy:
-        """本次 cell 的图片收集器：put 后自动并入 execute 的多模态结果。"""
+        """本次 cell 的媒体收集器：put / putFile 后并入 execute 的多模态结果。"""
 
         def __init__(self, target):
             self._target = target
-            self._refs: list[str] = []
+            self._refs: list[dict[str, str]] = []
 
         def reset(self) -> None:
             self._refs.clear()
 
         @property
-        def refs(self) -> tuple[str, ...]:
-            return tuple(self._refs)
+        def refs(self) -> tuple[dict[str, str], ...]:
+            return tuple(dict(item) for item in self._refs)
 
-        async def put(self, image_base64: str, *, mime: str = ""):
+        def _record(self, result):
+            if not isinstance(result, dict):
+                return
+            uri = str(result.get("uri") or "")
+            kind = str(result.get("kind") or "")
+            if uri and kind:
+                self._refs.append({"kind": kind, "uri": uri})
+
+        async def put(self, data_base64: str, *, mime: str = ""):
+            try:
+                raw = _decode_mm_base64(data_base64)
+            except ValueError as exc:
+                raise bridge.BridgeError("bad_request", str(exc)) from None
+            staging = os.environ.get("LIORIUM_BRIDGE_STAGING", "")
+            if not staging or not os.path.isdir(staging):
+                raise RuntimeError("LIORIUM_BRIDGE_STAGING 不可用，无法暂存媒体")
+            fd, temp_name = tempfile.mkstemp(prefix="mm-", suffix=".bin", dir=staging)
+            try:
+                with os.fdopen(fd, "wb") as handle:
+                    handle.write(raw)
+                result = await asyncio.to_thread(
+                    self._target.put_media, temp_name, mime=mime, cleanup=True
+                )
+            finally:
+                try:
+                    os.unlink(temp_name)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    pass
+            self._record(result)
+            return result
+
+        async def putFile(self, path: str, *, mime: str = ""):
+            target = Path(path).expanduser().resolve()
             result = await asyncio.to_thread(
-                self._target.put_image, image_base64, mime=mime
+                self._target.put_media, str(target), mime=mime, cleanup=False
             )
-            uri = str((result or {}).get("uri") or "")
-            if uri:
-                self._refs.append(uri)
+            self._record(result)
             return result
 
     ns["tool"] = _AsyncProxy(bridge.tool)
@@ -351,7 +412,7 @@ def main() -> int:
             finally:
                 _CELL_ACTIVE.clear()
                 _clear_interrupt()
-            refs = list(getattr(tool_mm, "refs", ()) or ())
+            refs = [dict(item) for item in (getattr(tool_mm, "refs", ()) or ())]
             try:
                 _send(
                     sock,

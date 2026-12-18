@@ -147,8 +147,11 @@ Agent 通过 `read` 读取 manifest 或文件，`read` 返回 `video_refs` / `au
 
 - Gemini：原生视频与音频；可用时走 Files API，失败回退 inline。
 - OpenAI：原生音频（WAV / MP3）；视频不支持，降级为文本。
-- 其它或未知 provider：默认降级为“当前模型不支持原生视频/音频”的文本，不猜能力。
-- 自定义兼容模型：用 `ImageOptions.native_video` / `native_audio` 显式开启；无 Files API
+- OpenAI 兼容网关（如 `glm-5.3-flash`）：按 `/models` 上报的 `modalities.input` 决定图片/视频，
+  视频 inline 形状为 `{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`；
+  无音频能力时音频引用降级为显式文本。
+- 其它或未知 provider：默认降级为“当前模型不支持原生图片/视频/音频”的文本，不猜能力。
+- 自定义兼容模型：用 `AgentSpec.media.<image|video|audio>.native` 显式开启；无 Files API
   时仍受 `max_request_bytes` 请求体上限约束。
 
 过期、删除、格式不支持、超出请求预算或 provider 不支持时，都保留原 segment 文本并插入

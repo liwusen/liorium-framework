@@ -1,6 +1,6 @@
 [project]
 name = "liorium-avatar-interact"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Avatar Interact：Live2D 表演 realm、VAD Processor 与 live Web 前端"
 readme = "README.md"
 requires-python = ">=3.11"

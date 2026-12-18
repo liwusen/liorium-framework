@@ -122,7 +122,9 @@ async def test_artifact_tool_reads_shared_store_ranges_and_errors(tmp_path: Path
         )
         assert media_result["status"] == "ok"
         assert media_result["content_type"] == "multimodal"
-        assert media_result["image_count"] == 1
+        assert media_result["media_count"] == 1
+        assert media_result["media"][0]["kind"] == "image"
+        assert media_result["media"][0]["mime"] == "image/png"
         assert media_result["text"] == "图片说明"
         rendered = json.dumps(media_result, ensure_ascii=False)
         assert "base64" not in rendered

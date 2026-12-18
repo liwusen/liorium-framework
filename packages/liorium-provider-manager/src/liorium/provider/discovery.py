@@ -85,6 +85,32 @@ def _extract_api_capabilities(item: dict) -> dict:
     }
 
 
+def _extract_input_modalities(item: dict) -> list[str]:
+    """从 ``/models`` 条目提取模型输入模态 MIME 列表。
+
+    兼容 OpenCode Go 形态 ``{"modalities": {"input": ["image/png", ...]}}``
+    与 DeepSeek 形态 ``{"input_modalities": ["text", "image"]}``。
+    """
+    raw: Any = None
+    modalities = item.get("modalities")
+    if isinstance(modalities, dict):
+        raw = modalities.get("input")
+    if raw is None:
+        raw = item.get("input_modalities")
+    if not isinstance(raw, (list, tuple)):
+        return []
+    out: list[str] = []
+    seen: set[str] = set()
+    for value in raw:
+        if not isinstance(value, str):
+            continue
+        item_value = value.partition(";")[0].strip().lower()
+        if item_value and item_value not in seen:
+            seen.add(item_value)
+            out.append(item_value)
+    return out
+
+
 def model_entry(model_id: str, item: dict | None) -> dict[str, Any]:
     """把 ``/models`` 的一条记录规范成本项目消费的模型条目。"""
     source = item or {}
@@ -92,6 +118,7 @@ def model_entry(model_id: str, item: dict | None) -> dict[str, Any]:
         "id": model_id,
         "context_length": _extract_context_length(source),
         "max_output_tokens": _extract_max_output_tokens(source),
+        "input_modalities": _extract_input_modalities(source),
         "api_capabilities": _extract_api_capabilities(source),
         # 思考能力（effort / budget_tokens / toggle）：Gemini 3/4 只认等级，
         # 2.5 只认预算，构建模型前必须先知道该用哪种形状。
@@ -189,6 +216,7 @@ async def auto_load_model_for_provider(
     lengths = dict(provider.model_context_lengths or {})
     outputs = dict(provider.model_max_output_tokens or {})
     capabilities = dict(provider.model_api_capabilities or {})
+    input_modalities = dict(provider.model_input_modalities or {})
     thinking_caps = dict(provider.model_thinking_caps or {})
     if force:
         # 显式刷新：丢弃已不在列表中的模型（其元数据也就无从生效）
@@ -196,6 +224,7 @@ async def auto_load_model_for_provider(
         lengths = {k: v for k, v in lengths.items() if k in keep}
         outputs = {k: v for k, v in outputs.items() if k in keep}
         capabilities = {k: v for k, v in capabilities.items() if k in keep}
+        input_modalities = {k: v for k, v in input_modalities.items() if k in keep}
         thinking_caps = {k: v for k, v in thinking_caps.items() if k in keep}
     filled = 0
     for entry in entries:
@@ -210,12 +239,16 @@ async def auto_load_model_for_provider(
         reported_caps = entry.get("api_capabilities")
         if reported_caps and not capabilities.get(model_id):
             capabilities[model_id] = reported_caps
+        reported_modalities = entry.get("input_modalities")
+        if reported_modalities and not input_modalities.get(model_id):
+            input_modalities[model_id] = list(reported_modalities)
         reported_thinking = entry.get("thinking")
         if reported_thinking and not thinking_caps.get(model_id):
             thinking_caps[model_id] = reported_thinking
     provider.model_context_lengths = lengths
     provider.model_max_output_tokens = outputs
     provider.model_api_capabilities = capabilities
+    provider.model_input_modalities = input_modalities
     provider.model_thinking_caps = thinking_caps
     if filled:
         log.info(

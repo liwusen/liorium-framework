@@ -136,11 +136,17 @@ agent.push("在线人数 42", id="viewers", bucket=Bucket.ENVIRONMENT, timeout=1
 请求发出前读取 VFS 并解析成 provider 原生块，media bytes 不写入 checkpoint、OutputStore 或
 事件帧；ToolMessage 需要额外消息时，该消息只存在于本次请求。
 
-能力边界是显式的：Gemini 原生视频+音频（优先 Files API，失败回退 inline），OpenAI 原生音频
-（WAV/MP3）但不支持视频；其它或未知 provider 默认降级为“不支持原生视频/音频”的文本。
-自定义兼容模型用 `ImageOptions.native_video` / `native_audio` 显式开启；没有 Files API 时受
-`max_request_bytes` 请求体上限约束。文件过期、删除、格式不支持、超出预算或 provider 不支持时，
-保留原文本并插入明确替代提示，回合继续。
+能力边界是显式的：Gemini 原生图片/视频/音频（优先 Files API，失败回退 inline）；OpenAI
+Responses/Anthropic 图片走 Files API，OpenAI 音频（WAV/MP3）走 inline、不支持视频；
+OpenAI 兼容网关（如 `glm-5.3-flash`）按 `/models` 的 `modalities.input` 判定，视频用
+`{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`；音频无能力时降级为
+显式文本。未知 provider 默认仅图片，不按模型名猜能力。
+
+`AgentSpec.media` 按模态配置 `enabled`（关闭后引用仍保存但请求期替换为
+`（图片/视频/音频输入已在配置中关闭）`）、`file_api`、`native`，图片另有 `detail`。
+旧 `images` 字段已删除且加载报错。没有 Files API 或上传失败回退 inline 时受
+`max_request_bytes` 请求体预算兜底；文件过期、删除、签名不符、格式不支持、超出预算或
+provider 不支持时，保留原文本并插入明确替代提示，回合继续。
 
 ## 依赖方向
 

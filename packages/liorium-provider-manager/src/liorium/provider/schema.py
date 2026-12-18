@@ -62,6 +62,8 @@ class ModelProvider(BaseModel):
     format_base_urls: dict[str, str] = Field(default_factory=dict)
     #: 模型 → ``/models`` 上报的格式能力声明（规范化后）
     model_api_capabilities: dict[str, dict] = Field(default_factory=dict)
+    #: 模型 → ``/models`` 上报的输入模态（MIME 字符串列表，如 image/png / video/mp4）
+    model_input_modalities: dict[str, list[str]] = Field(default_factory=dict)
 
     # ── models.dev 目录（持久化缓存，构建模型时无需联网） ──
     #: 匹配到的 models.dev provider id；None = 自动匹配，用户可 pin

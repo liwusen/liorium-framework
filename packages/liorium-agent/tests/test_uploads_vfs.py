@@ -11,7 +11,7 @@ from liorium.agent.runtime.middleware.mm_bridge import MultimodalBridgeMiddlewar
 from liorium.agent.runtime.output_store import OutputStore
 from liorium.agent.runtime.uploads import build_uploads_vfs
 from liorium.core.errors import VfsError
-from liorium.core.types import Image
+from liorium.core.types import Audio, Image, Video
 from liorium.vfs.fs import VirtualFileSystem
 
 TINY_PNG = base64.b64decode(
@@ -55,6 +55,24 @@ async def test_uploads_projection_survives_new_vfs(tmp_path: Path) -> None:
     assert isinstance(content, Image)
     assert content.mime == "image/jpeg"
     assert content.data == TINY_PNG
+
+
+async def test_uploads_projection_reads_video_and_audio(tmp_path: Path) -> None:
+    folder = tmp_path / "uploads" / "m1"
+    folder.mkdir(parents=True)
+    clip = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 16
+    voice = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16
+    (folder / "clip.mp4").write_bytes(clip)
+    (folder / "voice.wav").write_bytes(voice)
+
+    fs = _mounted(tmp_path)
+    video = await fs.read("/uploads/m1/clip.mp4")
+    audio = await fs.read("/uploads/m1/voice.wav")
+
+    assert isinstance(video, Video)
+    assert video.mime == "video/mp4" and video.data == clip
+    assert isinstance(audio, Audio)
+    assert audio.mime == "audio/wav" and audio.data == voice
 
 
 async def test_uploads_projection_ignores_non_images(tmp_path: Path) -> None:

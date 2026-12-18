@@ -448,6 +448,10 @@ class MemoryRealm:
     def prompt_fragment(self) -> str:
         text = (
             "记忆（`memories://`）：\n"
+            "- 读/写/改/删用 `read` / `write` / `edit` / `remove` 操作 `memories://<path>`"
+            "（`memory://` 等价）；目录列举用 `read memories://`，新条目直接 `write`。\n"
+            "- 检索优先 `memory_search`（跨目录关键词+语义）；需要按正则精确查正文时才用 "
+            "`search(pattern, path=\"memories://\")`，它不受 `list_limit` 截断。\n"
             "- 写入前先 `memory_search` 同主题，避免重复；同一事实改已有条目，不要新建近似路径。\n"
             "- 只存长期事实；本轮临时上下文、工具输出、可从文件重读的内容不要写入。\n"
             "- 查实体关系时先用 `memory_graph` 搜索实体，再查邻居或详情。"
@@ -761,9 +765,12 @@ class MemoryRealm:
     def _build_vfs(self) -> VirtualFileSystem:
         """建**空**投影：子节点由 provider 按需查库，不预热整棵树。"""
         fs = VirtualFileSystem(owner_id="memory")
+        # 从祖先（agent://）搜索时剪掉 memories 子树；显式搜 memories:// 仍会进入。
+        fs.root.should_be_included_in_search = False
         fs.root.create_handler = self._create_child
         fs.root.child_provider = self._child
         fs.root.children_provider = self._children
+        fs.root.search_children_provider = self._search_children
         fs.root.meta["path"] = "/"
         return fs
 
@@ -789,6 +796,7 @@ class MemoryRealm:
                 create_handler=self._create_child,
                 child_provider=self._child,
                 children_provider=self._children,
+                search_children_provider=self._search_children,
                 removable=True,
                 remove_handler=self._remove_node,
                 meta={"path": node.path, "tags": list(node.tags)},
@@ -831,6 +839,14 @@ class MemoryRealm:
             return []
         base = str(dir_node.meta.get("path") or "/")
         return [self._node_for(node) for node in store.children(base, limit=self.list_limit)]
+
+    def _search_children(self, dir_node: VfsNode) -> list[VfsNode]:
+        """``search_children_provider``：search/find 遍历时列完整一层（不受 list_limit 截断）。"""
+        store = self._store
+        if store is None:
+            return []
+        base = str(dir_node.meta.get("path") or "/")
+        return [self._node_for(node) for node in store.children(base)]
 
     # -- 写处理器 -------------------------------------------------------
 

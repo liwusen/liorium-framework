@@ -1,6 +1,6 @@
 [project]
 name = "liorium-monitor"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Agent Monitor：单 Agent 的事件流、工具调用与 VFS 文件管理 Web 控制台"
 readme = "README.md"
 requires-python = ">=3.11"

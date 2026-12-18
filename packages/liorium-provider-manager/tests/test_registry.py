@@ -20,6 +20,9 @@ AGENT_STYLE = {
             "models": ["deepseek-v4.1-flash", "glm-5.2"],
             "model_context_lengths": {"deepseek-v4.1-flash": 1_048_576, "glm-5.2": 1_000_000},
             "model_api_formats": {"deepseek-v4.1-flash": "openai_responses"},
+            "model_input_modalities": {
+                "glm-5.2": ["text", "image/png", "video/mp4"],
+            },
             "model_catalog_routes": {
                 "deepseek-v4.1-flash": {
                     "format": "openai_chat",
@@ -70,6 +73,8 @@ def test_catalog_used_when_no_manual_override(tmp_path: Path):
     resolved = registry.resolve("Go::glm-5.2")
     assert resolved.api_format == "openai_chat"
     assert resolved.format_source == "catalog"
+    assert resolved.input_modalities == ("text", "image/png", "video/mp4")
+    assert registry.resolve("Go::deepseek-v4.1-flash").input_modalities == ()
 
 
 def test_resolve_by_model_name_only(tmp_path: Path):

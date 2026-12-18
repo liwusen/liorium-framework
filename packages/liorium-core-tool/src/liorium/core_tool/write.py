@@ -61,6 +61,7 @@ def make_write_tool(runtime: ToolRuntime):
             if resolved.path == "/":
                 return f"错误: {resolved.scheme}:// 路径不能为空"
             try:
+                runtime.ensure_mounted_vfs_scheme(resolved)
                 ack = await runtime.vfs_write_text(resolved.path, text)
             except VfsReadOnlyError as exc:
                 raise VfsReadOnlyError(

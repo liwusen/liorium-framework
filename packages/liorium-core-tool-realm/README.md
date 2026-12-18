@@ -54,9 +54,13 @@ CLI 里等价于 profile 的 `toolsets.default = ["read", "find"]`；profile 里
 3. 都没有 ⇒ 全部核心工具；`job` 自动附带 `wait_for_job`。
 
 其它 `params`：`max_tool_output_chars`（默认 120）。运行时依赖由框架提供：
-`RealmContext.vfs` / `workspace_root` / `artifacts`；独立使用时可以在构造器里传
-`CoreToolRealm(spec, artifacts=...)`。`job` 在子集里时挂 `/jobs`，终态按
-`reminder` 调 `ctx.push`（`auto_major` → `Flag.AUTO`，`environment` → 不开回合）。
+`RealmContext.vfs` / `workspace_root` / `artifacts` / `agent_spec` / `model_input_modalities` / `api_format`；
+独立使用时可以在构造器里传 `CoreToolRealm(spec, artifacts=...)`。
+`prompt_fragment()` 与 `read` 描述按当前模型可用模态动态生成：支持视频时说明
+**视频理解系统（`stream://`）用于长视频和实时视频的预处理（分段、关键帧/拼图、音频分析等），
+`read` 直接读取原始视频可能成本更高**；音频/图片可用时提示直接用 `read` 读取。
+`job` 在子集里时挂 `/jobs`，终态按 `reminder` 调 `ctx.push`（`auto_major` → `Flag.AUTO`，
+`environment` → 不开回合）。
 
 ## 实例作用域
 

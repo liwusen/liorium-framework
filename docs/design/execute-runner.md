@@ -125,12 +125,18 @@ RunnerPool: 每个 language 至多一个常驻 Runner
 
 ## 6. 环回桥
 
-- Python 内核额外注入 `toolMMOutput`：`put` 调 `artifacts.put_image`，把 `artifact://`
-  引用记在本 cell；cell 结束时随 `done` 帧回传，绝不把图片字节塞进 graph state。
+- Python 内核额外注入 `toolMMOutput`：`put(data_base64, mime="")` 在 Python 侧解码并
+  写临时文件到宿主注入的 `LIORIUM_BRIDGE_STAGING`，再调 `artifacts.put_media(path,
+  mime, cleanup=True)`；`putFile(path, mime="")` 解析为绝对路径后调 `put_media(cleanup=False)`。
+  每次成功把 `{"kind","uri"}` 记在本 cell；`done` 帧回传 `tool_mm_refs`（结构化 dict 元组），
+  由 `execute` 合并为 `image_refs` / `video_refs` / `audio_refs`，绝不把媒体字节塞进 graph state。
+- `BridgeServer.start()` 创建独立 staging 目录并通过 `env_overlay()` 注入
+  `LIORIUM_BRIDGE_STAGING`；`aclose()` 清理。
 - `ToolRuntime` 懒启动 `ThreadingHTTPServer`，绑 `127.0.0.1:0`。
 - token：`secrets.token_urlsafe(32)`，只经环境变量交给子进程。
 - 注入：
-  - `LIORIUM_BRIDGE_URL` / `LIORIUM_BRIDGE_TOKEN` / `LIORIUM_BRIDGE_SESSION`
+  - `LIORIUM_BRIDGE_URL` / `LIORIUM_BRIDGE_TOKEN` / `LIORIUM_BRIDGE_SESSION` /
+    `LIORIUM_BRIDGE_STAGING`
   - `PYTHONPATH=<client_dir>:...`
   - `PATH=<launcher_dir>:...`
 - 线协议：`POST /rpc`，`Authorization: Bearer <token>`，
@@ -139,7 +145,7 @@ RunnerPool: 每个 language 至多一个常驻 Runner
 - 方法：
   - `tool.list` / `tool.call`（`execute` 递归拒绝）
   - `vfs.stat|exists|list|find|tree|read_text|read_bytes|write_text|write_bytes|edit_text|mkdir|remove`
-  - `artifacts.get|summary|exists|put|put_image`（`put_image` 校验 base64/大小/签名/MIME）
+  - `artifacts.get|summary|exists|put|put_media`（`put_media` 只传路径，校验普通文件/后缀/签名/MIME/大小；图片 8 MiB、音频 64 MiB、视频 256 MiB；`cleanup=True` 只删 staging 内文件）
   - `harness.info|log|emit|usage|status`
 - VFS 路径只接受 `scheme://`；`file://` / 裸路径报错。
 - 客户端 `liorium_bridge.py` 纯标准库；启动器 `liorium-bridge` 由 `ToolRuntime` 生成到

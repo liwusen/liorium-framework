@@ -73,6 +73,32 @@ async def test_bridge_cannot_see_filtered_out_tool(agent_workspace: Path) -> Non
         await agent.close()
 
 
+async def test_agent_search_and_read_back_artifact_output(agent_workspace: Path) -> None:
+    """工具输出进 OutputStore 后能按 artifacts:// 搜到并读回；agent:// 不混入历史输出。"""
+    agent = LioriumAgent(
+        spec=_spec(agent_workspace),
+        model_factory=make_scripted_factory(["ok"]),
+        realm_factories={"core": lambda spec: CoreToolRealm(spec)},
+        tool_names=("read", "search", "find", "execute"),
+    )
+    await agent.start()
+    try:
+        artifact_id = agent.artifacts.put("first\nneedle in output\n", tool_name="read")
+        await agent.vfs.write("/notes/a.md", Text("needle in notes\n"))
+        search = next(tool for tool in agent.tools if tool.name == "search")
+        read = next(tool for tool in agent.tools if tool.name == "read")
+        explicit = await search.ainvoke({"pattern": "needle", "path": "artifacts://"})
+        assert explicit == f"artifacts://{artifact_id}:2: needle in output"
+        broad = await search.ainvoke({"pattern": "needle", "path": "agent://"})
+        assert broad == "agent://notes/a.md:1: needle in notes"
+        hit = await read.ainvoke({"uri": f"artifact://{artifact_id}:2"})
+        assert hit == "needle in output"
+        mount = await agent.vfs.stat("/artifacts")
+        assert mount is not None and mount.should_be_included_in_search is False
+    finally:
+        await agent.close()
+
+
 TINY_PNG_B64 = (
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGA"
     "hKmMIQAAAABJRU5ErkJggg=="

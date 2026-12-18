@@ -8,9 +8,9 @@
 - 普通结果（``str`` 原样 / ``dict``、``list`` → JSON / 其它 ``str()``）：
   长度 ``<= max_chars`` **且**不含换行 → 原样返回；否则 ``put`` + ``summary``；
 - 多模态结果（``{"kind": "multimodal_tool_result"}``，dict 或 JSON 字符串）：
-  图片写 ``put_multimodal``，返回引用 JSON，文本里只留
-  ``[N 张图片已保存: artifact://<id>]``；已是引用形态（有 ``artifact`` 无
-  ``images``）时不重复存；
+  内联媒体写 ``put_multimodal``（磁盘模式外置到 ``<root>/media/``），返回引用 JSON；
+  已是引用形态（有 ``artifact`` 或 ``image_refs``/``video_refs``/``audio_refs``
+  且无内联媒体）时不重复存；
 - 工具抛异常 → 存错误文本 + ``工具执行出错\n[完整输出: artifact://<id>]``；
 - 包装幂等（``_artifact_wrapped`` 标记），async ``@tool`` 只包 ``_arun``，
   sync ``@tool`` 包 ``_run`` 并让 ``_arun`` 走 ``asyncio.to_thread``。
@@ -60,11 +60,31 @@ def _summarize_result(store: OutputStore, tool_name: str, result: Any, max_chars
             return json.dumps(payload, ensure_ascii=False)
         artifact_id = store.put_multimodal(payload, tool_name=tool_name)
         text = str(payload.get("text") or "")
-        count = len(payload.get("images") or [])
+        counts: list[str] = []
+        image_count = len(payload.get("images") or [])
+        video_count = len(payload.get("videos") or [])
+        audio_count = len(payload.get("audios") or [])
+        for item in payload.get("media") or []:
+            if not isinstance(item, dict):
+                continue
+            kind = str(item.get("kind") or "image")
+            if kind == "image":
+                image_count += 1
+            elif kind == "video":
+                video_count += 1
+            elif kind == "audio":
+                audio_count += 1
+        if image_count:
+            counts.append(f"{image_count} 张图片")
+        if video_count:
+            counts.append(f"{video_count} 段视频")
+        if audio_count:
+            counts.append(f"{audio_count} 段音频")
+        summary = " / ".join(counts) if counts else "0 个媒体"
         return json.dumps(
             {
                 "kind": MULTIMODAL_KIND,
-                "text": f"{text}\n[{count} 张图片已保存: artifact://{artifact_id}]",
+                "text": f"{text}\n[{summary}已保存: artifact://{artifact_id}]",
                 "artifact": artifact_id,
             },
             ensure_ascii=False,

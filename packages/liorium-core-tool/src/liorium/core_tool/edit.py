@@ -102,6 +102,10 @@ def make_edit_tool(runtime: ToolRuntime):
         label = resolved.display
 
         if resolved.is_vfs:
+            try:
+                runtime.ensure_mounted_vfs_scheme(resolved)
+            except VfsError as exc:
+                return f"无法编辑 {label}: {exc}"
             node = await runtime.vfs_stat(resolved.path)
             if node is None:
                 return f"文档不存在: {label}"

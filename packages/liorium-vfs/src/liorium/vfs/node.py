@@ -92,8 +92,23 @@ class VfsNode:
     children_provider: "ChildrenProvider | None" = None
     """目录节点：列出全部子节点（v1.2，懒加载投影用）。见 ``ChildrenProvider``。"""
 
+    search_children_provider: "ChildrenProvider | None" = None
+    """目录节点：``search`` / ``find`` 遍历时使用的完整子节点列表。
+
+    ``children_provider`` 可能按分页/上限裁剪（如 memory 的 ``list_limit``），
+    需要让内容检索覆盖全部节点时在这里提供不分页的版本；普通 ``list()``
+    仍然走 ``children_provider``。为 ``None`` 时回退到 ``children_provider``。
+    """
+
     should_be_included_in_search: bool = True
-    """``search`` / ``find`` 是否包含此节点。realm 状态投影必须置 False（§C6）。"""
+    """``search`` / ``find`` 是否包含此节点。
+
+    - 叶子为 ``False``：从祖先遍历时跳过；把该叶子本身作为搜索根仍会搜它；
+    - 目录/挂载点为 ``False``：从祖先遍历时剪掉整棵子树（它仍可被 ``read``/
+      ``list``）；把该目录显式作为搜索根时进入其子树，由子节点自己的标志决定。
+    - realm 状态投影必须置 False（§C6）；artifact 投影在挂载点置 False、内容节点
+      保持 True，从而只在显式 ``artifacts://`` 搜索时出现。
+    """
 
     writable: bool = True
     """节点自身是否可写（``write`` / ``edit`` 用）。"""
@@ -140,9 +155,17 @@ class VfsNode:
         return self.children_provider is not None
 
     @property
+    def has_search_children_provider(self) -> bool:
+        return self.search_children_provider is not None
+
+    @property
     def is_lazy(self) -> bool:
         """目录是否按需展开（懒加载投影）。"""
-        return self.child_provider is not None or self.children_provider is not None
+        return (
+            self.child_provider is not None
+            or self.children_provider is not None
+            or self.search_children_provider is not None
+        )
 
     @property
     def is_mount_point(self) -> bool:

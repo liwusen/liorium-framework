@@ -5,6 +5,9 @@
 - 只搜 **Text** 内容：VFS 里 ``content_to_text`` 返回 None 的节点（``Image`` /
   ``Binary`` / 投影节点）直接跳过；真实文件用 ``sniff.sniff_text`` 判类型，
   UTF-16 / GB18030 这类本地编码的文本照样能搜到，判不出来的才按二进制跳过；
+- VFS 搜索遵守 ``should_be_included_in_search``：从祖先遍历时目录剪枝；显式把
+  ``artifacts://`` / ``memories://`` / 某个被标记节点作为根时仍进入；懒投影用
+  ``search_children_provider`` 完整遍历；
 - 行号风格与 ``read`` 一致：``行号:内容`` 的**绝对行号**（首行 1），
   这里组合成 ``path:line: text``，模型可以直接拿它去 ``read("path:N-M")``；
 - 每个输入都先过 ``uri.parse``：裸路径 = 真实文件系统，``<scheme>://`` = VFS；
@@ -102,29 +105,45 @@ async def _collect_fs_hits(
     return hits
 
 
-async def _collect_vfs_hits(
-    runtime: ToolRuntime, regex: re.Pattern[str], root: ResolvedPath, max_results: int
-) -> list[str]:
-    entries = await runtime.vfs.walk(normalize_vfs_path(root.path))
-    hits: list[str] = []
+async def collect_vfs_hits(
+    runtime: ToolRuntime,
+    regex: re.Pattern[str],
+    root: ResolvedPath,
+    max_results: int,
+) -> list[tuple[str, int, str]]:
+    """VFS 内容命中：返回 ``(vfs_path, line_no, line_text)``。
+
+    - 从祖先遍历时跳过 ``should_be_included_in_search=False`` 的节点（目录剪枝）；
+    - 显式给出的根始终进入（``artifacts://`` / ``memories://`` 就这样可搜）；
+    - ``for_search=True`` 让 memory 等懒投影用完整子节点列表，不受 ``list_limit`` 截断。
+    """
+    base = normalize_vfs_path(root.path)
+    entries = await runtime.vfs.walk(base, prune_hidden=True, for_search=True)
+    hits: list[tuple[str, int, str]] = []
     for vfs_path, node in entries:
         if node.is_directory:
-            continue
-        # 投影节点（realm 状态）不参与搜索：双保险见计划 §4.5 / §C6
-        if not node.should_be_included_in_search:
             continue
         content = await runtime.vfs.read(vfs_path)
         text = content_to_text(content) if content is not None else None
         if text is None:
             continue
-        display = vfs_display(vfs_path, root.scheme)
         for line_no, line in enumerate(text.split("\n"), 1):
             if not regex.search(line):
                 continue
-            hits.append(f"{display}:{line_no}: {line.strip()[:_MAX_LINE_CHARS]}")
+            hits.append((vfs_path, line_no, line.strip()[:_MAX_LINE_CHARS]))
             if len(hits) > max_results:
                 return hits
     return hits
+
+
+async def _collect_vfs_hits(
+    runtime: ToolRuntime, regex: re.Pattern[str], root: ResolvedPath, max_results: int
+) -> list[str]:
+    records = await collect_vfs_hits(runtime, regex, root, max_results)
+    return [
+        f"{vfs_display(vfs_path, root.scheme)}:{line_no}: {line}"
+        for vfs_path, line_no, line in records
+    ]
 
 
 def make_search_tool(runtime: ToolRuntime):
@@ -140,13 +159,17 @@ def make_search_tool(runtime: ToolRuntime):
         """按正则搜索文件内容，返回 `路径:行号: 命中行`。
 
         何时用：知道要查什么字/正则，但不知道在哪个文件里（找函数定义、报错文本、
-        配置项）。只知道文件名用 find；只想看某个已知文件用 read。
+        配置项、历史工具输出）。只知道文件名用 find；只想看某个已知文件用 read。
 
         语义：
         - `pattern` 是 Python 正则；要当普通字符串搜时先 re.escape（比如含 `.` `(` 时）。
         - `path`（别名 `root`）为空 = 搜 Agent 工作区；裸路径 = 真实文件系统；
           `<scheme>://` = 虚拟文件系统（例如 `agent://`、`skills://demo`）。
-        - 只搜文本：二进制文件、图片节点、realm 投影节点都会跳过；隐藏文件/目录也跳过。
+        - 搜索范围：`agent://` 会跳过状态投影与 `/artifacts`、`/memories` 子树（避免旧
+          输出/懒投影淹没真实文件）；把 `artifacts://`（工具输出）或 `memories://`
+          （记忆，完整遍历不走 list_limit）显式作为 `path` 可以搜索它们。`memory://`、
+          `skill://` 等单数别名与复数等价。
+        - 只搜文本：二进制文件、图片节点会跳过；隐藏文件/目录也跳过。
         - 行号是文件里的绝对行号，可直接拼成 `路径:行号-行号` 交给 read 看上下文。
         - 最多返回 max_results 条，超出会在末尾提示截断——缩小根目录或正则更精确。
 
@@ -185,4 +208,4 @@ def make_search_tool(runtime: ToolRuntime):
     return search
 
 
-__all__ = ["make_search_tool"]
+__all__ = ["collect_vfs_hits", "make_search_tool"]

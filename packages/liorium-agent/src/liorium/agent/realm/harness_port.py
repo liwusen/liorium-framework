@@ -66,6 +66,8 @@ class AgentHarnessPort:
 
     def info(self) -> Mapping[str, Any]:
         agent = self._agent
+        vfs = getattr(agent, "vfs", None)
+        mounts = sorted(str(prefix) for prefix in vfs.mounts) if vfs is not None else []
         return {
             "agent_id": agent.spec.id,
             "thread_id": agent.thread_id,
@@ -74,6 +76,7 @@ class AgentHarnessPort:
             "model": agent.spec.model,
             "api_format": agent.api_format or "",
             "realms": [item.id for item in agent.realms.status()],
+            "mounts": mounts,
             "bridge_version": 1,
         }
 

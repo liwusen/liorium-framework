@@ -1,6 +1,6 @@
 [project]
 name = "liorium"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium：可嵌入的 LLM Agent 框架 —— 一个发行版内含 core / vfs / realm_base / core_tool / core_tool_realm / agent / memory / skills / mcp / todo_realm / trigger_realm / provider / profile / cli / frontend / pool / frontend_wechat / gateway / nimble / processor / speech / video / avatar_interact / monitor 全部 26 个模块"
 readme = "README.md"
 requires-python = ">=3.11"

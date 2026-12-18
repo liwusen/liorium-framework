@@ -1,6 +1,6 @@
 [project]
 name = "liorium-deepseek-websearch"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium DeepSeek 网页搜索能力包：Search / Fetch 两个工具装成 deepseekSearch realm"
 readme = "README.md"
 requires-python = ">=3.11"

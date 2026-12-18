@@ -1,6 +1,6 @@
 [project]
 name = "liorium-gateway"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Gateway：从 pool.json 启动一片 Agent 森林的命令行外壳"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -15,7 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, Union
 
 # ---------------------------------------------------------------------------
-# VFS 内容（封闭三元联合）
+# VFS 内容（封闭五元联合）
 # ---------------------------------------------------------------------------
 
 
@@ -37,9 +37,8 @@ class Text:
 class Image:
     """图片节点内容。
 
-    ``read`` 对它走多模态路径：图片写入 OutputStore，文本里只留
-    ``artifacts://<id>`` 引用，由 mm_bridge 在请求期还原成 image block。
-    **绝不内联 base64**（一张截图 ≈ 250 万 token）。
+    ``read`` 对它走多模态路径：文本里只留引用，由 mm_bridge 在请求期还原成
+    image block。**绝不内联 base64**（一张截图 ≈ 250 万 token）。
     """
 
     data: bytes
@@ -54,10 +53,40 @@ class Image:
 
 
 @dataclass(frozen=True, slots=True)
-class Binary:
-    """二进制节点内容（非图片）。
+class Video:
+    """视频节点内容；字节只在 VFS / 磁盘，不随历史内联。"""
 
-    ``read`` 只产出文本说明（类型 + 大小 + ``artifacts://`` 引用），不内联。
+    data: bytes
+    mime: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, (bytes, bytearray, memoryview)):
+            raise TypeError("Video.data 必须是 bytes")
+        if not self.mime:
+            raise ValueError("Video.mime 不能为空")
+        object.__setattr__(self, "data", bytes(self.data))
+
+
+@dataclass(frozen=True, slots=True)
+class Audio:
+    """音频节点内容；字节只在 VFS / 磁盘，不随历史内联。"""
+
+    data: bytes
+    mime: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.data, (bytes, bytearray, memoryview)):
+            raise TypeError("Audio.data 必须是 bytes")
+        if not self.mime:
+            raise ValueError("Audio.mime 不能为空")
+        object.__setattr__(self, "data", bytes(self.data))
+
+
+@dataclass(frozen=True, slots=True)
+class Binary:
+    """二进制节点内容（非媒体，或未知媒体）。
+
+    ``read`` 只产出文本说明（类型 + 大小 + 引用），不内联。
     """
 
     data: bytes
@@ -71,7 +100,7 @@ class Binary:
         object.__setattr__(self, "data", bytes(self.data))
 
 
-VfsContent = Union[Text, Image, Binary]
+VfsContent = Union[Text, Image, Video, Audio, Binary]
 """VFS 节点内容的封闭联合。新增成员即为破坏性变更（计划 §4.5）。"""
 
 
@@ -89,12 +118,16 @@ def content_size(content: VfsContent) -> int:
     return len(content.data)
 
 
-def content_kind(content: VfsContent) -> Literal["text", "image", "binary"]:
+def content_kind(content: VfsContent) -> Literal["text", "image", "video", "audio", "binary"]:
     """内容类型的稳定标签（日志/审计用，勿改）。"""
     if isinstance(content, Text):
         return "text"
     if isinstance(content, Image):
         return "image"
+    if isinstance(content, Video):
+        return "video"
+    if isinstance(content, Audio):
+        return "audio"
     return "binary"
 
 

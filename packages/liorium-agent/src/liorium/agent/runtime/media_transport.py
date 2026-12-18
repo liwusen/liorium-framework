@@ -1,15 +1,16 @@
-"""provider 图片 Files API 适配：同一张图只上传一次，请求里只放引用。
+"""Provider 媒体 Files API 适配：同一媒体只上传一次，请求里只放引用。
 
-支持范围（由各 provider 的实际 API 决定，不能假定 OpenAI 兼容网关都实现）：
+支持范围（由各 provider 的实际 API 决定，按模态独立判断）：
 
-- OpenAI Responses：``files.create(..., purpose="vision")`` → ``input_image.file_id``
-- Anthropic Messages：``files.upload()`` → ``image.source.file_id``
-- Google Gemini：``client.aio.files.upload()`` → ``file_data.file_uri``
-- OpenAI Chat Completions：**没有图片 file_id**，返回 ``None`` 走 inline
-- 未知 / 兼容网关：探测失败返回 ``None`` 走 inline
+- OpenAI Responses：``files.create(..., purpose="vision")`` → ``input_image.file_id``（仅图片）
+- Anthropic Messages：``files.upload()`` → ``image.source.file_id``（仅图片）
+- Google Gemini：``client.aio.files.upload()`` → ``file_data.file_uri``（图片/视频/音频）
+- OpenAI Chat Completions：没有 Files API，返回 ``None`` 走 inline
+- 未知 / 兼容网关：返回 ``None`` 走 inline
 
-缓存只保存 ``sha256 -> file_id/uri``，绝不保存图片 bytes；缓存按 provider
-namespace 隔离，避免把 A 网关的 file_id 发给 B。
+缓存只保存 ``(namespace, kind, mime, sha256) -> file_id/uri``，绝不保存媒体 bytes；
+缓存按 provider namespace 隔离，避免把 A 网关的 file_id 发给 B，也避免同字节
+跨模态 / 跨 MIME 串用。
 """
 
 from __future__ import annotations
@@ -25,10 +26,11 @@ from pathlib import Path
 from typing import Any
 
 from liorium.core.log import get_logger
+from liorium.core.media import MediaKind, extension_for_mime, normalize_mime
 
-from ..spec import ImageOptions
+from ..spec import MediaOptions
 
-log = get_logger("liorium.agent.images")
+log = get_logger("liorium.agent.media")
 
 _OPENAI_PURPOSES = ("vision", "user_data")
 _ANTHROPIC_TTL_SECONDS = 7 * 24 * 3600
@@ -39,24 +41,7 @@ _GEMINI_POLL_INTERVAL_SECONDS = 1.0
 
 
 def _extension(mime: str) -> str:
-    normalized = (mime or "").partition(";")[0].strip().lower()
-    known = {
-        "image/png": "png",
-        "image/jpeg": "jpg",
-        "image/webp": "webp",
-        "image/gif": "gif",
-        "video/mp4": "mp4",
-        "video/webm": "webm",
-        "video/quicktime": "mov",
-        "audio/wav": "wav",
-        "audio/x-wav": "wav",
-        "audio/mpeg": "mp3",
-        "audio/mp3": "mp3",
-        "audio/ogg": "ogg",
-    }
-    if normalized in known:
-        return known[normalized]
-    return "png" if normalized.startswith("image/") else "bin"
+    return extension_for_mime(mime)
 
 
 def _file_state(file: Any) -> str:
@@ -72,7 +57,7 @@ class _CacheEntry:
 
 
 class _FileCache:
-    """``sha256 -> provider file id`` 的磁盘缓存；只存 id，不存图片。"""
+    """``(kind, mime, sha256) -> provider file id`` 的磁盘缓存；只存 id，不存媒体。"""
 
     def __init__(self, path: Path | None, namespace: str) -> None:
         self.path = Path(path) if path is not None else None
@@ -81,8 +66,8 @@ class _FileCache:
         self._loaded = False
         self._lock = asyncio.Lock()
 
-    def _key(self, digest: str) -> str:
-        return f"{self.namespace}:{digest}"
+    def _key(self, digest: str, kind: str, mime: str) -> str:
+        return f"{self.namespace}:{kind}:{normalize_mime(mime)}:{digest}"
 
     def _load(self) -> None:
         if self._loaded or self.path is None or not self.path.is_file():
@@ -122,48 +107,65 @@ class _FileCache:
         except OSError:
             pass
 
-    async def get(self, digest: str) -> str | None:
+    async def get(self, digest: str, kind: str, mime: str) -> str | None:
         async with self._lock:
             self._load()
-            entry = self._entries.get(self._key(digest))
+            key = self._key(digest, kind, mime)
+            entry = self._entries.get(key)
             if entry is None:
                 return None
             if entry.expires_at and entry.expires_at <= time.time():
-                self._entries.pop(self._key(digest), None)
+                self._entries.pop(key, None)
                 self._flush()
                 return None
             return entry.value
 
-    async def put(self, digest: str, value: str, *, ttl_seconds: float) -> None:
+    async def put(
+        self,
+        digest: str,
+        value: str,
+        *,
+        kind: str,
+        mime: str,
+        ttl_seconds: float,
+    ) -> None:
         async with self._lock:
             self._load()
-            self._entries[self._key(digest)] = _CacheEntry(
+            key = self._key(digest, kind, mime)
+            self._entries[key] = _CacheEntry(
                 value, time.time() + max(1.0, float(ttl_seconds))
             )
             self._flush()
 
 
-class ImageTransport:
-    """File API 传输基类；``resolve()`` 返回 provider 原生图片块或 ``None``。"""
+class MediaTransport:
+    """File API 传输基类；``resolve(kind=...)`` 返回 provider 原生块或 ``None``。"""
+
+    supported_kinds: tuple[MediaKind, ...] = ()
 
     def __init__(
         self,
         *,
-        options: ImageOptions,
+        options: MediaOptions,
         cache_path: Path | None,
         namespace: str,
     ) -> None:
         self.options = options
         self.cache = _FileCache(cache_path, namespace)
 
+    def supports(self, kind: str) -> bool:
+        return kind in self.supported_kinds
+
     async def resolve(
-        self, data: bytes, mime: str, *, uri: str = ""
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
     ) -> dict[str, Any] | None:
         raise NotImplementedError
 
 
-class OpenAIResponsesTransport(ImageTransport):
-    """OpenAI Responses：``input_image.file_id``。"""
+class OpenAIResponsesTransport(MediaTransport):
+    """OpenAI Responses：``input_image.file_id``（仅图片）。"""
+
+    supported_kinds = ("image",)
 
     def __init__(self, client: Any, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -171,12 +173,13 @@ class OpenAIResponsesTransport(ImageTransport):
         self.disabled = False
 
     async def resolve(
-        self, data: bytes, mime: str, *, uri: str = ""
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
     ) -> dict[str, Any] | None:
-        if self.disabled or self.client is None:
+        if kind != "image" or self.disabled or self.client is None:
             return None
+        normalized = normalize_mime(mime)
         digest = hashlib.sha256(data).hexdigest()
-        cached = await self.cache.get(digest)
+        cached = await self.cache.get(digest, kind, normalized)
         if cached is None:
             uploaded: Any = None
             last_error: Exception | None = None
@@ -184,9 +187,9 @@ class OpenAIResponsesTransport(ImageTransport):
                 try:
                     uploaded = await self.client.files.create(
                         file=(
-                            f"{digest[:16]}.{_extension(mime)}",
+                            f"{digest[:16]}.{_extension(normalized)}",
                             bytes(data),
-                            mime,
+                            normalized,
                         ),
                         purpose=purpose,
                     )
@@ -205,17 +208,23 @@ class OpenAIResponsesTransport(ImageTransport):
                 self.disabled = True
                 return None
             await self.cache.put(
-                digest, cached, ttl_seconds=_OPENAI_CACHE_TTL_SECONDS
+                digest,
+                cached,
+                kind=kind,
+                mime=normalized,
+                ttl_seconds=_OPENAI_CACHE_TTL_SECONDS,
             )
         return {
             "type": "input_image",
             "file_id": cached,
-            "detail": self.options.detail,
+            "detail": self.options.image.detail,
         }
 
 
-class AnthropicFileTransport(ImageTransport):
-    """Anthropic Messages：``image.source.file_id``。"""
+class AnthropicFileTransport(MediaTransport):
+    """Anthropic Messages：``image.source.file_id``（仅图片）。"""
+
+    supported_kinds = ("image",)
 
     def __init__(self, client: Any, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -223,19 +232,20 @@ class AnthropicFileTransport(ImageTransport):
         self.disabled = False
 
     async def resolve(
-        self, data: bytes, mime: str, *, uri: str = ""
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
     ) -> dict[str, Any] | None:
-        if self.disabled or self.client is None:
+        if kind != "image" or self.disabled or self.client is None:
             return None
+        normalized = normalize_mime(mime)
         digest = hashlib.sha256(data).hexdigest()
-        cached = await self.cache.get(digest)
+        cached = await self.cache.get(digest, kind, normalized)
         if cached is None:
             try:
                 uploaded = await self.client.files.upload(
                     file=(
-                        f"{digest[:16]}.{_extension(mime)}",
+                        f"{digest[:16]}.{_extension(normalized)}",
                         bytes(data),
-                        mime,
+                        normalized,
                     ),
                     expires_in_seconds=_ANTHROPIC_TTL_SECONDS,
                 )
@@ -251,13 +261,19 @@ class AnthropicFileTransport(ImageTransport):
                 self.disabled = True
                 return None
             await self.cache.put(
-                digest, cached, ttl_seconds=_ANTHROPIC_TTL_SECONDS - 60
+                digest,
+                cached,
+                kind=kind,
+                mime=normalized,
+                ttl_seconds=_ANTHROPIC_TTL_SECONDS - 60,
             )
         return {"type": "image", "file_id": cached}
 
 
-class GeminiFileTransport(ImageTransport):
-    """Google Gemini：``file_data.file_uri``（LangChain 的 ``file`` 块）。"""
+class GeminiFileTransport(MediaTransport):
+    """Google Gemini：``file_data.file_uri``（图片 / 视频 / 音频）。"""
+
+    supported_kinds = ("image", "video", "audio")
 
     def __init__(self, client: Any, **kwargs: Any) -> None:
         super().__init__(**kwargs)
@@ -265,19 +281,20 @@ class GeminiFileTransport(ImageTransport):
         self.disabled = False
 
     async def resolve(
-        self, data: bytes, mime: str, *, uri: str = ""
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
     ) -> dict[str, Any] | None:
-        if self.disabled or self.client is None:
+        if not self.supports(kind) or self.disabled or self.client is None:
             return None
+        normalized = normalize_mime(mime)
         digest = hashlib.sha256(data).hexdigest()
-        cached = await self.cache.get(digest)
+        cached = await self.cache.get(digest, kind, normalized)
         if cached is None:
             try:
                 uploaded = await self.client.aio.files.upload(
                     file=io.BytesIO(bytes(data)),
                     config={
-                        "mime_type": mime,
-                        "display_name": f"{digest[:16]}.{_extension(mime)}",
+                        "mime_type": normalized,
+                        "display_name": f"{digest[:16]}.{_extension(normalized)}",
                     },
                 )
             except Exception as exc:  # noqa: BLE001 - 不支持 Files 时回退 inline
@@ -287,7 +304,7 @@ class GeminiFileTransport(ImageTransport):
                     type(exc).__name__,
                 )
                 return None
-            if mime.partition(";")[0].strip().lower().startswith("video/"):
+            if normalized.startswith("video/"):
                 try:
                     uploaded = await self._wait_until_active(uploaded)
                 except Exception as exc:  # noqa: BLE001 - FAILED / 超时回退 inline + 预算
@@ -298,9 +315,13 @@ class GeminiFileTransport(ImageTransport):
                 self.disabled = True
                 return None
             await self.cache.put(
-                digest, cached, ttl_seconds=_GEMINI_TTL_SECONDS
+                digest,
+                cached,
+                kind=kind,
+                mime=normalized,
+                ttl_seconds=_GEMINI_TTL_SECONDS,
             )
-        return {"type": "file", "file_id": cached, "mime_type": mime}
+        return {"type": "file", "file_id": cached, "mime_type": normalized}
 
     async def _wait_until_active(self, uploaded: Any) -> Any:
         """视频处理完成前不能发送 file_uri；只轮询元数据，不重传字节。"""
@@ -321,27 +342,36 @@ class GeminiFileTransport(ImageTransport):
             current = await self.client.aio.files.get(name=name)
 
 
-def build_image_transport(
+def build_media_transport(
     model: Any,
-    options: ImageOptions,
+    options: MediaOptions,
     *,
     cache_path: Path | None,
     api_format: str | None = None,
-) -> ImageTransport | None:
-    """按模型实际类型/路由创建 File API transport；不支持时返回 ``None``。"""
-    if not options.file_api:
-        return None
+) -> MediaTransport | None:
+    """按模型实际类型/路由创建 File API transport；不支持的格式返回 ``None``。
+
+    各模态的 ``media.<kind>.file_api`` 由 ``mm_bridge`` 在请求期逐项判断。
+    """
     fmt = (api_format or "").strip()
     model_type = type(model).__name__
     if not fmt:
         if model_type == "ChatOpenAI":
-            fmt = "openai_responses" if bool(getattr(model, "use_responses_api", False)) else "openai_chat"
+            fmt = (
+                "openai_responses"
+                if bool(getattr(model, "use_responses_api", False))
+                else "openai_chat"
+            )
         elif model_type == "ChatAnthropic":
             fmt = "anthropic_messages"
         elif model_type == "ChatGoogleGenerativeAI":
             fmt = "google_gemini"
 
-    namespace = str(getattr(getattr(model, "root_async_client", None), "base_url", "") or fmt or model_type)
+    namespace = str(
+        getattr(getattr(model, "root_async_client", None), "base_url", "")
+        or fmt
+        or model_type
+    )
     common = {"options": options, "cache_path": cache_path, "namespace": namespace}
 
     try:
@@ -362,7 +392,7 @@ def build_image_transport(
 __all__ = [
     "AnthropicFileTransport",
     "GeminiFileTransport",
-    "ImageTransport",
+    "MediaTransport",
     "OpenAIResponsesTransport",
-    "build_image_transport",
+    "build_media_transport",
 ]

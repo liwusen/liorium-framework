@@ -135,6 +135,15 @@ class VfsProxy:
             },
         )
 
+    def search(
+        self, pattern: str, path: str = "agent://", *, max_results: int = 50
+    ) -> Any:
+        """按正则搜索 VFS 文本；返回 ``{hits:[{path, display, line, text}], truncated, ...}``。"""
+        return _rpc(
+            "vfs.search",
+            {"path": path, "pattern": pattern, "max_results": int(max_results)},
+        )
+
     def tree(self, path: str = "agent://", max_depth: int = 3) -> Any:
         return _rpc("vfs.tree", {"path": path, "max_depth": max_depth})
 
@@ -207,6 +216,10 @@ class ModuleProxy:
 
 
 class ArtifactsProxy:
+    def list(self) -> Any:
+        """列出已有 artifact 的元数据（不含正文）。"""
+        return _rpc("artifacts.list")
+
     def get(self, artifact_id: str) -> Any:
         return _rpc("artifacts.get", {"id": artifact_id})
 
@@ -228,10 +241,12 @@ class ArtifactsProxy:
             {"text": text, "tool_name": tool_name, "metadata": dict(metadata or {})},
         )
 
-    def put_image(self, image_base64: str, *, mime: str = "") -> Any:
+    def put_media(
+        self, path: str, *, mime: str = "", cleanup: bool = False
+    ) -> Any:
         return _rpc(
-            "artifacts.put_image",
-            {"image_base64": image_base64, "mime": mime},
+            "artifacts.put_media",
+            {"path": str(path), "mime": str(mime or ""), "cleanup": bool(cleanup)},
         )
 
 
@@ -313,6 +328,10 @@ def _build_parser() -> argparse.ArgumentParser:
     find.add_argument("pattern")
     find.add_argument("path", nargs="?", default="agent://")
     find.add_argument("--include-projected", action="store_true")
+    search = vfs_sub.add_parser("search")
+    search.add_argument("pattern")
+    search.add_argument("path", nargs="?", default="agent://")
+    search.add_argument("--max-results", type=int, default=50)
     tree = vfs_sub.add_parser("tree")
     tree.add_argument("path", nargs="?", default="agent://")
     tree.add_argument("--max-depth", type=int, default=3)
@@ -333,6 +352,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     art = sub.add_parser("artifacts", help="artifact 存储")
     art_sub = art.add_subparsers(dest="artifacts_command", required=True)
+    art_sub.add_parser("list")
     for name in ("get", "summary", "exists"):
         item = art_sub.add_parser(name)
         item.add_argument("id")
@@ -340,6 +360,10 @@ def _build_parser() -> argparse.ArgumentParser:
     put.add_argument("text")
     put.add_argument("--tool-name", default="bridge")
     put.add_argument("--metadata", default="{}")
+    put_media = art_sub.add_parser("put-media")
+    put_media.add_argument("path")
+    put_media.add_argument("--mime", default="")
+    put_media.add_argument("--cleanup", action="store_true")
 
     harness_p = sub.add_parser("harness", help="Agent 信息 / 事件 / 用量")
     harness_sub = harness_p.add_subparsers(dest="harness_command", required=True)
@@ -383,6 +407,13 @@ def main(argv: list[str] | None = None) -> int:
                     include_projected=args.include_projected,
                 ):
                     print(item["display"])
+            elif command == "search":
+                payload = vfs.search(args.pattern, args.path, max_results=args.max_results)
+                hits = payload.get("hits", []) if isinstance(payload, dict) else payload
+                for item in hits:
+                    print(f"{item['display']}:{item['line']}: {item['text']}")
+                if isinstance(payload, dict) and payload.get("truncated"):
+                    print(f"[已达到上限 {args.max_results} 条，结果被截断]")
             elif command == "tree":
                 for item in vfs.tree(args.path, args.max_depth):
                     print(item["display"])
@@ -411,7 +442,13 @@ def main(argv: list[str] | None = None) -> int:
                 _print(vfs.remove(args.path, recursive=args.recursive), as_json=args.json)
         elif args.command == "artifacts":
             command = args.artifacts_command
-            if command == "get":
+            if command == "list":
+                for item in artifacts.list():
+                    print(
+                        f"{item['uri']}\t{item.get('tool_name', '')}\t"
+                        f"{item.get('content_type', '')}\t{item.get('size', 0)}"
+                    )
+            elif command == "get":
                 payload = artifacts.get(args.id)
                 print(payload.get("content", "") if isinstance(payload, dict) else payload)
             elif command == "summary":
@@ -426,6 +463,13 @@ def main(argv: list[str] | None = None) -> int:
                         tool_name=args.tool_name,
                         metadata=_load_json(args.metadata),
                     )
+                )
+            elif command == "put-media":
+                _print(
+                    artifacts.put_media(
+                        args.path, mime=args.mime, cleanup=args.cleanup
+                    ),
+                    as_json=True,
                 )
         elif args.command == "harness":
             command = args.harness_command

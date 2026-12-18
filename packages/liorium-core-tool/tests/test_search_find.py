@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from liorium.core.types import Text
 from liorium.vfs import VirtualFileSystem
+from liorium.vfs.node import VfsNode
 
 
 @pytest.fixture
@@ -199,3 +201,56 @@ async def test_search_finds_utf16_text(search_tool, workspace: Path) -> None:
     (workspace / "utf16.log").write_bytes("TOKEN 在这里\n".encode("utf-16"))
     output = await search_tool.ainvoke({"pattern": "TOKEN"})
     assert "utf16.log:1:" in output
+
+
+async def _mount_artifacts(vfs: VirtualFileSystem) -> None:
+    projection = VirtualFileSystem(owner_id="artifacts")
+    projection.root.should_be_included_in_search = False
+    projection.root.add_child(
+        VfsNode(name="read_1", provider=lambda _n: Text("first\nneedle here\n"))
+    )
+    projection.root.add_child(
+        VfsNode(name="shell_2", provider=lambda _n: Text("other\nneedle again\n"))
+    )
+    vfs.mount_vfs("/artifacts", projection, readonly=True)
+
+
+async def test_search_artifacts_explicit_but_pruned_from_agent(
+    search_tool, find_tool, vfs: VirtualFileSystem
+) -> None:
+    await _mount_artifacts(vfs)
+    explicit = await search_tool.ainvoke({"pattern": "needle", "path": "artifacts://"})
+    assert explicit.split("\n") == [
+        "artifacts://read_1:2: needle here",
+        "artifacts://shell_2:2: needle again",
+    ]
+    # 单数别名与挂载点等价（含 display 不重复挂载段）
+    alias = await search_tool.ainvoke({"pattern": "needle", "path": "artifact://read_1"})
+    assert alias == "artifact://read_1:2: needle here"
+    # agent:// 全树搜索不混入历史 artifact；显式根可列出
+    assert await search_tool.ainvoke({"pattern": "needle", "path": "agent://"}) == "未找到匹配: needle"
+    listed = await find_tool.ainvoke({"pattern": "*", "root": "artifacts://"})
+    assert listed.split("\n") == ["artifacts://read_1", "artifacts://shell_2"]
+    assert "artifacts" not in await find_tool.ainvoke({"pattern": "*", "root": "agent://"})
+
+
+async def test_search_uses_full_children_for_lazy_projection(
+    search_tool, vfs: VirtualFileSystem
+) -> None:
+    """search_children_provider 让 search 覆盖被 list_limit 裁掉的懒加载节点。"""
+
+    def _child(_node: VfsNode, name: str) -> VfsNode | None:
+        if name not in {"f0", "f1"}:
+            return None
+        return VfsNode(name=name, provider=lambda _n, n=name: Text(f"needle {n}"))
+
+    projection = VirtualFileSystem(owner_id="lazy")
+    projection.root.should_be_included_in_search = False
+    projection.root.child_provider = _child
+    projection.root.children_provider = lambda _n: [_child(_n, "f0")]  # 普通列举被上限截断
+    projection.root.search_children_provider = lambda _n: [
+        item for item in (_child(_n, "f0"), _child(_n, "f1")) if item is not None
+    ]
+    vfs.mount_vfs("/lazy", projection, readonly=True)
+    output = await search_tool.ainvoke({"pattern": "needle", "path": "lazy://"})
+    assert output.split("\n") == ["lazy://f0:1: needle f0", "lazy://f1:1: needle f1"]

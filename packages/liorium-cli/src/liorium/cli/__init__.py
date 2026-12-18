@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Sequence
 
-__version__ = "0.3.0"
+__version__ = "1.0.0-rc.1"
 
 
 def main(argv: Sequence[str] | None = None) -> int:

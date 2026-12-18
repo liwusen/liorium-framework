@@ -175,13 +175,24 @@ def test_multimodal_roundtrip_in_memory() -> None:
     assert artifact.output_id == "read_1"
     assert artifact.content_type == "multimodal"
     assert artifact.content == "截图"
-    assert artifact.image_count == 2
-    assert artifact.metadata["image_count"] == 2
-    assert artifact.images[0] == {"data": PNG_BYTES, "mime": "image/png"}
-    assert artifact.images[1] == {"data": JPEG_BYTES, "mime": "image/jpeg"}
-    assert artifact.content_base64 == base64.b64encode(PNG_BYTES).decode("ascii")
-    assert artifact.mime_type == "image/png"
-    assert store.summary(artifact_id) == "[截图 — 2张图片: artifact://read_1]"
+    assert artifact.media_count == 2
+    assert artifact.metadata["media_count"] == 2
+    assert artifact.media[0] == {
+        "kind": "image",
+        "data": PNG_BYTES,
+        "mime": "image/png",
+        "bytes": len(PNG_BYTES),
+    }
+    assert artifact.media[1] == {
+        "kind": "image",
+        "data": JPEG_BYTES,
+        "mime": "image/jpeg",
+        "bytes": len(JPEG_BYTES),
+    }
+    assert not hasattr(artifact, "images")
+    assert not hasattr(artifact, "content_base64")
+    assert not hasattr(artifact, "mime_type")
+    assert store.summary(artifact_id) == "[图片: artifact://read_1]"
 
 
 def test_multimodal_default_description_when_text_empty() -> None:
@@ -190,8 +201,8 @@ def test_multimodal_default_description_when_text_empty() -> None:
     artifact = store.get(artifact_id)
 
     assert artifact is not None
-    assert artifact.mime_type == "image/png"
-    assert store.summary(artifact_id) == "[图片输出 — 1张图片: artifact://read_1]"
+    assert artifact.media[0]["mime"] == "image/png"
+    assert store.summary(artifact_id) == "[图片: artifact://read_1]"
 
 
 def test_multimodal_accepts_data_url_images() -> None:
@@ -204,8 +215,8 @@ def test_multimodal_accepts_data_url_images() -> None:
     artifact = store.get(artifact_id)
 
     assert artifact is not None
-    assert artifact.images[0]["data"] == PNG_BYTES
-    assert artifact.images[0]["mime"] == "image/png"
+    assert artifact.media[0]["data"] == PNG_BYTES
+    assert artifact.media[0]["mime"] == "image/png"
 
 
 def test_multimodal_skips_unusable_images() -> None:
@@ -217,8 +228,8 @@ def test_multimodal_skips_unusable_images() -> None:
     artifact = store.get(artifact_id)
 
     assert artifact is not None
-    assert artifact.image_count == 0
-    assert artifact.metadata["image_count"] == 0
+    assert artifact.media_count == 0
+    assert artifact.metadata["media_count"] == 0
 
 
 # ── 重置 / 持久化 ────────────────────────────────────────────────────────
@@ -244,6 +255,20 @@ def test_persistence_roundtrip(tmp_path: Path) -> None:
     )
 
     assert (tmp_path / "artifact.json").is_file()
+    media_file = tmp_path / "media" / f"{image_id}.png"
+    assert media_file.is_file()
+    payload = json.loads((tmp_path / "artifact.json").read_text(encoding="utf-8"))
+    image_record = next(a for a in payload["artifacts"] if a["output_id"] == image_id)
+    assert "images" not in image_record
+    assert "base64" not in json.dumps(image_record)
+    assert image_record["media"] == [
+        {
+            "kind": "image",
+            "mime": "image/png",
+            "bytes": len(PNG_BYTES),
+            "file": f"media/{image_id}.png",
+        }
+    ]
 
     reopened = OutputStore(root=tmp_path)
     assert reopened.exists(text_id) and reopened.exists(image_id)
@@ -252,10 +277,70 @@ def test_persistence_roundtrip(tmp_path: Path) -> None:
     assert text_artifact.get() == "hello\nworld"
     image_artifact = reopened.get(image_id)
     assert image_artifact is not None
-    assert image_artifact.images[0]["data"] == PNG_BYTES
-    assert image_artifact.images[0]["mime"] == "image/png"
-    assert image_artifact.metadata["image_count"] == 1
-    assert reopened.summary(image_id) == "[截图 — 1张图片: artifact://read_2]"
+    assert reopened.read_media_bytes(image_id) == (PNG_BYTES, "image/png", "image")
+    assert image_artifact.metadata["media_count"] == 1
+    assert reopened.summary(image_id) == "[图片: artifact://read_2]"
+
+
+def test_persistence_migrates_legacy_images_field(tmp_path: Path) -> None:
+    legacy = {
+        "counter": 1,
+        "artifacts": [
+            {
+                "output_id": "read_1",
+                "content": "旧截图",
+                "tool_name": "read",
+                "content_type": "multimodal",
+                "metadata": {"image_count": 1},
+                "created_at": 1.0,
+                "images": [
+                    {
+                        "mime": "image/png",
+                        "base64": base64.b64encode(PNG_BYTES).decode("ascii"),
+                    }
+                ],
+            }
+        ],
+    }
+    (tmp_path / "artifact.json").write_text(json.dumps(legacy), encoding="utf-8")
+    store = OutputStore(root=tmp_path)
+    artifact = store.get("read_1")
+    assert artifact is not None
+    assert artifact.media[0]["kind"] == "image"
+    assert artifact.media[0]["data"] == PNG_BYTES
+    assert store.read_media_bytes("read_1") == (PNG_BYTES, "image/png", "image")
+
+
+def test_put_media_persists_file_and_reset_removes_it(tmp_path: Path) -> None:
+    store = OutputStore(root=tmp_path)
+    artifact_id = store.put_media(
+        "video", data=b"\x00\x00\x00\x18ftypisom", mime="video/mp4", tool_name="execute"
+    )
+    path = tmp_path / "media" / f"{artifact_id}.mp4"
+    assert path.is_file()
+    assert store.read_media_bytes(artifact_id) == (
+        b"\x00\x00\x00\x18ftypisom",
+        "video/mp4",
+        "video",
+    )
+    payload = json.loads((tmp_path / "artifact.json").read_text(encoding="utf-8"))
+    record = payload["artifacts"][0]
+    assert record["media"][0]["file"] == f"media/{artifact_id}.mp4"
+    assert "base64" not in json.dumps(record)
+
+    store.reset()
+    assert not path.exists()
+
+
+def test_missing_media_file_returns_none(tmp_path: Path) -> None:
+    store = OutputStore(root=tmp_path)
+    artifact_id = store.put_media(
+        "image", data=PNG_BYTES, mime="image/png", tool_name="read"
+    )
+    (tmp_path / "media" / f"{artifact_id}.png").unlink()
+    store2 = OutputStore(root=tmp_path)
+    assert store2.exists(artifact_id)
+    assert store2.read_media_bytes(artifact_id) is None
 
 
 def test_persisted_counter_continues_after_reopen(tmp_path: Path) -> None:
@@ -289,7 +374,7 @@ def test_persistence_write_is_atomic(tmp_path: Path) -> None:
     payload = json.loads((tmp_path / "artifact.json").read_text(encoding="utf-8"))
     assert payload["counter"] == 2
     assert [item["output_id"] for item in payload["artifacts"]] == ["shell_1", "shell_2"]
-    assert payload["artifacts"][0]["images"] == []
+    assert payload["artifacts"][0]["media"] == []
 
 
 def test_corrupt_persisted_file_falls_back_to_empty_store(tmp_path: Path) -> None:
@@ -427,7 +512,9 @@ def test_wrap_multimodal_result_keeps_base64_out_of_text() -> None:
     assert payload["text"] == "截图\n[1 张图片已保存: artifact://multimodal_1]"
     assert "base64" not in output
     assert "data:image" not in output
-    assert store.get("multimodal_1").images[0]["data"] == PNG_BYTES
+    artifact = store.get("multimodal_1")
+    assert artifact is not None
+    assert artifact.media[0]["data"] == PNG_BYTES
 
 
 def test_wrap_existing_reference_is_not_stored_twice() -> None:
@@ -536,10 +623,9 @@ def test_artifact_dataclass_defaults() -> None:
     artifact = Artifact(output_id="shell_1")
 
     assert artifact.content_type == "text"
-    assert artifact.images == []
+    assert artifact.media == []
+    assert artifact.media_count == 0
     assert artifact.metadata == {}
-    assert artifact.content_base64 is None
-    assert artifact.mime_type is None
     assert artifact.size == 0
     assert artifact.lines == 0
     assert artifact.get() == ""

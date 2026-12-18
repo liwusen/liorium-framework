@@ -128,10 +128,24 @@ class ParsedUri:
         return self.scheme != SCHEME_FILE
 
     def vfs_path(self) -> str:
-        """映射到 VFS 内的绝对路径：``/<scheme>/<path>``。"""
+        """映射到 VFS 内的绝对路径：``/<scheme>/<path>``（不做别名换算）。"""
         if not self.is_vfs:
             raise VfsError(f"{self.raw!r} 不是 VFS URI")
         return normalize_vfs_path(f"/{self.scheme}/{self.path}")
+
+    def resource_vfs_path(self) -> str:
+        """映射到 VFS 内的绝对路径，并应用 :data:`RESOURCE_MOUNT_BASE` 的别名。
+
+        ``artifact://a`` / ``artifacts://a`` → ``/artifacts/a``；``memory://a`` →
+        ``/memories/a``；``agent://a`` → ``/a``。不在表里的 scheme 仍按
+        ``/<scheme>/<path>`` 通用规则。
+        """
+        if not self.is_vfs:
+            raise VfsError(f"{self.raw!r} 不是 VFS URI")
+        base = RESOURCE_MOUNT_BASE.get(self.scheme)
+        if base is None:
+            return self.vfs_path()
+        return normalize_vfs_path(f"{base}/{self.path}")
 
 
 def parse(raw: str) -> ParsedUri:
@@ -248,10 +262,7 @@ def resource_vfs_path(raw: str) -> str:
     parsed = parse(raw)
     if not parsed.is_vfs:
         return parsed.path
-    base = RESOURCE_MOUNT_BASE.get(parsed.scheme)
-    if base is None:
-        return parsed.vfs_path()
-    return normalize_vfs_path(f"{base}/{parsed.path}")
+    return parsed.resource_vfs_path()
 
 
 def vfs_uri(scheme: str, path: str) -> str:

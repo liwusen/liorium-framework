@@ -6,14 +6,30 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from liorium.agent import AgentSpec, BootSpec, ImageOptions, Limits, LioriumAgent, RealmSpec
+from liorium.agent import (
+    AgentSpec,
+    BootSpec,
+    ImageModalityOptions,
+    Limits,
+    LioriumAgent,
+    MediaOptions,
+    ModalityOptions,
+    RealmSpec,
+)
 from liorium.frontend import FrontendBinding
 from liorium.provider import ChatModelPool, ProviderConfigError, ProviderRegistry
 
 from .errors import ProfileBuildError
 from .schema import AgentProfile
 
-_FORBIDDEN_PORTS = ("spec", "model_factory", "compact_model_factory", "realm_factories")
+_FORBIDDEN_PORTS = (
+    "spec",
+    "model_factory",
+    "compact_model_factory",
+    "realm_factories",
+    "model_input_modalities",
+    "api_format",
+)
 """由 build 决定的参数：宿主传了直接 TypeError，不静默覆盖。"""
 
 
@@ -28,6 +44,10 @@ class ProfileBuild:
     pool: ChatModelPool
     frontends: tuple[FrontendBinding, ...] = ()
     """profile 里解析出的前端条目（按声明序）；实例由池在启动期按会话创建。"""
+    input_modalities: tuple[str, ...] = ()
+    """解析模型时从 ``/models`` 元数据带出的输入模态列表。"""
+    api_format: str = ""
+    """解析模型时选定的 API 格式（``resolve_route`` 的决策，如 ``openai_chat``）。"""
 
     def create_agent(self, **ports: Any) -> LioriumAgent:
         """按这份编译结果创建 Agent（未 ``start()``）；``ports`` 转发给 ``LioriumAgent``。"""
@@ -41,6 +61,8 @@ class ProfileBuild:
             model_factory=self.pool.chat,
             compact_model_factory=self.pool.compact,
             realm_factories=self.realm_factories,
+            model_input_modalities=self.input_modalities,
+            api_format=self.api_format or None,
             **ports,
         )
 
@@ -94,17 +116,26 @@ def build_profile(
         realms=realms,
         toolsets={name: tuple(ids) for name, ids in profile.toolsets.items()},
         limits=limits,
-        images=ImageOptions(
-            file_api=profile.images.file_api,
-            max_per_request=profile.images.max_per_request,
-            max_inline_bytes=profile.images.max_inline_bytes,
-            max_request_bytes=int(
-                getattr(resolved.provider, "max_request_bytes", 0)
-                or 64 * 1024 * 1024
+        media=MediaOptions(
+            image=ImageModalityOptions(
+                enabled=profile.media.image.enabled,
+                file_api=profile.media.image.file_api,
+                native=profile.media.image.native,
+                detail=profile.media.image.detail,
             ),
-            detail=profile.images.detail,
-            native_audio=profile.images.native_audio,
-            native_video=profile.images.native_video,
+            video=ModalityOptions(
+                enabled=profile.media.video.enabled,
+                file_api=profile.media.video.file_api,
+                native=profile.media.video.native,
+            ),
+            audio=ModalityOptions(
+                enabled=profile.media.audio.enabled,
+                file_api=profile.media.audio.file_api,
+                native=profile.media.audio.native,
+            ),
+            max_request_bytes=int(
+                getattr(resolved.provider, "max_request_bytes", 0) or 64 * 1024 * 1024
+            ),
         ),
         boot=BootSpec(message=profile.boot.message),
         workspace_root=workspace,
@@ -121,6 +152,8 @@ def build_profile(
         registry=registry,
         pool=pool,
         frontends=tuple(profile.frontend_bindings.values()),
+        input_modalities=tuple(getattr(resolved, "input_modalities", ()) or ()),
+        api_format=str(getattr(resolved, "api_format", "") or ""),
     )
 
 

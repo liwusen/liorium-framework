@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import inspect
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from contextvars import ContextVar
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -114,6 +114,8 @@ class RealmManager:
         self._parent = parent
         """树根 manager（子 Agent 才有）：``instance_scope="tree"`` 的 realm 从它借用。"""
         self._agent_spec = agent_spec
+        self._model_input_modalities: tuple[str, ...] = ()
+        self._api_format: str | None = None
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._artifacts = artifacts
         self._records: dict[str, RealmRecord] = {}
@@ -154,6 +156,8 @@ class RealmManager:
         artifacts: Any = None,
         aux_model_factory: Callable[[], Any] | None = None,
         chat_model_factory: Callable[[], Any] | None = None,
+        model_input_modalities: Sequence[str] | None = None,
+        api_format: str | None = None,
     ) -> None:
         """绑定运行期上下文（Agent 在构造 / ``start()`` / ``apply()`` 时调用）。
 
@@ -163,12 +167,28 @@ class RealmManager:
         ``aux_model_factory`` 是零参工厂：realm 通过 ``ctx.model`` 每次取**当前** aux
         模型（``apply()`` 换模型后不会拿到过期实例）。``chat_model_factory`` 同理，
         供 ``ctx.chat_model`` 取当前主模型（可思考、可 bind_tools）。
+
+        ``model_input_modalities`` / ``api_format`` 同样随当前解析模型走：realm 据此
+        把 ``read`` 描述与核心提示词调整成该模型真正可接收的模态。
         """
         self._agent_spec = agent_spec
         self._workspace_root = Path(workspace_root) if workspace_root is not None else None
         self._artifacts = artifacts
         self._aux_model_factory = aux_model_factory
         self._chat_model_factory = chat_model_factory
+        self._model_input_modalities = tuple(
+            str(item).strip() for item in (model_input_modalities or ()) if str(item).strip()
+        )
+        self._api_format = str(api_format or "").strip() or None
+        # 已启动的 per-Agent realm 上下文也同步刷新：apply() 换模型/媒体配置后
+        # core prompt 与工具描述必须读新值。tree 级 context 归根 Agent，不在此改。
+        for record in self._records.values():
+            ctx = record.context
+            if ctx is None or hasattr(ctx, "_inner"):
+                continue
+            ctx.agent_spec = self._agent_spec
+            ctx.model_input_modalities = tuple(self._model_input_modalities)
+            ctx.api_format = self._api_format
 
     def _current_aux(self) -> Any:
         """``ctx.model`` 的入口：每次访问都读**当前**工厂（``apply()`` 后可换）。"""
@@ -385,6 +405,8 @@ class RealmManager:
                 workspace_root=self._workspace_root,
                 artifacts=self._artifacts,
                 agent_spec=self._agent_spec,
+                model_input_modalities=tuple(self._model_input_modalities),
+                api_format=self._api_format,
                 conversation_id=self.conversation_id,
                 tasks=RealmTaskScope(log_name=f"realm.{realm_id}"),
                 context=self._context_channel,

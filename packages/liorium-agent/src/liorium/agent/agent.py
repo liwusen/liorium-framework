@@ -141,6 +141,7 @@ class LioriumAgent:
         artifacts: Any = None,
         root_agent: LioriumAgent | None = None,
         api_format: str | None = None,
+        model_input_modalities: Sequence[str] | None = None,
         checkpoint_path: Path | None = None,
         thread_id: str | None = None,
         batch_window: BatchWindow | None = None,
@@ -166,6 +167,14 @@ class LioriumAgent:
             root_agent.artifacts if root_agent is not None else None
         )
         self.api_format = api_format or (root_agent.api_format if root_agent else None)
+        if model_input_modalities is None:
+            self.model_input_modalities = (
+                tuple(root_agent.model_input_modalities) if root_agent is not None else ()
+            )
+        else:
+            self.model_input_modalities = tuple(
+                str(item).strip() for item in model_input_modalities if str(item).strip()
+            )
         # 顶层 Agent 默认 thread_id="main"：旧 checkpoint.db 的 thread 就叫 main，
         # 这样才能"加载旧库继续对话"（计划 §3.7 / §F5）。子代理用自己的 id。
         self.thread_id = thread_id or ("main" if root_agent is None else spec.id)
@@ -221,6 +230,8 @@ class LioriumAgent:
             artifacts=self.artifacts,
             aux_model_factory=lambda: self._aux_for(spec),
             chat_model_factory=lambda: self._chat_for(spec),
+            model_input_modalities=self.model_input_modalities,
+            api_format=self.api_format,
         )
 
         self._started = False
@@ -404,8 +415,10 @@ class LioriumAgent:
         if store is None:
             return
 
-        from liorium.core.types import Image, Text
+        from liorium.core.types import Audio, Image, Text, Video
         from liorium.vfs.node import VfsNode
+
+        media_types = {"image": Image, "video": Video, "audio": Audio}
 
         projection = VirtualFileSystem(owner_id=f"{self.spec.id}:artifacts")
         root = projection.root
@@ -413,33 +426,71 @@ class LioriumAgent:
         root.should_be_included_in_search = False
         root.description = "工具输出（只读）"
 
+        def _media_content(name: str, index: int) -> Any:
+            reader = getattr(store, "read_media_bytes", None)
+            if callable(reader):
+                found = reader(name, index)
+                if found is not None:
+                    raw, mime, kind = found
+                    cls = media_types.get(kind)
+                    if cls is not None:
+                        return cls(data=raw, mime=mime)
+                return None
+            artifact = store.get(name)
+            if artifact is None or index >= len(getattr(artifact, "media", []) or []):
+                return None
+            item = artifact.media[index]
+            data = item.get("data")
+            cls = media_types.get(str(item.get("kind") or "image"))
+            if cls is None or not isinstance(data, (bytes, bytearray, memoryview)):
+                return None
+            return cls(data=bytes(data), mime=str(item.get("mime") or "image/png"))
+
+        def _meta(artifact: Any, kind: str) -> dict[str, Any]:
+            size = getattr(artifact, "size", None)
+            if size is None:
+                size = len(str(artifact)) if isinstance(artifact, str) else 0
+            return {
+                "tool_name": str(getattr(artifact, "tool_name", "") or ""),
+                "content_type": str(getattr(artifact, "content_type", "text") or "text"),
+                "kind": kind,
+                "size": int(size or 0),
+            }
+
         def _node(name: str) -> Any:
             artifact = store.get(name)
             if artifact is None:
                 return None
-            if artifact.content_type == "image" or (artifact.images and not artifact.content):
-                image = artifact.images[0] if artifact.images else None
-                if image is None:
-                    return None
-                content = Image(
-                    data=bytes(image["data"]),
-                    mime=str(image.get("mime") or "image/png"),
-                )
-                return VfsNode(
-                    name=name,
-                    provider=lambda _n, c=content: c,
-                    description=artifact.tool_name,
-                    should_be_included_in_search=False,
-                )
-            text = str(artifact.content or "")
+            media = list(getattr(artifact, "media", []) or [])
+            if media:
+                kind = str(media[0].get("kind") or "image")
+                cls = media_types.get(kind)
+                if cls is not None:
+                    return VfsNode(
+                        name=name,
+                        provider=lambda _n, n=name, c=cls: _media_content(n, 0),
+                        description=getattr(artifact, "tool_name", ""),
+                        meta=_meta(artifact, kind),
+                    )
+            content_type = str(getattr(artifact, "content_type", "text") or "text")
+            if content_type in ("image", "video", "audio"):
+                cls = media_types.get(content_type)
+                if cls is not None:
+                    return VfsNode(
+                        name=name,
+                        provider=lambda _n, n=name, c=cls: _media_content(n, 0),
+                        description=getattr(artifact, "tool_name", ""),
+                        meta=_meta(artifact, content_type),
+                    )
+            text = str(getattr(artifact, "content", "") or "")
             return VfsNode(
                 name=name,
                 provider=lambda _n, c=Text(text): c,
-                description=artifact.tool_name,
-                should_be_included_in_search=False,
+                description=getattr(artifact, "tool_name", ""),
+                meta=_meta(artifact, "text"),
             )
 
-        def _children(_node: Any) -> list[Any]:
+        def _children(_dir: Any) -> list[Any]:
             out: list[Any] = []
             for output_id in store.list_ids():
                 item = _node(output_id)
@@ -536,7 +587,7 @@ class LioriumAgent:
         from langchain.agents import create_agent
 
         from .runtime.checkpoint import thread_config
-        from .runtime.image_transport import build_image_transport
+        from .runtime.media_transport import build_media_transport
         from .runtime.middleware import build_chain
         from .runtime.middleware.compact import CompactMiddleware
         from .runtime.state import LioriumState  # 延迟导入，避免包导入期依赖 langgraph
@@ -550,7 +601,17 @@ class LioriumAgent:
         )
         # Agent 自己**不再**添加任何工具：工具全部来自用户装配的 realm（``spec.realms``）。
         # `read/write/...` 由 `CoreToolRealm` 提供，`todo` 由 `TodoRealm` 提供 —— 想要什么装什么。
-        tools: list[Any] = list(self.realms.tools())
+        from liorium.core_tool.read import with_read_tool_description
+
+        tools: list[Any] = [
+            with_read_tool_description(
+                tool,
+                media_options=spec.media,
+                model_input_modalities=self.model_input_modalities,
+                api_format=self.api_format,
+            )
+            for tool in self.realms.tools()
+        ]
         if self._tool_names is not None:
             allowed = set(self._tool_names)
             kept = [t for t in tools if str(getattr(t, "name", "")) in allowed]
@@ -618,19 +679,20 @@ class LioriumAgent:
             usage_sink=self._usage.record,
         )
 
-        image_transport = build_image_transport(
+        media_transport = build_media_transport(
             model,
-            spec.images,
-            cache_path=spec.inbox_dir / "image_cache.json",
+            spec.media,
+            cache_path=spec.inbox_dir / "media_cache.json",
             api_format=self.api_format,
         )
         chain = build_chain(
             artifacts=self.artifacts,
-            image_options=spec.images,
-            image_transport=image_transport,
+            media_options=spec.media,
+            media_capabilities=self.model_input_modalities,
+            media_transport=media_transport,
             api_format=self.api_format,
-            on_image_dropped=lambda uri: self._invalidate_cache_epoch(
-                f"image_dropped:{uri}"
+            on_media_dropped=lambda uri: self._invalidate_cache_epoch(
+                f"media_dropped:{uri}"
             ),
             compact=compact,
             # realm 自己的中间件 + 只读钩子适配器（每个 realm：middleware 在外、钩子紧随）
@@ -1079,6 +1141,8 @@ class LioriumAgent:
             artifacts=self.artifacts,
             aux_model_factory=lambda: self._aux_for(spec),
             chat_model_factory=lambda: self._chat_for(spec),
+            model_input_modalities=self.model_input_modalities,
+            api_format=self.api_format,
         )
         old_parts = old.part_fingerprints()
         new_parts = spec.part_fingerprints()
@@ -1156,6 +1220,8 @@ class LioriumAgent:
                 artifacts=self.artifacts,
                 aux_model_factory=lambda: self._aux_for(old),
                 chat_model_factory=lambda: self._chat_for(old),
+                model_input_modalities=self.model_input_modalities,
+                api_format=self.api_format,
             )
             self.realms.assemble(old.realms)
             await self.realms.start_all()

@@ -1,6 +1,6 @@
 [project]
 name = "liorium-speech"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Speech：TTS/ASR 统一接口、云端 provider、GPT-SoVITS 服务管理"
 readme = "README.md"
 requires-python = ">=3.11"

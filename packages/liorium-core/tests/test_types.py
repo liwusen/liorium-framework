@@ -28,6 +28,8 @@ from liorium.core.types import (
     Event,
     Image,
     Text,
+    Video,
+    Audio,
     content_kind,
     content_size,
     content_to_text,
@@ -71,19 +73,19 @@ def test_text_rejects_non_str(bad: object) -> None:
         Text(bad)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("cls", [Image, Binary])
+@pytest.mark.parametrize("cls", [Image, Video, Audio, Binary])
 def test_media_requires_non_empty_mime(cls: type) -> None:
     with pytest.raises(ValueError):
         cls(data=b"\x89PNG", mime="")
 
 
-@pytest.mark.parametrize("cls", [Image, Binary])
+@pytest.mark.parametrize("cls", [Image, Video, Audio, Binary])
 def test_media_requires_bytes(cls: type) -> None:
     with pytest.raises(TypeError):
         cls(data="not-bytes", mime="image/png")  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("cls", [Image, Binary])
+@pytest.mark.parametrize("cls", [Image, Video, Audio, Binary])
 @pytest.mark.parametrize("data", [bytearray(b"abc"), memoryview(b"abc")])
 def test_media_coerces_bytes_like_to_bytes(cls: type, data: object) -> None:
     """``bytearray`` / ``memoryview`` 归一成 ``bytes``（frozen dataclass 也要可哈希）。"""
@@ -92,14 +94,14 @@ def test_media_coerces_bytes_like_to_bytes(cls: type, data: object) -> None:
     assert type(content.data) is bytes
 
 
-@pytest.mark.parametrize("cls", [Image, Binary])
+@pytest.mark.parametrize("cls", [Image, Video, Audio, Binary])
 def test_media_accepts_empty_data(cls: type) -> None:
     """空内容合法（0 字节文件不该在构造期报错）。"""
     assert cls(data=b"", mime="application/octet-stream").data == b""
 
 
 def test_content_is_hashable_and_frozen() -> None:
-    """三元联合成员是 frozen dataclass：可作为 dict 键，且字段不可改。"""
+    """联合成员是 frozen dataclass：可作为 dict 键，且字段不可改。"""
     text = Text("a")
     assert {text: 1}[Text("a")] == 1
     with pytest.raises(FrozenInstanceError):
@@ -110,18 +112,24 @@ def test_content_to_text_projects_only_text() -> None:
     """``search`` / ``find`` 靠它跳过非文本内容（计划 §4.5）。"""
     assert content_to_text(Text("hello")) == "hello"
     assert content_to_text(Image(data=b"x", mime="image/png")) is None
+    assert content_to_text(Video(data=b"x", mime="video/mp4")) is None
+    assert content_to_text(Audio(data=b"x", mime="audio/wav")) is None
     assert content_to_text(Binary(data=b"x", mime="application/zip")) is None
 
 
 def test_content_kind_labels() -> None:
     assert content_kind(Text("a")) == "text"
     assert content_kind(Image(data=b"x", mime="image/png")) == "image"
+    assert content_kind(Video(data=b"x", mime="video/mp4")) == "video"
+    assert content_kind(Audio(data=b"x", mime="audio/wav")) == "audio"
     assert content_kind(Binary(data=b"x", mime="application/zip")) == "binary"
 
 
 def test_content_size() -> None:
     assert content_size(Text("中文")) == len("中文".encode("utf-8")) == 6
     assert content_size(Image(data=b"0123", mime="image/png")) == 4
+    assert content_size(Video(data=b"12345", mime="video/mp4")) == 5
+    assert content_size(Audio(data=b"123456", mime="audio/wav")) == 6
     assert content_size(Binary(data=b"", mime="application/zip")) == 0
 
 

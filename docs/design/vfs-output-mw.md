@@ -1,11 +1,11 @@
 # VFS / 输出存储 / 请求改写中间件语义规格（Liorium 实现基线）
 
-> 状态：行为规格（2026-11-04 冻结；2026-12-10 增补一等图片引用与 execute 图片输出）。冻结 VFS、工具输出存储与四个中间件的精确语义。
+> 状态：行为规格（2026-11-04 冻结；2026-12-10 增补一等图片引用与 execute 图片输出；2026-12-17 扩展为图片/视频/音频全模态、磁盘媒体引用、外置 media 文件与 Provider 能力门控）。冻结 VFS、工具输出存储与四个中间件的精确语义。
 > 目标读者：在 Liorium 中重写 VFS、工具输出存储与这四个中间件的工程师。
 > 依据测试：`tests/{test_mm_bridge,test_tool_call_repair,test_server_tools,test_model_retry_middleware}.py`，另见 `tests/test_vfs_handler_ack.py`、`tests/test_harness.py`。
 > 计划锚点：`docs/plans/2026-11-04-liorium-agent-core.md` 的 C8 / D1 / D3 / D4 / D8 / F6 与 §3.7「数据格式冻结」；图片引用见 `docs/plans/2026-12-09-video-understanding.md` §8。
 
-本文所有行内 `代码`、引用块与表格里的字符串都是**逐字契约**；`\n` 表示真实换行，`{...}` 表示 f-string 插值点。重实现必须产出逐字节相同的文本与相同的消息顺序。2026-12-09 之后的图片引用规则见 §0.1，与旧 artifact 桥并存。
+本文所有行内 `代码`、引用块与表格里的字符串都是**逐字契约**；`\n` 表示真实换行，`{...}` 表示 f-string 插值点。重实现必须产出逐字节相同的文本与相同的消息顺序。2026-12-17 起图片扩展为图片/视频/音频三种一等媒体（见 §0.2）；本节中仅限图片的旧规则由 §0.2 覆盖，旧 checkpoint / artifact.json 兼容读取仍按下文保留。
 
 ---
 
@@ -52,6 +52,22 @@
   摘要都保留 URI；没有图片时 payload 形状保持旧格式。
 - **压缩**：`image_ref` / `image_refs` 计入消息预算；摘要前替换为 `[图片: uri]`，不能被当成
   未知 provider 块直接发送。
+
+---
+
+## 0.2 全模态媒体（2026-12-17）
+
+- **类型与识别**：`VfsContent = Union[Text, Image, Video, Audio, Binary]`；`core/media.py` 统一后缀 / MIME / 签名 / 大小上限（图片 8 MiB、音频 64 MiB、视频 256 MiB）。`Binary` 保留给未知或非媒体二进制。
+- **输入引用**：`read` 对真实磁盘上的图片 / 视频 / 音频校验文件头签名后返回
+  `{"kind":"multimodal_tool_result","text":"...","image_refs"|"video_refs"|"audio_refs":["file://<绝对路径>"]}`；
+  不再内联 `data:` URL。后缀命中但签名不符时退回二进制文本。VFS / uploads / memory / artifact 节点分别返回 `Image` / `Video` / `Audio` 引用；`/uploads` 按共享后缀表投影三种模态。
+- **配置**：`AgentSpec.media: MediaOptions`（`image` / `video` / `audio` 与 `max_request_bytes`）；每项含 `enabled` / `file_api` / `native`，仅图片有 `detail`。旧 `images` 配置加载报错，无别名。
+- **能力与门控**：请求期依次判定 `enabled` → `native` → Provider `/models` 的 `modalities.input` → `api_format` 内置矩阵（Gemini 三模态；OpenAI Chat/Responses image+audio、video 关闭；Anthropic 仅 image；未知仅 image）。关闭/不支持/不可读/超预算都替换为显式文本提示，不写回 state。
+- **Files API**：按 provider 格式与模态独立判断（OpenAI Responses / Anthropic 仅 image；Gemini image/video/audio，视频等待 `ACTIVE`；OpenAI Chat 无 Files API 走 inline）。缓存键为 `{namespace}:{kind}:{normalize_mime}:{sha256}`。没有可用 Files API 的 inline 计入手头请求 `max_request_bytes` 预算。
+- **inline 形状**：图片 `image_url`；Gemini 音视频 `{"type":"video"|"audio","base64":...,"mime_type":...}`；OpenAI 音频 `input_audio`（wav/mp3）；OpenAI 兼容视频（GLM）`{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`（2026-12-17 用 `glm-5.3-flash` 实测确认；其它形状被网关拒绝）。未知 provider 仅在显式 `native` 开启时用通用 `{"type":kind,"base64":...,"mime_type":mime}`。
+- **`ToolMMOutput` / 桥**：所有媒体经磁盘中转，RPC 只传路径：`put(data_base64, mime="")` 在 Python 内核写入 `LIORIUM_BRIDGE_STAGING` 后调用 `artifacts.put_media(path, mime, cleanup=True)`；`putFile(path, mime="")` 复制用户文件且不删除。桥校验后写 OutputStore，`cleanup=True` 只能删除 staging 内文件。Python 侧结果合并为 `image_refs` / `video_refs` / `audio_refs`。
+- **`OutputStore`**：`Artifact.media: list[{kind, mime, bytes, data?|file?}]`；磁盘 store 写到 `<root>/media/<artifact_id>.<ext>`，`artifact.json` 只写 `media` 元数据（无 base64）。旧 `artifact.json` 的 `images` 读取时迁移为 image media 项；新写入只写 `media`。`/artifacts/<id>` 按第一项媒体类型投影成 `Image` / `Video` / `Audio`，媒体文件丢失时读取按不可读降级。
+- **请求期临时消息**：新 `*_refs` 路径的临时 `HumanMessage` 只含解析后的媒体块/失败提示，不重复 `ToolMessage` 的 `text`；旧 `images` / `artifact` 桥接保持兼容。
 
 ---
 
@@ -309,13 +325,12 @@ async def execute(
 | `output_id` | `str` | 形如 `shell_3` |
 | `content` | `str` | 文本负载（多模态时为描述文本） |
 | `tool_name` | `str` | 原始工具名 |
-| `content_type` | `"text" \| "image" \| "multimodal"`，`"text"` | 决定 `summary()` 分支 |
-| `content_base64` | `str \| None` | 二进制 base64（不含 `data:` 头） |
-| `mime_type` | `str \| None` | 如 `image/png` |
-| `metadata` | `dict` | 多模态含 `image_count`、`images` |
+| `content_type` | `"text" \| "image" \| "multimodal"`，`"text"` | 决定 `summary()` 兼容分支 |
+| `media` | `list[dict]` | `{kind, mime, bytes, data? \| file?}`；磁盘模式只存 `file` 相对路径 |
+| `metadata` | `dict` | 新多模态含 `media_count`；旧文件可能含 `image_count` |
 | `created_at` | `float` | `time.time()` |
 
-派生：`size = len(content) + len(content_base64 or "") // 4 * 3`；`lines = content.count("\n") + (1 if content else 0)`。
+派生：`size = len(content) + sum(media.bytes)`；`lines = content.count("\n") + (1 if content else 0)`。旧 `images` / `image_count` / `content_base64` / `mime_type` 属性已删除；旧 `artifact.json` 的 `images` 仅在 `Artifact.from_dict()` 读取时迁移为 `media` image 项。
 
 ### 4.2 ID 生成
 
@@ -330,11 +345,13 @@ async def execute(
 ### 4.4 `summary()` 模板（逐字）
 
 ```python
-if content_type == "multimodal":
-    n = metadata.get("image_count", 0); desc = content or "图片输出"
-    return f"[{desc} — {n}张图片: artifact://{output_id}]"
+if media:
+    labels = 去重后的媒体 kind 中文标签（图片 / 视频 / 音频）
+    return f"[{'/'.join(labels)}: artifact://{output_id}]"
 if content_type == "image":
     return f"[图片: artifact://{output_id}]"
+if content_type == "multimodal":
+    return content or "(空输出)"
 if not content:
     return "(空输出)"
 ```
@@ -359,14 +376,14 @@ return preview + f"\n[内容过长,已经截断.请使用行数选择器读取�
 - async `@tool` 只包装 `_arun`；sync `@tool` 包装 `_run` 且 `_arun` 走 `asyncio.to_thread`，并打警告 `SYNC TOOL WILL BE NO LONGER SUPPORTED IN FUTURE VERSIONS.`。
 - 调用前后各给插件 `tool_call_pre` / `tool_call_post` 一次改写机会（异常静默）。
 - 工具抛异常 → `store.put(str(e), tool_name=..., metadata={"status": "error"})`，返回 `工具执行出错\n[完整输出: artifact://{output_id}]`。
-- 多模态 JSON（`str` 可解析或 `dict`，且 `kind == "multimodal_tool_result"`）：已是引用形态（有 `artifact` 无 `images`）→ **不重复存**、原样 `json.dumps`；否则 `put_multimodal` 后返回
+- 多模态 JSON（`str` 可解析或 `dict`，且 `kind == "multimodal_tool_result"`）：已是引用形态（有 `artifact` 或 `image_refs`/`video_refs`/`audio_refs`，且无内联 `images`/`videos`/`audios`/`media`）→ **不重复存**、原样 `json.dumps`；内联多模态则 `put_multimodal` 后返回
 
   ```json
-  {"kind": "multimodal_tool_result", "text": "{text}\n[{count} 张图片已保存: artifact://{output_id}]", "artifact": "{output_id}"}
+  {"kind": "multimodal_tool_result", "text": "{text}\n[{count 张图片 / N 段视频 / N 段音频 已保存: artifact://{output_id}}]", "artifact": "{output_id}"}
   ```
 
 - 普通结果：`str` 原样、`dict`/`list` → `json.dumps(..., ensure_ascii=False)`、其它 `str(...)`；**`len <= 120` 且不含 `\n` → 直接返回不建 artifact**；否则 `put` + `store.summary(id)`。
-- 多模态 payload 生产者形状：`{"kind":"multimodal_tool_result","text":"...","images":[{"url":"data:image/png;base64,..."}],"meta":{...}}`（`meta` 可选，`img_source://` 带 `grid`/`scale`/`camera_id`）。
+- 新多模态 payload 生产者只产出引用形态：`{"kind":"multimodal_tool_result","text":"...","image_refs"|"video_refs"|"audio_refs":[...]}`；旧 `images` data URL 形态仅作 checkpoint 兼容读取，不再由 `read` / `ToolMMOutput` 产生。
 
 ### 4.7 `read artifact://<id>` 的重发语义（`tools/read.py::_read_artifact`）
 
@@ -374,10 +391,12 @@ return preview + f"\n[内容过长,已经截断.请使用行数选择器读取�
 |---|---|
 | 无 id | 空 store → `(没有可用的 artifact)`；否则 `"可用的 artifact:\n"` + 最后 20 个 `"  artifact://{aid}"` |
 | id 不存在 | `[找不到 artifact: {output_id}]` |
-| 有行选择器，或 `show_line_number` 且非 image/multimodal | `_apply_selector_to_text(art.content, ...)`（1 起绝对行号，`5:line` 形式） |
-| image/multimodal 且 `force_plain_text=True` | 仅 `art.content or f"图片 artifact: {output_id}"` |
-| image/multimodal 未强制纯文本 | 引用 JSON：`{"kind":"multimodal_tool_result","text":"{desc}\n[图片: artifact://{id}]","artifact":"{id}"}`（`ensure_ascii=False`） |
+| 有选择器，或 `show_line_number` 且非媒体类 | `_apply_selector_to_text(art.content, ...)`（1 起绝对行号，`5:line` 形式） |
+| 图片/视频/音频媒体且 `force_plain_text=True` | 仅 `art.content or f"{标签} artifact: {id}"` |
+| 媒体且未强制纯文本 | 引用 JSON：`{"kind":"multimodal_tool_result","text":"{desc}\n[{图片|视频|音频}: artifact://{id}]","artifact":"{id}"}`（`ensure_ascii=False`） |
 | 普通文本 | `art.get()`（全文） |
+
+`/artifacts/<id>` 投影按 `Artifact.media[0].kind` 读取文件并返回 `Image` / `Video` / `Audio` 节点；旧多图 artifact 只投影第一项；媒体文件丢失时节点 provider 返回 `None`，`read` 按缺失 / `mm_bridge` 按不可读降级。
 
 重发引用 JSON 经包装层命中「已是引用形态」分支，**不会再存一份**。
 
@@ -397,7 +416,7 @@ return preview + f"\n[内容过长,已经截断.请使用行数选择器读取�
 
 ### 5.3 图片 URL 解析与缩放
 
-`_image_urls`：① `payload["images"]` 规范为 URL 列表（元素是非空 `str` 直接用；是 `dict` 且有 `url` 用 `str(url)`）；② 无 URL 时看 `payload["artifact"]`（`strip()` 非空）→ `get_output_store().get(id)`：artifact 不存在 → `[]`（安静跳过，Agent 仍可 `read artifact://<id>` 复看）；否则 `art.metadata["images"]` 有 URL 就用；否则 `art.content_base64` → `[f"data:{art.mime_type or 'image/png'};base64,{art.content_base64}"]`；否则 `[]`。
+`_image_urls`（旧兼容路径）：① `payload["images"]` 规范为 URL 列表；② 无 URL 时看 `payload["artifact"]` → `get(id)`：不存在 → `[]`；否则读取 `artifact.media` 中 kind=image 的项（内存 `data` 或磁盘 `file`）→ data URL；否则 `[]`。新 `*_refs` 路径不走此函数，按 §0.2 在 `wrap_model_call` 中请求期解析。
 
 `_maybe_resize_image_url`：`not url or max_pixels <= 0` → 原样返回（`max_pixels=0` 关闭缩放；空 url → `None`）；非 `data:` URL 原样透传；`data:` 头无 `;base64` 原样透传；解码 → `Image.open` → `w*h <= max_pixels` 原样返回原 URL（**不重编码**）；否则 `scale = sqrt(max_pixels/(w*h))`、`new_w/new_h = max(1,int(w*scale))`、`Image.Resampling.LANCZOS`，格式 `img.format or "PNG"`、非 PNG/JPEG/WEBP 一律回落 `PNG`（`resize` 产物 `format` 为 `None`，实际几乎总是 PNG），MIME 沿用原 `data:` 头；任何异常 → 原样返回原 URL。
 
@@ -420,6 +439,15 @@ return HumanMessage(content=blocks,
 ### 5.5 硬约束
 
 永不删除历史消息：不产生 `RemoveMessage`、不动源 `ToolMessage`；图片收敛交给 `CompactMiddleware`（连同 tool 组一起整理）。注入幂等：同一源最多一条桥接消息，进程重启、重复扫描、压缩丢弃后重注入都不重复。只处理 `ToolMessage`；其余类型即使内容像 payload 也不碰。
+
+### 5.6 请求期三类媒体引用（2026-12-17）
+
+- `HumanMessage` 的私有 `image_ref` / `video_ref` / `audio_ref` 块与 `ToolMessage` 的 `image_refs` / `video_refs` / `audio_refs` 由 `wrap_model_call` / `awrap_model_call` 在本次请求内解析；`before_model` 只保留旧 `images` / `artifact` 兼容路径。
+- `ToolMessage` 的 `*_refs` 补一条临时 `HumanMessage`：只含解析后的媒体块或失败提示，**不重复** `ToolMessage` 的 `text`；旧 `images` / `artifact` 路径仍保留原文本。
+- `_resolve_ref(uri, kind)`：先判定能力（关闭/不支持立即降级并记录 `on_media_dropped`），可用时再读取媒体：`file://` 读取本地绝对路径并按 `core.media` 重新校验签名 / MIME / 大小（单进程小文件按 `(path,size,mtime_ns)` 缓存字节，变化即重校验）；其它 URI 通过只读 VFS 读取 `Image` / `Video` / `Audio`（或匹配 kind 的 `Binary`）。不可读/类型不符 → `（图片/视频/音频已过期或不可读） <uri>`。
+- 能力判定：`enabled=false` → 配置关闭提示；否则 `native` 显式覆盖；否则 `/models` 输入模态（`media_capabilities` 非空）或格式矩阵。未知 provider 默认仅图片。
+- Files API 逐模态判定 `media_options.<kind>.file_api` + transport `supports(kind)`；上传失败回退 inline 并计入 `max_request_bytes` 预算；成功块（非 `image_url`）在进程内 `_resolved` 缓存复用，但 `file://` 不跨请求缓存文件 id（每次重校验并交给 transport 的磁盘内容哈希缓存）。超预算 → `[图片/视频/音频超出请求预算: uri]`。
+- GLM `video_url` 形状为 `{"type":"video_url","video_url":{"url":"data:<mime>;base64,..."}}`；OpenAI `input_audio` 仅 wav/mp3；Gemini 用 `file` 块（Files API）或 `{"type":kind,"base64":...,"mime_type":...}` inline；未知 provider 显式 `native` 才用通用 `{"type":kind,...}`。
 
 ---
 

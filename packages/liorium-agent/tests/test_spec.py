@@ -112,7 +112,7 @@ def test_part_fingerprints_key_set_is_frozen() -> None:
         "realms",
         "toolsets",
         "limits",
-        "images",
+        "media",
     }
 
 
@@ -124,7 +124,7 @@ def test_part_fingerprints_match_individual_fingerprints() -> None:
     assert parts["realms"] == fingerprint(spec.realms)
     assert parts["toolsets"] == fingerprint(spec.toolsets)
     assert parts["limits"] == fingerprint(spec.limits)
-    assert parts["images"] == fingerprint(spec.images)
+    assert parts["media"] == fingerprint(spec.media)
 
 
 def test_only_the_changed_part_fingerprint_changes() -> None:
@@ -132,7 +132,7 @@ def test_only_the_changed_part_fingerprint_changes() -> None:
     after = make_spec(limits=Limits(max_turns=42)).part_fingerprints()
 
     assert before["limits"] != after["limits"]
-    for key in ("model", "prompt", "realms", "toolsets", "images"):
+    for key in ("model", "prompt", "realms", "toolsets", "media"):
         assert before[key] == after[key]
 
 

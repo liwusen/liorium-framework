@@ -102,9 +102,16 @@ class VirtualFileSystem:
             raise VfsError("child_provider 必须是同步函数（懒加载投影不支持 async）")
         return found
 
-    def _children_of(self, node: VfsNode) -> list[VfsNode]:
-        """列出一层子节点：``children`` + ``children_provider`` 合并（同名以 ``children`` 为准）。"""
+    def _children_of(self, node: VfsNode, *, for_search: bool = False) -> list[VfsNode]:
+        """列出一层子节点：``children`` + ``children_provider`` 合并（同名以 ``children`` 为准）。
+
+        ``for_search=True`` 且节点声明了 ``search_children_provider`` 时，改用完整列表，
+        这样内容检索不会被分页上限（如 memory ``list_limit``）截断；普通 ``list()``
+        仍走 ``children_provider``。
+        """
         provider = node.children_provider
+        if for_search and node.search_children_provider is not None:
+            provider = node.search_children_provider
         if provider is None:
             return [node.children[k] for k in sorted(node.children)]
         extra = provider(node)
@@ -199,6 +206,7 @@ class VirtualFileSystem:
             mount=other,
             readonly=readonly,
             removable=False,
+            should_be_included_in_search=other.root.should_be_included_in_search,
             description=f"mounted:{other.owner_id or 'vfs'}",
         )
         parent.add_child(node)
@@ -332,12 +340,29 @@ class VirtualFileSystem:
                 raise VfsError(f"{path} 不是目录")
             return self._children_of(node)
 
-    async def walk(self, root: str = "/") -> list[tuple[str, VfsNode]]:
-        """深度优先遍历（含挂载子树，跳过投影标记为不可搜索的节点不在此层处理）。"""
+    async def walk(
+        self,
+        root: str = "/",
+        *,
+        prune_hidden: bool = False,
+        for_search: bool = False,
+    ) -> list[tuple[str, VfsNode]]:
+        """深度优先遍历（含挂载子树）。
+
+        - ``prune_hidden=True``：从祖先遍历时跳过 ``should_be_included_in_search=False``
+          的节点（目录剪掉整棵子树）；显式给出的 ``root`` 本身始终进入。
+        - ``for_search=True``：懒加载目录优先使用 ``search_children_provider`` 取完整子节点。
+        """
         async with self._lock.read_lock():
             out: list[tuple[str, VfsNode]] = []
             visited: set[int] = set()
-            self._walk_into(self._parts_root(root), out, visited)
+            self._walk_into(
+                self._parts_root(root),
+                out,
+                visited,
+                prune_hidden=prune_hidden,
+                for_search=for_search,
+            )
             return out
 
     def _parts_root(self, root: str) -> ResolvedNode:
@@ -347,12 +372,21 @@ class VirtualFileSystem:
         return found
 
     def _walk_into(
-        self, start: ResolvedNode, out: list[tuple[str, VfsNode]], visited: set[int]
+        self,
+        start: ResolvedNode,
+        out: list[tuple[str, VfsNode]],
+        visited: set[int],
+        *,
+        prune_hidden: bool = False,
+        for_search: bool = False,
     ) -> None:
         base_path = start.path.rstrip("/")
-        stack: list[tuple[str, VfsNode]] = [(base_path, start.node)]
+        stack: list[tuple[str, VfsNode, bool]] = [(base_path, start.node, True)]
         while stack:
-            path, node = stack.pop()
+            path, node, is_root = stack.pop()
+            if prune_hidden and not is_root and not node.should_be_included_in_search:
+                # 目录剪掉整棵子树；显式搜索根（is_root）不剪。
+                continue
             if id(node) in visited:
                 raise MountCycleError(f"遍历时发现挂载环: {path}")
             visited.add(id(node))
@@ -363,13 +397,18 @@ class VirtualFileSystem:
                 visited.discard(id(node))
                 visited.add(id(mounted))
                 stack.extend(
-                    reversed([(f"{path}/{item.name}", item) for item in self._children_of(mounted)])
+                    reversed(
+                        [
+                            (f"{path}/{item.name}", item, False)
+                            for item in self._children_of(mounted, for_search=for_search)
+                        ]
+                    )
                 )
                 continue
             out.append((path, node))
             if node.is_directory:
-                for item in reversed(self._children_of(node)):
-                    stack.append((f"{path}/{item.name}", item))
+                for item in reversed(self._children_of(node, for_search=for_search)):
+                    stack.append((f"{path}/{item.name}", item, False))
 
     async def find(
         self, pattern: str, root: str = "/", *, include_projected: bool = False
@@ -377,14 +416,17 @@ class VirtualFileSystem:
         """按 glob 找路径。
 
         ``pattern`` 不含 ``/`` 时匹配 basename；含 ``/`` 时匹配相对 ``root`` 的路径。
+        默认遵守 ``should_be_included_in_search``（目录剪枝、显式根本身仍进入）；
+        ``include_projected=True`` 时包含所有节点。遍历使用完整子节点列表。
         """
         matches: list[str] = []
-        for path, node in await self.walk(root):
+        base = normalize_vfs_path(root).rstrip("/")
+        for path, node in await self.walk(
+            root, prune_hidden=not include_projected, for_search=True
+        ):
             if node.is_directory:
                 continue
-            if not include_projected and not node.should_be_included_in_search and node.is_symbolic:
-                continue
-            target = node.name if "/" not in pattern else path[len(root.rstrip("/")) :].lstrip("/")
+            target = node.name if "/" not in pattern else path[len(base):].lstrip("/")
             if fnmatch.fnmatch(target, pattern):
                 matches.append(path)
         return sorted(matches)

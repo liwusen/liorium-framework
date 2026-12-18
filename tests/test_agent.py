@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import shutil
 from dataclasses import replace
@@ -374,6 +375,35 @@ async def test_artifact_uri_reads_full_output(agent_workspace: Path) -> None:
         text = await tools["read"].ainvoke({"uri": f"artifact://{output_id}"})
         assert "第一行" in text
         assert "x" * 2000 in text
+    finally:
+        await agent.close()
+
+
+@pytest.mark.asyncio
+async def test_artifact_media_projection_reads_all_modalities(agent_workspace: Path) -> None:
+    agent, _model = make_agent(agent_workspace, ["好"])
+    await agent.start()
+    try:
+        clip = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 16
+        voice = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16
+        video_id = agent.artifacts.put_media(
+            "video", data=clip, mime="video/mp4", tool_name="execute"
+        )
+        audio_id = agent.artifacts.put_media(
+            "audio", data=voice, mime="audio/wav", tool_name="execute"
+        )
+        tools = {tool.name: tool for tool in agent.tools}
+
+        video_payload = json.loads(await tools["read"].ainvoke({"uri": f"artifact://{video_id}"}))
+        audio_payload = json.loads(await tools["read"].ainvoke({"uri": f"artifact://{audio_id}"}))
+        assert video_payload["text"].endswith(f"[视频: artifact://{video_id}]")
+        assert audio_payload["text"].endswith(f"[音频: artifact://{audio_id}]")
+        assert agent.artifacts.read_media_bytes(video_id) == (clip, "video/mp4", "video")
+
+        (agent_workspace / "artifacts" / "media" / f"{video_id}.mp4").unlink()
+        assert await tools["read"].ainvoke({"uri": f"artifact://{video_id}"}) == (
+            f"[找不到 artifact: {video_id}]"
+        )
     finally:
         await agent.close()
 

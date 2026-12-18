@@ -292,20 +292,25 @@ class CliSession:
         # 宿主注入了 model_factory（测试 / 嵌入）时不要换成池里的工厂。
         swap = self._factory_override is None
         old_chat, old_compact = agent.model_factory, agent.compact_model_factory
+        old_api_format, old_modalities = agent.api_format, agent.model_input_modalities
         if swap:
             agent.model_factory = build.pool.chat
             agent.compact_model_factory = build.pool.compact
+        agent.api_format = build.api_format or None
+        agent.model_input_modalities = tuple(build.input_modalities)
         try:
             result = await agent.apply(build.spec, force=True)
         except Exception as exc:  # noqa: BLE001
             if swap:
                 agent.model_factory, agent.compact_model_factory = old_chat, old_compact
+            agent.api_format, agent.model_input_modalities = old_api_format, old_modalities
             await build.close()
             self.ui.error(f"应用 profile 失败: {type(exc).__name__}: {exc}")
             return False
         if result.failed:
             if swap:
                 agent.model_factory, agent.compact_model_factory = old_chat, old_compact
+            agent.api_format, agent.model_input_modalities = old_api_format, old_modalities
             await build.close()
             self.ui.error(f"应用 profile 失败: {result.failed}")
             return False

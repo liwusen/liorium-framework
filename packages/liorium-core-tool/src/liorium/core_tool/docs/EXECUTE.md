@@ -26,13 +26,17 @@ for path in await vfs.find("*.md", "agent://notes"):
     print(path, len(text.splitlines()))
 ```
 
-- 先 `await tool.list()` / `await harness.info()` 确认当前可见能力；不要猜工具名。
+- 先 `await tool.list()` / `await harness.info()` 确认当前可见能力与 `mounts`；不要猜工具名或 scheme。
 - 工具：`await tool.call("read", {"path": ...})` 或 `await tool.read({...})`。
-- VFS：`await vfs.read_text / write_text / find / tree / edit_text / remove`。
-- 产物：`await artifacts.put(...)` / `await artifacts.get(...)`；结果直接处理。
+- VFS：`await vfs.read_text / write_text / find / search / tree / edit_text / remove`。
+- 产物：`await artifacts.list()` / `await artifacts.get(...)` / `await artifacts.put(...)`；
+  回查历史输出用 `await vfs.search(pattern, "artifacts://")` 或 `await vfs.search(pattern, "memories://")`
+  （记忆优先 `memory_search`）。能力包模块先用 `await modules.names()` 查名字。
 - 会话：变量、导入、`cd` 跨调用保留；同一任务先复用，只有状态损坏或需要隔离才
   `reset=True`。需要长期驻留的命令用 `job`，不要占住 `execute`。
-- 图片：`await toolMMOutput.put(base64_str)`，不要把原始 base64 打印到 stdout。
+- 图片 / 视频 / 音频：`await toolMMOutput.put(base64_str, mime="")`（音视频必须给 `mime`；
+  图片可省略）或 `await toolMMOutput.putFile(path, mime="")`；不要把原始 base64 打印到
+  stdout。媒体经磁盘暂存 / 源文件复制进 OutputStore，结果只带 `*_refs` 引用。
 - 输出统一 UTF-8：Python 子进程设置 `PYTHONUTF8=1` / `PYTHONIOENCODING=utf-8`，
   PowerShell 设置 UTF-8 输出；stdout/stderr 只按 UTF-8 解码，不再回退系统代码页。
   需要完整中文/emoji 时用默认 PowerShell；显式 `shell="cmd"` 仍受 cmd 控制台代码页限制。
@@ -73,9 +77,10 @@ execute(
 `[Session: ...]` 只在状态不是 `reused` 时出现：`new` / `reset` / `restarted` / `lost`。
 空输出显示 `(无输出)`。非零退出码不会让工具失败。
 
-Python cell 里用 `await toolMMOutput.put(base64_str)` 放入的图片会自动并入本次结果，
-返回 `{"kind":"multimodal_tool_result","text":<常规输出>,"image_refs":[...]}`；图片由
-下一次模型请求还原成图片块。每次 cell 开始时清空，跨 cell 不累积。
+Python cell 里用 `await toolMMOutput.put(...)` / `putFile(...)` 放入的媒体会自动并入本次
+结果：返回 `{"kind":"multimodal_tool_result","text":<常规输出>,"image_refs":[...],
+"video_refs":[...],"audio_refs":[...]}`（只出现非空字段）；媒体由下一次模型请求按配置与
+模型能力还原成原生块或显式文本。每次 cell 开始时清空，跨 cell 不累积。
 
 ## 超时
 
@@ -87,8 +92,10 @@ Python cell 里用 `await toolMMOutput.put(base64_str)` 放入的图片会自动
 被执行的代码可以回调当前 Agent：
 
 - Python：`await tool.read({"path": "..."})`、`await vfs.read_text("agent://...")`、
-  `await harness.info()`、`await artifacts.get("...")`、
-  `await toolMMOutput.put(base64_str)`（校验后自动并入本次多模态结果）。
+  `await vfs.search(pattern, "artifacts://")`、`await artifacts.list()`、`await harness.info()`、
+  `await artifacts.get("...")`、`await modules.names()`、
+  `await toolMMOutput.put(base64_str, mime="...")` / `putFile(path, mime="...")`
+  （校验后自动并入本次多模态结果，只返回 artifact 引用）。
 - Shell：`liorium-bridge --help`。
 
 完整 API 见 `agent://docs/core/BRIDGE.md`。

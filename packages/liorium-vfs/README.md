@@ -76,7 +76,11 @@ graph LR
 - `liorium-vfs` 只依赖 `liorium-core` + 标准库；
 - 能力包依赖它，是因为 `Realm.mounts()` 的返回类型是 `VfsMount`；
 - **VFS 里不放真相**：节点要么是显式 `VfsContent`，要么是从 realm store 现算的投影；
-  realm 状态投影必须 `should_be_included_in_search=False`。
+  realm 状态投影必须 `should_be_included_in_search=False`。该标志在从祖先遍历
+  `search` / `find` 时剪掉整棵子树；显式把该目录作为搜索根仍会进入（artifact /
+  memory 投影据此只在 `artifacts://` / `memories://` 下可搜）。
+- 懒加载目录若普通 `list()` 有分页上限，可另设 `search_children_provider` 给
+  `search` / `find` 完整子节点列表。
 
 ## 测试
 

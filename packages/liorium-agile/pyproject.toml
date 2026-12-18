@@ -1,6 +1,6 @@
 [project]
 name = "liorium-agile"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Agile 能力包：Agent 可编程模块（常驻子进程 / 协程 handler / 可编程 push）"
 readme = "README.md"
 requires-python = ">=3.11"

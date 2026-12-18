@@ -226,10 +226,11 @@ class SubagentRealm(BaseRealm):
             "再 `write input.md` 启动；启动是异步的。\n"
             "- 用 `wait_for_subagent` / `wait_for_subagents` 等结果，或先做别的；"
             "终态会自动收到 context 提醒，不要轮询。\n"
-            "- 结论看 `finalResult.md`，过程看 `output.md`；不要用转录代替结论。\n"
+            "- 结论看 `finalResult.md`，过程看 `output.md`；不要用转录代替结论。"
+            "长 `output.md` 用 `search(pattern, path=\"subagents://<name>/\")` 找行。\n"
             "- 运行中写 `TASK.md` / `toolsets.md` / `input.md` 会被拒绝；先停或等结束。\n"
             "- 子代理看不到你的 `agent://`、`/subagents`、`todo://`；"
-            "共享工作区、`/memories`、`/skills`。要传内容就写进 TASK/input 或工作区。\n"
+            "共享工作区、`/memories`、`/skills`、`/artifacts`。要传内容就写进 TASK/input 或工作区。\n"
             "- 多个子代理可并行；只给互不依赖的任务。\n"
             "- 失败或被叫停时读 `output.md` / `finalResult.md` 确认已有结果。"
         )
@@ -772,6 +773,7 @@ class SubagentRealm(BaseRealm):
             realms=realms,
             toolsets={"default": record.toolsets},
             limits=self.parent.spec.limits,
+            media=self.parent.spec.media,
             boot=None,
             workspace_root=self.parent.spec.effective_workspace_root,
         )
@@ -786,6 +788,7 @@ class SubagentRealm(BaseRealm):
             artifacts=self.parent.artifacts,
             root_agent=self.parent,
             api_format=self.parent.api_format,
+            model_input_modalities=self.parent.model_input_modalities,
             system_prompt_override=record.system_prompt or None,
             # toolsets 过滤在 Agent 装配末尾执行；结论工具不属于任何工具组，
             # 但必须放行，否则子代理根本看不到 finalResultTool。

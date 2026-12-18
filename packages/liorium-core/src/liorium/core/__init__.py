@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "1.0.0-rc.1"
 
 from .canonical import canonicalize, fingerprint, short_fingerprint
 from .errors import (
@@ -32,11 +32,13 @@ from .redact import redact_secrets
 from .types import (
     AGENT_EVENT_TYPES,
     ALL_EVENT_TYPES,
+    Audio,
     Binary,
     ContextItem,
     Event,
     Image,
     Text,
+    Video,
     VfsContent,
     content_kind,
     content_size,
@@ -62,6 +64,7 @@ from .uri import ParsedUri, parse, vfs_uri
 __all__ = [
     "AGENT_EVENT_TYPES",
     "ALL_EVENT_TYPES",
+    "Audio",
     "Binary",
     "CheckpointError",
     "ConfigError",
@@ -80,6 +83,7 @@ __all__ = [
     "SpecError",
     "Text",
     "ToolNameConflictError",
+    "Video",
     "TurnError",
     "TurnInterrupted",
     "LioriumError",

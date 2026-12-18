@@ -5,7 +5,8 @@
 - VFS 用 ``vfs.find`` 取文件命中（复用其「不含 ``/`` 匹配 basename、含 ``/`` 匹配
   相对 root 的路径」语义），目录另外遍历一次 ``vfs.walk`` 收集——因为
   ``vfs.find`` 只返回文件，而模型需要看到目录；
-- ``should_be_included_in_search=False`` 的投影节点一律跳过（realm 状态不是资源）；
+- ``should_be_included_in_search=False`` 的节点从祖先遍历时被剪枝；显式把目录作为
+  root 时仍进入（``artifacts://`` / ``memories://`` 因此可列）；
 - 真实文件用 ``Path.rglob``；
 - **目录结果带 ``/`` 后缀**，一眼能区分文件和目录；
 - 结果最多 ``max_results`` 条，超出追加截断提示。
@@ -64,24 +65,22 @@ async def _find_vfs(
     base = normalize_vfs_path(root.path)
     found: list[str] = []
 
-    # 文件：交给 vfs.find（它已处理 basename / 相对路径两种匹配）
+    # 文件：交给 vfs.find（它已处理 basename / 相对路径两种匹配，并遵守搜索标志）
     file_paths = await runtime.vfs.find(pattern, root=base)
     for vfs_path in file_paths:
         node = await runtime.vfs.stat(vfs_path)
         if node is None or node.is_directory:
             continue
-        if not node.should_be_included_in_search:
-            continue  # 非 symbolic 的投影节点 vfs.find 不会过滤，这里补齐
         found.append(vfs_display(vfs_path, root.scheme))
 
-    # 目录：vfs.find 不返回目录，单独遍历一次
-    for vfs_path, node in await runtime.vfs.walk(base):
+    # 目录：vfs.find 不返回目录，单独遍历一次（同样剪枝 + 完整懒投影）
+    for vfs_path, node in await runtime.vfs.walk(
+        base, prune_hidden=True, for_search=True
+    ):
         if not node.is_directory:
             continue
         if vfs_path == base or vfs_path in ("", "/"):
             continue  # 不把搜索根本身当成结果
-        if not node.should_be_included_in_search:
-            continue
         relative = (
             vfs_path[len(base.rstrip("/")):].lstrip("/")
             if base != "/"
@@ -143,7 +142,8 @@ def make_find_tool(runtime: ToolRuntime):
           `<scheme>://` = 虚拟文件系统（例如 `agent://`、`skills://demo`）。
         - **目录结果带 `/` 后缀**；隐藏文件/目录默认跳过（避免把 `.venv` 整个翻出来），
           显式把隐藏目录当 root 时仍然可用。
-        - realm 投影节点（`should_be_included_in_search=False`）不出现。
+        - `agent://` 会跳过状态投影与 `/artifacts`、`/memories` 子树；把
+          `artifacts://` / `memories://` 显式作为 root 可以列出它们（单数别名等价）。
         - 最多返回 max_results 条，超出会在末尾提示截断。
 
         Args:

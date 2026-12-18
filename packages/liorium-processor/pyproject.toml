@@ -1,6 +1,6 @@
 [project]
 name = "liorium-processor"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Processor：把重计算放进受管子进程（无内置 Processor）"
 readme = "README.md"
 requires-python = ">=3.11"

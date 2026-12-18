@@ -42,7 +42,26 @@
 | `show_line_number` | `False` | 每行前置**文件绝对行号** `N:line`（配合 edit） | 见 §4.4（**并非处处生效**） |
 | `with_metadata` | `True` | 列举是否附 `[大小, 行数, 日期]` / `[说明]` | 目录类列举（§6） |
 
-工具名 `read`（`read.name == "read"`）→ artifact id 形如 `read_7`。docstring 是 prompt 的一部分，冻结口径：源码默认只给结构化摘要、`:raw` 关闭、目录一律自动列举（结尾 `/` 可省）、默认每条附 `[大小, 行数, 日期]`（VFS 节点则是 `[用途描述]`）、非视觉模型必须 `force_plain_text=True`。
+### 2.1 模态感知的工具描述与核心提示词（2026-12-18）
+
+`read` 的 description 不是固定 docstring：`build_read_tool(runtime)` 通过
+`read_tool_description(media_options=..., model_input_modalities=..., api_format=...)`
+按**当前模型实际可用模态**生成；`LioriumAgent._prepare_runtime()` 在启动和 `apply()`
+时用 `with_read_tool_description` 刷新（模型热切换时先生成副本再进新 graph）。
+
+判定统一走 `liorium.core.media.supported_media_kinds`（与 `mm_bridge` 的请求期门控同一套）：
+`media.<kind>.enabled=false` → `native` 显式覆盖 → Provider `/models` 的输入模态 →
+`api_format` 内置矩阵。描述只宣传真正可送原生块的模态；支持视频时明确写：
+**视频理解系统（`stream://`）用于长视频和实时视频的预处理（分段、关键帧/拼图、
+音频分析等）；`read` 是直接读取原始视频，可能成本更高；长视频/实时流优先用视频
+理解系统，只有需要直接查看原始视频时再用 `read`**。支持音频时提示可直接用 `read`
+读取音频文件；无可用模态时说明只返回引用/元数据、不附加原生块。
+
+`CoreToolRealm.prompt_fragment()` 读取 `RealmContext.agent_spec.media`、
+`model_input_modalities` 与 `api_format`，按同一判定写入对应的媒体可用性说明、
+视频理解系统选择规则，以及 `execute` 中 `toolMMOutput.put/putFile` 的可产出模态。
+
+工具名 `read`（`read.name == "read"`）→ artifact id 形如 `read_7`。docstring 是 prompt 的一部分：源码默认只给结构化摘要、`:raw` 关闭、目录一律自动列举（结尾 `/` 可省）、默认每条附 `[大小, 行数, 日期]`（VFS 节点则是 `[用途描述]`）、不支持的模态只回引用或元数据。
 
 ## 3. URI 解析（`core/uri.py`）
 
@@ -188,7 +207,7 @@ return _numbered(selected, s) if show_line_number else "\n".join(selected)
 > 以下均为 f-string 原文；`{...}` 是插值。`[` `]`、全/半角标点、空格、换行位置必须一致。
 
 ### 5.1 `file`（裸路径 / 未知 scheme）—— `_read_file`（`read.py:658-707`）
-分派顺序：①`path==""` → `"."`（列 CWD）→ ②目录（`parsed.is_dir or (exists and is_dir)`，**末尾无 `/` 的真实目录也列举**）→ `_list_directory` → ③不存在 → 依次试 `WORKDIR_ROOT/path`、`PROJECT_ROOT/path`，都无 → `[文件不存在: {path_str}]` → ④`IMAGE_EXTENSIONS` → `_read_image`（**选择器被忽略**）→ ⑤`open(encoding="utf-8", errors="replace")`，异常 → `读取文件出错: {e}` → ⑥有行选择器 → `_apply_selector_to_text`（**不截断**）→ ⑦`is_raw` → `_truncate_long(_apply_selector_to_text(content, None, show_line_number))` → ⑧`SOURCE_EXTENSIONS` → `_structural_summary` → ⑨其余 `_truncate_long`。
+分派顺序（2026-12-17 全模态）：①`path==""` → `"."`（列 CWD）→ ②目录 → `_list_directory` → ③不存在 → `[文件不存在: {path_str}]` → ④后缀命中共享媒体表 → 读文件头签名校验；匹配则返回 `file://` 引用 JSON，不符则继续 → ⑤按文本嗅探读内容，异常 → `读取文件出错: {e}` → ⑥有行选择器 → `_apply_selector_to_text`（**不截断**）→ ⑦`is_raw` → `_truncate_long` → ⑧`SOURCE_EXTENSIONS` → `_structural_summary` → ⑨其余 `_truncate_long` 或二进制文本。
 
 **目录列举**（`_list_directory`，`read.py:744-760`）：排序 `sorted(iterdir(), key=lambda e: (e.is_file(), e.name.lower()))` ⇒ **目录先、文件后**，各自小写升序；每行 2 空格缩进，目录名后加 `/`；元数据行仅 `with_metadata and not is_dir` 时出现，4 空格 + `[...]`。模板 `f"  {entry.name}{'/' if is_dir else ''}"` + `f"    [{meta}]"`。**空目录返回 `""`（空字符串）**`[实测]`。异常 → `列出目录出错: {e}`。
 
@@ -205,13 +224,16 @@ return _numbered(selected, s) if show_line_number else "\n".join(selected)
 
 **二进制**：read **没有**二进制检测/跳过 `[冻结]`。非图片后缀会用 `errors="replace"` 读成乱码（可能再被截断）；只有图片扩展名会改变路径。Liorium 若加「跳过二进制」属新增行为，需同步 prompt。
 
-**图片文件**（`_read_image`，`read.py:895-918`）：`force_plain_text=True` 返回（`类型:` 是**原始后缀**，不是 mime）：
+**磁盘图片 / 视频 / 音频**（2026-12-17 全模态，`README` 的 `core.media` 共享表）：`force_plain_text=True` 返回（`类型:` 是**原始后缀**，不是 mime）：
 ```
-[图片文件: {path.name}]
-大小: {len(raw)} bytes
+[图片文件: {path.name}]  / [视频文件: ...]  / [音频文件: ...]
+大小: {size} bytes
 类型: {path.suffix}
 ```
-否则返回 JSON（`ensure_ascii=False`，key 顺序 `kind`/`text`/`images`）：`{"kind":"multimodal_tool_result","text":"图片文件: {name} ({n} bytes)","images":[{"url":"data:{mime};base64,{b64}"}]}`。`mime_map`：`.png→image/png`、`.jpg/.jpeg→image/jpeg`、`.gif→image/gif`、`.webp→image/webp`、`.bmp→image/bmp`、`.svg→image/svg+xml`；未知后缀 `image/png`。支持集 `IMAGE_EXTENSIONS={".png",".jpg",".jpeg",".gif",".webp",".bmp",".svg"}`（**`.svg` 被当图片**）。
+否则先校验文件头签名，匹配时返回 JSON（`ensure_ascii=False`）：
+`{"kind":"multimodal_tool_result","text":"图片文件: {name} ({n} bytes)","image_refs":["file://<绝对路径>"]}`；
+视频/音频用 `视频文件:` / `音频文件:` 与 `video_refs` / `audio_refs`。**不再返回 `images` data URL**。
+签名与后缀/MIME 不符时退回二进制文本路径。共享后缀表：图片 `.png/.jpg/.jpeg/.gif/.webp/.bmp/.svg`；音频 `.wav/.mp3/.ogg/.flac/.m4a/.aac/.opus/.webm`（`.webm` 按声明可为音频）；视频 `.mp4/.webm/.mov/.mkv/.avi`。`force_plain_text` 对 VFS `Image`/`Video`/`Audio` 分别返回 `[图片: name]` / `[视频: name]` / `[音频: name]` + 大小 + MIME。
 
 ### 5.2 结构化摘要 `_structural_summary`（源码专用，`read.py:763-833`）
 触发：无行选择器、非 `:raw`、后缀 ∈ `SOURCE_EXTENSIONS = {".py",".ts",".js",".rs",".go",".java",".cpp",".c",".h",".jsx",".tsx",".vue",".rb",".swift"}`。
@@ -251,8 +273,8 @@ return "\n".join(lines[:300]) + f"\n[... 共 {len(lines)} 行, 已截断]"
 | `path==""` 且非空 | `"可用的 artifact:\n" + "\n".join(f"  artifact://{aid}" for aid in available[-20:])` |
 | id 不存在 | `[找不到 artifact: {output_id}]` |
 | 有选择器，或（`show_line_number` 且非图片类） | `_apply_selector_to_text(art.content, selector_lines, show_line_number=)` |
-| 图片类（`("image","multimodal")`）+ `force_plain_text` | `art.content or f"图片 artifact: {output_id}"`（只有描述） |
-| 图片类 + 未 plain | JSON `{"kind":"multimodal_tool_result","text":"{desc}\n[图片: artifact://{output_id}]","artifact": output_id}` |
+| 媒体类（`Image` / `Video` / `Audio`）+ `force_plain_text` | `art.content or f"{图片|视频|音频} artifact: {output_id}"`（只有描述） |
+| 媒体类 + 未 plain | JSON `{"kind":"multimodal_tool_result","text":"{desc}\n[{图片|视频|音频}: artifact://{output_id}]","artifact": output_id}` |
 | 其它文本 | `art.get()` —— **全文，不截断、不加提示** |
 
 列表只给**最近 20 个**（`list_ids()` 按 `created_at` 升序）。`[实测]`：`artifact://read_71:5-7` → `row5\nrow6\nrow7`；`artifact://nope` → `[找不到 artifact: nope]`。注意「引用形态」是冻结的桥接协议：MultimodalBridgeMiddleware 只认 `kind=="multimodal_tool_result"` + `artifact`（§9）。
@@ -402,8 +424,8 @@ return ", ".join(parts)
 - `TestURIParse`（26 个用例）：§3.5 全表，含 `:50+20`、`:raw`、`:-20:-10`、`:-20--10`、`:-20`、`:-20-10`、`20--10`、目录尾斜杠、`memory://` 根、query、`D:/dev/test.py` 不被当选择器。
 - `TestOutputStore`：短摘要无 `artifact://`；60001 字符摘要含 `artifact://` 与 `…`；`peek` 的 `lines==1`/`size==4`；`get(offset,limit)`；`list_ids`；缺失 `找不到`；`clear`；id 前缀 `shell_`/`py_`。
 - `TestReadTool`：artifact 全文/区间/缺失；`_format_tree` 单层 `"//\n  diary/\n  user/\n  auto_index.md"`（断言 `"2026-07-11" not in text`）；`is_dir` 矩阵；结构摘要含 `foo`/`bar`/`MyClass` 与 `结构摘要` 或 `[文件`；`:raw` 与原文**完全相等**且摘要不含 `return 42`；skill `:raw` 相等、编号 `"1:def download(url):\n2:    return url\n3:"`；raw 编号截断时第 300 行 `300:line300`、第 301 行以 `[` 开头含 `已截断`；`sourceCode://…:1-3` 首行以 `1:` 开头；memory 文档编号 `"1:alpha\n2:beta"`；文件区间 3-5；目录列举；不存在；`agent://index.md` 含 `agent://tool_use.md` 与 `sourceCode://{PATH}`；`sourceCode://README.md`；越界 `不允许`；根/子目录列举（含无尾斜杠）；memory 目录无尾斜杠；agent 目录无尾斜杠；skill 列举 + 显式文件；skill 越界；img_source 截图（`屏幕截图`/`grid: True`/`scale: 0.5`）、`scale 必须满足`、摄像头（`摄像头 2`/`camera_id: 2`）。
-- `TestReadImage`/`TestReadForcePlainText`：multimodal JSON 的 `kind`、`text` 含 `图片文件`、`images[0].url` 前缀 `data:image/png;base64,`；plain 不含 `multimodal_tool_result`/`base64`/`data:image`；artifact 图片 plain 含描述。
-- `TestMiddlewareMultimodal`：结果只带引用（`len < 1000`）；artifact 存 `content_base64`/`mime_type`；已有引用形态**不再复制** artifact。
+- `TestReadImage`/`TestReadForcePlainText`：磁盘图片/视频/音频返回 `image_refs`/`video_refs`/`audio_refs` 且值为 `file://` 绝对路径，不含 `images`/`data:image`/`base64`；plain 不含 `multimodal_tool_result`/`base64`/`data:image`；artifact 媒体 plain 含描述。
+- `TestMiddlewareMultimodal`：结果只带引用（`len < 1000`）；磁盘 artifact 的 `artifact.json` 只写 `media`（`kind`/`mime`/`bytes`/`file`，无 base64），媒体文件在 `<root>/media/`；已有引用形态**不再复制** artifact。
 - `TestToolOutputStoreBinding`：store 重置后新 artifact 仍可被 `read(artifact://…)` 解析。
 - `TestNegativeSelectorApplication`：无选择器编号 `"1:line001\n2:line002\n3:line003"`、空串 → `""`；`(-20,-10)` 于 40 行首行 `21:line021`、末行 `31:line031`、共 11 行；`(-1,-1)` → `"40:line040"`；`(-50,-40)` clamp 到 `1:line001`；`(5,10)` → `5:line005`..`10:line010`。
 
@@ -415,12 +437,12 @@ return ", ".join(parts)
 ## 9. read 的外围契约：OutputStore + 中间件（不能只搬 read.py）
 所有工具都经 `wrap_tool_output()`（`middleware/__init__.py`），read 的返回值**不等于**模型看到的文本。完整实现细节见 `docs/design/vfs-output-mw.md`（§4.6 截断/§4.7 `read artifact://` 重发语义），此处只列 Liorium 必须保住的行为：
 1. 结果 ≤120 字符**且无换行** → 原样返回（不建 artifact）。
-2. 否则 `store.put(output, tool_name)` → 返回 `Artifact.summary()`：多模态 → `[{desc} — {n}张图片: artifact://{id}]`；`"image"` → `[图片: artifact://{id}]`；空 → `(空输出)`；**≤300 行且 ≤60000 字符 → 原样**（多数 read 输出因此对模型透明）；否则截断 + `\n[内容过长,已经截断.请使用行数选择器读取完整输出: artifact://{id}]`。
+2. 否则 `store.put(output, tool_name)` → 返回 `Artifact.summary()`：媒体 → `[图片|视频|音频: artifact://{id}]`；旧 `"image"` → `[图片: artifact://{id}]`；空 → `(空输出)`；**≤300 行且 ≤60000 字符 → 原样**（多数 read 输出因此对模型透明）；否则截断 + `\n[内容过长,已经截断.请使用行数选择器读取完整输出: artifact://{id}]`。
 3. 工具抛异常 → `store.put(str(e), metadata={"status":"error"})` + `工具执行出错\n[完整输出: artifact://{id}]`。
-4. 多模态 dict/multimodal JSON → `put_multimodal()`（存 base64 + `image_count`），文本变 `"{text}\n[{count} 张图片已保存: artifact://{id}]"`；已是引用形态（有 `artifact`、无 `images`）则原样透传。
+4. 多模态 dict/multimodal JSON → 有 `artifact` 或 `image_refs`/`video_refs`/`audio_refs` 且无内联媒体时原样透传、不复制进 store；内联多模态则 `put_multimodal()`（媒体写外置文件 / 内存，`media_count`），文本按模态计数摘要（图片沿用 `"{text}\n[{n} 张图片已保存: artifact://{id}]"`）。
 5. artifact id = `f"{short_tool_name}_{counter}"`；`short` 剥后缀 `Tool`/`_tool`/`Func` 后查表（`sys_exec→shell`、`python_exec→py`、`read_text_file→read`、`write_text_file→write`、`list_directory→ls`、`memory_search→mem`、`request_human_approval→hil`、`show_nimble_window→nimble`），否则 `name.lower()[:12]` ⇒ read 产物为 `read_N`。
 6. 单例以 `state.AGENT_ROOT/artifact.json` 为存储路径；路径变化或 `reset_output_store()` 后重建 ⇒ 包装器必须**每次调用现取** store（`test_artifact_written_after_store_reset_is_resolvable`）。
-7. `Artifact.get(offset=0, limit=None)`：0-based 行偏移，`limit=None` 返回剩余全部，`\n` join；`size = len(content) + len(content_base64 or "")//4*3`；`lines = content.count("\n") + (1 if content else 0)`。
+7. `Artifact.get(offset=0, limit=None)`：0-based 行偏移，`limit=None` 返回剩余全部，`\n` join；`size = len(content) + sum(media.bytes)`；`lines = content.count("\n") + (1 if content else 0)`。
 
 ## 10. search / find 的结果格式与拒绝行为
 

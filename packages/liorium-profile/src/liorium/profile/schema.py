@@ -57,17 +57,30 @@ class BootConfig(BaseModel):
     message: str | None = None
 
 
-class ImageConfig(BaseModel):
-    """图片入站配置；``file_api=false`` 时一律 inline。"""
+class ModalityConfig(BaseModel):
+    """单模态请求期门控配置。"""
 
     model_config = ConfigDict(extra="forbid")
 
+    enabled: bool = True
     file_api: bool = True
-    max_per_request: int = Field(default=16, ge=1)
-    max_inline_bytes: int = Field(default=6 * 1024 * 1024, ge=0)
+    native: bool | None = None
+
+
+class ImageConfig(ModalityConfig):
+    """图片模态配置；``detail`` 只属于图片。"""
+
     detail: Literal["auto", "low", "high"] = "auto"
-    native_audio: bool | None = None
-    native_video: bool | None = None
+
+
+class MediaConfig(BaseModel):
+    """图片 / 视频 / 音频三类媒体配置。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    image: ImageConfig = Field(default_factory=ImageConfig)
+    video: ModalityConfig = Field(default_factory=ModalityConfig)
+    audio: ModalityConfig = Field(default_factory=ModalityConfig)
 
 
 class RealmEntry(BaseModel):
@@ -99,7 +112,7 @@ class AgentProfile(BaseModel):
     prompt: list[str] = Field(default_factory=list)
     boot: BootConfig = Field(default_factory=BootConfig)
     limits: LimitsConfig = Field(default_factory=LimitsConfig)  # type: ignore[assignment]
-    images: ImageConfig = Field(default_factory=ImageConfig)
+    media: MediaConfig = Field(default_factory=MediaConfig)
     toolsets: dict[str, list[str]] = Field(default_factory=dict)
     realms: list[RealmEntry] = Field(default_factory=list)
     frontends: list[FrontendEntry] = Field(default_factory=list)

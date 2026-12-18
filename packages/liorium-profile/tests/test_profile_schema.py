@@ -65,5 +65,14 @@ def test_defaults() -> None:
     assert profile.realms == []
     assert profile.limits.context_window == 0
     assert profile.boot.message is None
-    assert profile.images.native_audio is None
-    assert profile.images.native_video is None
+    assert profile.media.image.enabled is True
+    assert profile.media.image.file_api is True
+    assert profile.media.image.native is None
+    assert profile.media.image.detail == "auto"
+    assert profile.media.video.enabled is True
+    assert profile.media.audio.enabled is True
+
+
+def test_old_images_config_is_rejected() -> None:
+    with pytest.raises(ValidationError, match="images"):
+        AgentProfile.model_validate({"version": 1, "images": {"file_api": True}})

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 import shutil
 import sys
@@ -400,6 +401,55 @@ async def test_execute_tool_mm_output_rejects_invalid_image(execute_tool) -> Non
     assert "multimodal_tool_result" not in output
     assert "BridgeError" in output
     assert "图片" in output or "base64" in output
+
+
+async def test_execute_tool_mm_output_put_file_video_and_audio(
+    execute_tool, workspace: Path
+) -> None:
+    clip = workspace / "clip.mp4"
+    clip.write_bytes(b"\x00\x00\x00\x18ftypisom" + b"\x00" * 16)
+    voice = workspace / "voice.wav"
+    voice.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16)
+    code = (
+        f"print('file-media')\n"
+        f"await toolMMOutput.putFile({str(clip)!r}, mime='video/mp4')\n"
+        f"await toolMMOutput.putFile({str(voice)!r}, mime='audio/wav')"
+    )
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    payload = json.loads(output)
+    assert payload["kind"] == "multimodal_tool_result"
+    assert "file-media" in payload["text"]
+    assert len(payload["video_refs"]) == 1
+    assert len(payload["audio_refs"]) == 1
+    assert all(ref.startswith("artifact://") for ref in payload["video_refs"])
+    assert clip.exists() and voice.exists()
+
+
+async def test_execute_tool_mm_output_requires_mime_for_audio(execute_tool) -> None:
+    wav_b64 = base64.b64encode(
+        b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16
+    ).decode("ascii")
+    output = await execute_tool.ainvoke(
+        {
+            "command": f"await toolMMOutput.put({wav_b64!r})",
+            "language": "python",
+        }
+    )
+    assert "multimodal_tool_result" not in output
+    assert "BridgeError" in output
+    assert "mime" in output
+
+
+async def test_execute_tool_mm_output_put_file_rejects_bad_signature(
+    execute_tool, workspace: Path
+) -> None:
+    fake = workspace / "fake.mp4"
+    fake.write_bytes(b"not-a-video")
+    code = f"await toolMMOutput.putFile({str(fake)!r}, mime='video/mp4')"
+    output = await execute_tool.ainvoke({"command": code, "language": "python"})
+    assert "multimodal_tool_result" not in output
+    assert "BridgeError" in output
+    assert "签名" in output
 
 
 async def test_execute_tool_mm_output_rejects_mime_mismatch(execute_tool) -> None:

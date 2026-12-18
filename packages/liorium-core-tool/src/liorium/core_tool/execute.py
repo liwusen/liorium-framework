@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -72,20 +73,27 @@ def _timeout_message(result: ExecResult, language: str, limit: float) -> str:
     return "\n".join(parts)
 
 
-def _with_tool_images(text: str, result: ExecResult) -> str:
-    """本次 cell 放过图片时，把常规输出和图片引用合成多模态工具结果。"""
-
-    refs = tuple(getattr(result, "tool_mm_refs", ()) or ())
-    if not refs:
+def _with_tool_media(text: str, result: ExecResult) -> str:
+    """本次 cell 产生媒体引用时，把常规输出和三类引用合成多模态工具结果。"""
+    by_kind: dict[str, list[str]] = {"image": [], "video": [], "audio": []}
+    for item in tuple(getattr(result, "tool_mm_refs", ()) or ()):
+        if isinstance(item, Mapping):
+            kind = str(item.get("kind") or "")
+            uri = str(item.get("uri") or "")
+        else:  # 兼容旧调用方传入纯 URI（按图片处理）
+            kind, uri = "image", str(item)
+        if kind in by_kind and uri:
+            by_kind[kind].append(uri)
+    if not any(by_kind.values()):
         return text
-    return json.dumps(
-        {
-            "kind": "multimodal_tool_result",
-            "text": text,
-            "image_refs": list(refs),
-        },
-        ensure_ascii=False,
-    )
+    payload: dict[str, object] = {
+        "kind": "multimodal_tool_result",
+        "text": text,
+    }
+    for kind in ("image", "video", "audio"):
+        if by_kind[kind]:
+            payload[f"{kind}_refs"] = by_kind[kind]
+    return json.dumps(payload, ensure_ascii=False)
 
 
 def make_execute_tool(runtime: ToolRuntime):
@@ -132,7 +140,8 @@ def make_execute_tool(runtime: ToolRuntime):
         - 先 `await tool.list()` / `await harness.info()` 确认能力；工具用
           `await tool.call(name, args)` 或 `await tool.<name>(args)`，VFS 用 `await vfs.*`，
           产物用 `await artifacts.*`，不要用 Shell 拼 JSON 调桥。
-        - 多模态输出：`await toolMMOutput.put(base64_str)`；图片校验后自动并入本次工具结果，
+        - 多模态输出：`await toolMMOutput.put(base64_str, mime="")`（音视频必须提供 mime）
+          或 `await toolMMOutput.putFile(path, mime="")`；媒体校验后自动并入本次工具结果，
           与 stdout/stderr 一起成为 `multimodal_tool_result`。不要把 base64 打印到 stdout。
         - Shell 里用 `liorium-bridge` CLI（`liorium-bridge --help`）。
         - 完整文档：`read agent://docs/core/EXECUTE.md`、`read agent://docs/core/BRIDGE.md`。
@@ -197,8 +206,8 @@ def make_execute_tool(runtime: ToolRuntime):
             return f"[{kind}: {kind.lower()}]\n命令执行失败: {exc}"
 
         if result.timed_out:
-            return _with_tool_images(_timeout_message(result, lang, limit), result)
-        return _with_tool_images(_format_result(result, language=lang), result)
+            return _with_tool_media(_timeout_message(result, lang, limit), result)
+        return _with_tool_media(_format_result(result, language=lang), result)
 
     return execute
 

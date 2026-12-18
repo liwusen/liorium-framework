@@ -27,6 +27,8 @@ from .schema import (
     FrontendEntry,
     ImageConfig,
     LimitsConfig,
+    MediaConfig,
+    ModalityConfig,
     RealmEntry,
 )
 
@@ -36,6 +38,8 @@ __all__ = [
     "FrontendEntry",
     "ImageConfig",
     "LimitsConfig",
+    "MediaConfig",
+    "ModalityConfig",
     "ProfileBuild",
     "ProfileBuildError",
     "ProfileError",

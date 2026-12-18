@@ -222,6 +222,10 @@ class RealmContext:
     agent_spec: Any = None
     """装配进 Agent 时的 ``AgentSpec``（只读）。realm 可据此读 ``toolsets`` 等结构配置，
     但**不得**修改它；独立使用时为 ``None``。"""
+    model_input_modalities: tuple[str, ...] = ()
+    """当前模型 ``/models`` 上报的输入模态（MIME 列表）；用于按模型能力调整提示词与工具描述。"""
+    api_format: str | None = None
+    """当前解析出的 API 格式；无模型元数据时作为媒体能力回退矩阵。"""
     conversation_id: str = "main"
     """``state_scope="conversation"`` 的 realm 用它给状态分桶（v1.1）。"""
     tasks: RealmTaskScope = field(default_factory=RealmTaskScope)

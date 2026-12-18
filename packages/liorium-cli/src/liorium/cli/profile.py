@@ -80,7 +80,11 @@ def default_profile(*, provider_file: str | None = None) -> dict[str, Any]:
         "inbox": ".liorium-cli/agent",
         "prompt": ["AGENT.md"],
         "boot": {"message": None},
-        "images": {"file_api": True},
+        "media": {
+            "image": {"enabled": True, "file_api": True, "native": None, "detail": "auto"},
+            "video": {"enabled": True, "file_api": True, "native": None},
+            "audio": {"enabled": True, "file_api": True, "native": None},
+        },
         "toolsets": {},
         "realms": [
             dict(CORE_REALM),

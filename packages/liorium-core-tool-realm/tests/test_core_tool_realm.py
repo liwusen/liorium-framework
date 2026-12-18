@@ -35,6 +35,19 @@ class StubArtifacts:
     def put_multimodal(self, payload: Any, *, tool_name: str = "") -> str:
         return self.put(str(payload), tool_name=tool_name)
 
+    def put_media(
+        self,
+        kind: str,
+        *,
+        path: Any = None,
+        data: bytes | None = None,
+        mime: str = "",
+        tool_name: str = "",
+        meta: Any = None,
+    ) -> str:
+        del kind, path, data, mime, meta
+        return self.put("", tool_name=tool_name)
+
     def get(self, artifact_id: str) -> Any:
         return self.items.get(artifact_id)
 
@@ -53,6 +66,9 @@ async def started(
     artifacts: Any = "__default__",
     harness: Any = None,
     host: Any = None,
+    media: Any = None,
+    model_input_modalities: tuple[str, ...] = (),
+    api_format: str | None = None,
 ) -> tuple[CoreToolRealm, RealmContext]:
     realm = CoreToolRealm(SimpleNamespace(params=dict(params or {})))
     ctx = RealmContext(
@@ -63,7 +79,9 @@ async def started(
         inbox_dir=tmp_path,
         workspace_root=tmp_path,
         artifacts=StubArtifacts() if artifacts == "__default__" else artifacts,
-        agent_spec=SimpleNamespace(toolsets=dict(toolsets or {})),
+        agent_spec=SimpleNamespace(toolsets=dict(toolsets or {}), media=media),
+        model_input_modalities=model_input_modalities,
+        api_format=api_format,
         harness=harness,
         host=host,
     )
@@ -203,6 +221,7 @@ async def test_prompt_fragment_lists_present_tools(tmp_path: Path) -> None:
     assert "write" not in fragment
     assert "execute" not in fragment  # 没装就不吹
     assert "文件读写与搜索用" in fragment
+    assert "artifacts://" in fragment
 
 
 async def test_prompt_fragment_mentions_execute_when_present(tmp_path: Path) -> None:
@@ -214,6 +233,19 @@ async def test_prompt_fragment_mentions_execute_when_present(tmp_path: Path) -> 
     assert "批量" in fragment
     assert "tool.list" in fragment
     assert "reset=True" in fragment
+    assert "vfs.search" in fragment
+    assert "modules.names()" in fragment
+    assert "await modules.names()" in fragment
+
+
+async def test_prompt_fragment_chains_search_and_read_to_artifacts(tmp_path: Path) -> None:
+    realm, _ctx = await started(tmp_path)
+    fragment = realm.prompt_fragment()
+    assert 'search(pattern, path="artifacts://")' in fragment
+    assert 'read("artifacts://<id>:N-M")' in fragment
+    assert 'read("agent://")' in fragment
+    assert "不要猜未挂载的 scheme" in fragment
+    assert "agent://docs/core/" in fragment
 
 
 async def test_prompt_fragment_before_start_uses_full_workflow(tmp_path: Path) -> None:
@@ -222,6 +254,59 @@ async def test_prompt_fragment_before_start_uses_full_workflow(tmp_path: Path) -
     for name in ("read", "write", "search", "execute", "job"):
         assert name in fragment
     assert "toolMMOutput.put" in fragment
+
+
+async def test_prompt_and_read_description_follow_model_modalities(tmp_path: Path) -> None:
+    media = SimpleNamespace(
+        image=SimpleNamespace(enabled=True, native=None),
+        video=SimpleNamespace(enabled=True, native=None),
+        audio=SimpleNamespace(enabled=True, native=None),
+    )
+    realm, _ctx = await started(
+        tmp_path,
+        media=media,
+        model_input_modalities=("text", "image/png", "video/mp4", "audio/wav"),
+        api_format="openai_chat",
+    )
+    fragment = realm.prompt_fragment()
+    assert "图片" in fragment and "视频" in fragment and "音频" in fragment
+    assert "视频理解系统" in fragment
+    assert "长视频" in fragment and "实时" in fragment
+    assert "可能成本更高" in fragment
+    read_tool = next(tool for tool in realm.tools() if tool.name == "read")
+    assert "视频理解系统" in read_tool.description
+    assert "音频" in read_tool.description
+
+    image_only, _ = await started(
+        tmp_path / "image_only",
+        media=media,
+        model_input_modalities=("text", "image/png"),
+        api_format="openai_chat",
+    )
+    image_fragment = image_only.prompt_fragment()
+    assert "图片" in image_fragment
+    assert "视频理解系统" not in image_fragment
+    read_image = next(tool for tool in image_only.tools() if tool.name == "read")
+    assert "视频理解系统" not in read_image.description
+    assert "当前模型支持原生输入 图片" in read_image.description
+
+
+async def test_prompt_respects_disabled_video_config(tmp_path: Path) -> None:
+    media = SimpleNamespace(
+        image=SimpleNamespace(enabled=True, native=None),
+        video=SimpleNamespace(enabled=False, native=None),
+        audio=SimpleNamespace(enabled=True, native=None),
+    )
+    realm, _ctx = await started(
+        tmp_path,
+        media=media,
+        model_input_modalities=("text", "image/png", "video/mp4", "audio/wav"),
+        api_format="openai_chat",
+    )
+    fragment = realm.prompt_fragment()
+    assert "视频理解系统" not in fragment
+    read_tool = next(tool for tool in realm.tools() if tool.name == "read")
+    assert "视频理解系统" not in read_tool.description
 
 
 # ---------------------------------------------------------------------------

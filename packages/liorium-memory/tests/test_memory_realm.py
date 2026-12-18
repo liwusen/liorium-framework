@@ -235,3 +235,31 @@ async def test_stop_closes_owned_store(tmp_path: Path) -> None:
     assert db.is_file()
     await realm.stop(ctx)
     assert realm.store is None
+
+
+@pytest.mark.asyncio
+async def test_search_traversal_is_complete_and_hidden_from_agent_root(
+    tmp_path: Path, store: SqliteMemoryStore
+) -> None:
+    for index in range(60):
+        store.write(f"/bulk/f{index:03d}.md", f"内容 {index}")
+    ctx = make_ctx(tmp_path)
+    realm = MemoryRealm(SimpleNamespace(params={"list_limit": 10}), store=store)
+    await realm.start(ctx)
+    try:
+        parent = VirtualFileSystem(owner_id="agent")
+        parent.mount(realm.mounts()["/memories"])
+        # 从 agent 根搜索时剪掉 /memories 子树
+        from_root = [path for path, _ in await parent.walk("/", prune_hidden=True, for_search=True)]
+        assert not any(path.startswith("/memories") for path in from_root)
+        # 显式 memories:// 作为根时完整遍历（不受 list_limit 限制）
+        from_memories = [
+            path
+            for path, _ in await parent.walk("/memories", prune_hidden=True, for_search=True)
+        ]
+        assert "/memories/bulk/f000.md" in from_memories
+        assert "/memories/bulk/f059.md" in from_memories
+        # 普通 list() 仍然只看 list_limit
+        assert len(await parent.list("/memories/bulk")) == 10
+    finally:
+        await realm.stop(ctx)

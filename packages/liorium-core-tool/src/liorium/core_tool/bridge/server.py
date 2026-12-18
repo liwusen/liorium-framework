@@ -187,6 +187,7 @@ class BridgeServer:
         self._token = ""
         self._session_id = ""
         self._launcher_dir: Path | None = None
+        self._staging_dir: Path | None = None
         self._client_dir = Path(__file__).with_name("client")
         self._closed = False
         self.url = ""
@@ -199,7 +200,10 @@ class BridgeServer:
         self._loop = asyncio.get_running_loop()
         self._token = secrets.token_urlsafe(32)
         self._session_id = uuid.uuid4().hex
-        service = BridgeService(self._runtime, self._harness)
+        self._staging_dir = Path(tempfile.mkdtemp(prefix="liorium-bridge-media-"))
+        service = BridgeService(
+            self._runtime, self._harness, staging_dir=self._staging_dir
+        )
         handler = _make_handler(service, self._token, self._loop, self._session_id)
         http = ThreadingHTTPServer(("127.0.0.1", 0), handler)
         http.daemon_threads = True
@@ -243,6 +247,8 @@ class BridgeServer:
         env["LIORIUM_BRIDGE_SESSION"] = self._session_id
         env["LIORIUM_BRIDGE_VERSION"] = str(VERSION)
         env["LIORIUM_BRIDGE_TIMEOUT"] = str(RPC_TIMEOUT)
+        if self._staging_dir is not None:
+            env["LIORIUM_BRIDGE_STAGING"] = str(self._staging_dir)
         return env
 
     def _write_launchers(self) -> None:
@@ -285,6 +291,9 @@ class BridgeServer:
         launcher, self._launcher_dir = self._launcher_dir, None
         if launcher is not None:
             shutil.rmtree(launcher, ignore_errors=True)
+        staging, self._staging_dir = self._staging_dir, None
+        if staging is not None:
+            shutil.rmtree(staging, ignore_errors=True)
 
 
 __all__ = ["BridgeServer", "MAX_BODY", "RPC_TIMEOUT", "VERSION"]

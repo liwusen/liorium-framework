@@ -65,39 +65,44 @@ class Limits:
 
 
 @dataclass(frozen=True)
-class ImageOptions:
-    """图片入站策略：provider Files API；无 Files API 时用请求体上限兜底。"""
+class ModalityOptions:
+    """单个模态的请求期门控配置。"""
+
+    enabled: bool = True
+    """关闭后仍可保存和产生引用，但请求期替换为显式文本提示。"""
 
     file_api: bool = True
-    """是否允许使用 provider 的 Files API；关闭后一律 inline。"""
+    """是否允许对该模态使用 Provider Files API；关闭或失败回退 inline。"""
 
-    max_per_request: int = 16
-    """兼容字段：不再参与裁剪；有 Files API 时完全不做图片预算。"""
+    native: bool | None = None
+    """原生输入能力覆盖；``None`` 使用模型能力元数据 / 内置格式矩阵。"""
 
-    max_inline_bytes: int = 6 * 1024 * 1024
-    """兼容字段：不再单独限制 inline 字节，统一用 ``max_request_bytes``。"""
 
-    max_request_bytes: int = 64 * 1024 * 1024
-    """没有 Files API 时的请求体兜底上限；来自 ``provider.json``，默认 64MB。"""
+@dataclass(frozen=True)
+class ImageModalityOptions(ModalityOptions):
+    """图片模态配置（额外支持 detail）。"""
 
     detail: str = "auto"
     """OpenAI 图片 detail；其它 provider 忽略。"""
 
-    native_audio: bool | None = None
-    """原生音频能力覆盖；``None`` 使用已知 provider 矩阵，未知 provider 默认关闭。"""
+    def __post_init__(self) -> None:
+        if self.detail not in {"auto", "low", "high"}:
+            raise SpecError("ImageModalityOptions.detail 必须是 auto / low / high")
 
-    native_video: bool | None = None
-    """原生视频能力覆盖；自定义兼容模型必须显式 opt-in，不做模型名猜测。"""
+
+@dataclass(frozen=True)
+class MediaOptions:
+    """图片 / 视频 / 音频三类媒体入站策略。"""
+
+    image: ImageModalityOptions = field(default_factory=ImageModalityOptions)
+    video: ModalityOptions = field(default_factory=ModalityOptions)
+    audio: ModalityOptions = field(default_factory=ModalityOptions)
+    max_request_bytes: int = 64 * 1024 * 1024
+    """没有 Files API / 回退 inline 时的请求体预算；来自 provider 配置。"""
 
     def __post_init__(self) -> None:
-        if self.max_per_request <= 0:
-            raise SpecError("ImageOptions.max_per_request 必须 > 0")
-        if self.max_inline_bytes < 0:
-            raise SpecError("ImageOptions.max_inline_bytes 不能为负")
         if self.max_request_bytes <= 0:
-            raise SpecError("ImageOptions.max_request_bytes 必须 > 0")
-        if self.detail not in {"auto", "low", "high"}:
-            raise SpecError("ImageOptions.detail 必须是 auto / low / high")
+            raise SpecError("MediaOptions.max_request_bytes 必须 > 0")
 
 
 @dataclass(frozen=True)
@@ -153,7 +158,7 @@ class AgentSpec:
     """工具子集，**由 realm 解释**：`"default"` 键目前归 `core` realm（`CoreToolRealm`）读，
     用来筛核心工具名。Agent 自己不再读它（2026-11-08：Agent 不添加任何工具）。"""
     limits: Limits = field(default_factory=Limits)
-    images: ImageOptions = field(default_factory=ImageOptions)
+    media: MediaOptions = field(default_factory=MediaOptions)
     boot: BootSpec | None = None
     workspace_root: Path | None = None
 
@@ -208,7 +213,7 @@ class AgentSpec:
                 "realms": self.realms,
                 "toolsets": self.toolsets,
                 "limits": self.limits,
-                "images": self.images,
+                "media": self.media,
             }
         )
 
@@ -220,7 +225,7 @@ class AgentSpec:
             "realms": fingerprint(self.realms),
             "toolsets": fingerprint(self.toolsets),
             "limits": fingerprint(self.limits),
-            "images": fingerprint(self.images),
+            "media": fingerprint(self.media),
         }
 
     # -- 变换 -----------------------------------------------------------
@@ -234,4 +239,12 @@ class AgentSpec:
     def with_limits(self, limits: Limits) -> AgentSpec:
         return replace(self, limits=limits)
 
-__all__ = ["AgentSpec", "BootSpec", "ImageOptions", "Limits", "RealmSpec"]
+__all__ = [
+    "AgentSpec",
+    "BootSpec",
+    "ImageModalityOptions",
+    "Limits",
+    "MediaOptions",
+    "ModalityOptions",
+    "RealmSpec",
+]

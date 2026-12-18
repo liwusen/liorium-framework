@@ -7,9 +7,9 @@ VFS 路径只接受 ``scheme://``；裸路径 / ``file://`` 直接报错，避�
 from __future__ import annotations
 
 import base64
-import binascii
 import io
 import posixpath
+import re
 from dataclasses import asdict, is_dataclass
 from enum import Enum
 from pathlib import Path
@@ -21,40 +21,31 @@ from liorium.core.errors import (
     VfsError,
     VfsReadOnlyError,
 )
-from liorium.core.types import Binary, Image, Text, content_kind, content_size
+from liorium.core.media import (
+    detect_media_mime,
+    detect_signature,
+    extension_mime,
+    media_kind_for_mime,
+    media_limit,
+    normalize_mime,
+)
+from liorium.core.types import Audio, Binary, Image, Text, Video, content_kind, content_size
 from liorium.core_tool.runner.modules import ExecuteModuleError
 from liorium.core_tool.runtime import ToolRuntime, vfs_display
+from liorium.core_tool.search import collect_vfs_hits
 from liorium.vfs import VfsNode
 
 from .errors import BridgeError
 
 _MAX_TREE_DEPTH = 20
-#: toolMMOutput 单张图片的原始字节上限（base64 后仍可放进 16 MiB RPC）。
-MAX_MM_IMAGE_BYTES = 8 * 1024 * 1024
-
-_IMAGE_MAGIC: tuple[tuple[bytes, str], ...] = (
-    (b"\x89PNG\r\n\x1a\n", "image/png"),
-    (b"\xff\xd8\xff", "image/jpeg"),
-    (b"GIF87a", "image/gif"),
-    (b"GIF89a", "image/gif"),
-    (b"BM", "image/bmp"),
-)
 
 
-def _detect_image_mime(raw: bytes) -> str:
-    for magic, mime in _IMAGE_MAGIC:
-        if raw.startswith(magic):
-            return mime
-    if len(raw) >= 12 and raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
-        return "image/webp"
-    return ""
-
-
-def _probe_image(raw: bytes) -> dict[str, Any]:
-    """校验图片字节并返回尺寸；没有 Pillow 时至少要求可识别的图片签名。"""
-
-    detected = _detect_image_mime(raw)
-    if not detected:
+def _validate_image_bytes(raw: bytes) -> dict[str, Any]:
+    """校验图片字节（签名 + Pillow 可解码）；返回尺寸信息。"""
+    detected = detect_media_mime(raw)
+    if detected == "image/svg+xml":
+        raise BridgeError("bad_request", "图片数据不支持 SVG（需要光栅图片）")
+    if detected is None or not detected.startswith("image/"):
         raise BridgeError("bad_request", "图片数据不是支持的 PNG/JPEG/GIF/BMP/WebP")
     try:
         from PIL import Image as PILImage  # noqa: PLC0415 - 可选依赖，用到才导入
@@ -70,37 +61,103 @@ def _probe_image(raw: bytes) -> dict[str, Any]:
     return {"mime": detected, "width": width, "height": height}
 
 
-def _decode_image_base64(params: Mapping[str, Any]) -> tuple[bytes, str, dict[str, Any]]:
-    """解 base64 / data URL，校验大小、签名、MIME 与实际图片。"""
+def _extension_compatible(path: Path, declared_mime: str) -> bool:
+    ext_mime = extension_mime(path)
+    if ext_mime is None:
+        return True
+    if ext_mime == declared_mime:
+        return True
+    # .webm 可承载视频或音频 WebM；.ogg/.opus 同属 Ogg 容器。
+    if {ext_mime, declared_mime} <= {"video/webm", "audio/webm"}:
+        return True
+    if {ext_mime, declared_mime} <= {"audio/ogg", "audio/opus"}:
+        return True
+    return False
 
-    encoded = _require_str(params, "image_base64").strip()
-    if encoded.startswith("data:"):
-        _, separator, encoded = encoded.partition(",")
-        if not separator:
-            raise BridgeError("bad_request", "图片 data URL 缺少 base64 数据")
+
+def _inspect_media_path(path: Path, mime: str) -> dict[str, Any]:
+    """校验普通文件、MIME / 后缀 / 签名 / 大小；返回 kind/mime/bytes 等信息。"""
+    if not path.is_absolute():
+        raise BridgeError("bad_request", f"媒体路径必须是绝对路径: {path}")
     try:
-        raw = base64.b64decode("".join(encoded.split()), validate=True)
-    except (binascii.Error, ValueError) as exc:
-        raise BridgeError("bad_request", f"图片 base64 非法: {exc}") from None
-    if not raw:
-        raise BridgeError("bad_request", "图片数据为空")
-    if len(raw) > MAX_MM_IMAGE_BYTES:
+        if path.is_symlink() or not path.is_file():
+            raise BridgeError("bad_request", f"媒体路径不是普通文件: {path}")
+        size = path.stat().st_size
+    except OSError as exc:
+        raise BridgeError("bad_request", f"媒体文件不可读: {path}（{exc}）") from None
+    if size <= 0:
+        raise BridgeError("bad_request", f"媒体文件为空: {path}")
+
+    try:
+        with path.open("rb") as handle:
+            head = handle.read(4096)
+    except OSError as exc:
+        raise BridgeError("bad_request", f"媒体文件不可读: {path}（{exc}）") from None
+
+    declared = normalize_mime(mime)
+    if declared:
+        kind = media_kind_for_mime(declared)
+        if kind is None:
+            raise BridgeError(
+                "bad_request", f"mime 必须是 image/* / video/* / audio/*，收到 {mime!r}"
+            )
+        if not _extension_compatible(path, declared):
+            raise BridgeError(
+                "bad_request",
+                f"mime 与文件扩展名不符: 声明 {declared}，后缀 {path.suffix}",
+            )
+    else:
+        detected = detect_media_mime(head)
+        if detected is None:
+            raise BridgeError("bad_request", "无法识别媒体类型；音频/视频必须显式提供 mime")
+        kind = media_kind_for_mime(detected)
+        if kind is None:
+            raise BridgeError("bad_request", "无法识别媒体类型；音频/视频必须显式提供 mime")
+        if kind != "image":
+            raise BridgeError("bad_request", "音频/视频必须显式提供 mime")
+        declared = detected
+
+    assert kind is not None
+    limit = media_limit(kind)
+    if size > limit:
         raise BridgeError(
             "bad_request",
-            f"图片过大: {len(raw)} bytes，上限 {MAX_MM_IMAGE_BYTES}",
+            f"{kind} 过大: {size} bytes，上限 {limit}",
         )
-    info = _probe_image(raw)
-    requested = str(params.get("mime") or "").strip().lower()
-    if requested == "image/jpg":
-        requested = "image/jpeg"
-    if requested and not requested.startswith("image/"):
-        raise BridgeError("bad_request", f"mime 必须是 image/*，收到 {requested!r}")
-    if requested and requested != info["mime"]:
+
+    info: dict[str, Any] = {"kind": kind, "mime": declared, "bytes": size}
+    if kind == "image":
+        if not _extension_compatible(path, declared):
+            raise BridgeError(
+                "bad_request",
+                f"mime 与文件扩展名不符: 声明 {declared}，后缀 {path.suffix}",
+            )
+        try:
+            raw = path.read_bytes()
+        except OSError as exc:
+            raise BridgeError("bad_request", f"媒体文件不可读: {path}（{exc}）") from None
+        if detect_signature(head, declared) is None:
+            raise BridgeError(
+                "bad_request",
+                f"文件头签名与 MIME 不符或无法识别: 声明 {declared}",
+            )
+        checked = _validate_image_bytes(raw)
+        if normalize_mime(checked["mime"]) != declared:
+            raise BridgeError(
+                "bad_request",
+                f"mime 与图片实际格式不符: 声明 {declared}，实际 {checked['mime']}",
+            )
+        info["width"] = checked.get("width")
+        info["height"] = checked.get("height")
+        info["mime"] = declared
+        return info
+
+    if detect_signature(head, declared) is None:
         raise BridgeError(
             "bad_request",
-            f"mime 与图片实际格式不符: 声明 {requested}，实际 {info['mime']}",
+            f"文件头签名与 MIME 不符或无法识别: 声明 {declared}",
         )
-    return raw, str(info["mime"]), info
+    return info
 
 
 def _jsonable(value: Any) -> Any:
@@ -141,10 +198,17 @@ def _optional_bool(params: Mapping[str, Any], name: str, default: bool = False) 
 
 
 class BridgeService:
-    def __init__(self, runtime: ToolRuntime, harness: Any = None) -> None:
+    def __init__(
+        self,
+        runtime: ToolRuntime,
+        harness: Any = None,
+        *,
+        staging_dir: Path | None = None,
+    ) -> None:
         self._runtime = runtime
         self._harness = harness if harness is not None else runtime.harness
         self._modules = runtime.execute_modules
+        self._staging_dir = Path(staging_dir) if staging_dir is not None else None
         self._methods = {
             "tool.list": self.tool_list,
             "tool.call": self.tool_call,
@@ -154,6 +218,7 @@ class BridgeService:
             "vfs.exists": self.vfs_exists,
             "vfs.list": self.vfs_list,
             "vfs.find": self.vfs_find,
+            "vfs.search": self.vfs_search,
             "vfs.tree": self.vfs_tree,
             "vfs.read_text": self.vfs_read_text,
             "vfs.read_bytes": self.vfs_read_bytes,
@@ -163,10 +228,11 @@ class BridgeService:
             "vfs.mkdir": self.vfs_mkdir,
             "vfs.remove": self.vfs_remove,
             "artifacts.get": self.artifacts_get,
+            "artifacts.list": self.artifacts_list,
             "artifacts.summary": self.artifacts_summary,
             "artifacts.exists": self.artifacts_exists,
             "artifacts.put": self.artifacts_put,
-            "artifacts.put_image": self.artifacts_put_image,
+            "artifacts.put_media": self.artifacts_put_media,
             "harness.info": self.harness_info,
             "harness.log": self.harness_log,
             "harness.emit": self.harness_emit,
@@ -216,6 +282,18 @@ class BridgeService:
     def _display(self, resolved: Any, path: str) -> str:
         return vfs_display(path, resolved.scheme)
 
+    @staticmethod
+    def _node_kind(node: VfsNode) -> str:
+        if node.is_directory:
+            return "dir"
+        if node.content is not None:
+            return content_kind(node.content)
+        meta_kind = str(node.meta.get("kind") or node.meta.get("content_type") or "").strip().lower()
+        if meta_kind in ("text", "image", "video", "audio", "binary", "multimodal"):
+            return meta_kind
+        # provider 节点不在这里 eager 求值（可能读盘/读库）；至少不谎报 none。
+        return "file" if node.provider is not None else "none"
+
     def _node_view(self, resolved: Any, path: str, node: VfsNode) -> dict[str, Any]:
         readonly = False
         try:
@@ -224,12 +302,13 @@ class BridgeService:
         except VfsError:
             pass
         content = node.content
+        size = content_size(content) if content is not None else int(node.meta.get("size") or 0)
         return {
             "path": path,
             "display": self._display(resolved, path),
             "name": node.name,
-            "kind": "dir" if node.is_directory else content_kind(content) if content else "none",
-            "size": content_size(content) if content is not None else 0,
+            "kind": self._node_kind(node),
+            "size": size,
             "writable": bool(node.writable and not readonly),
             "readonly": bool(node.readonly or readonly),
             "description": node.description,
@@ -338,6 +417,35 @@ class BridgeService:
             for path in paths
         ]
 
+    async def vfs_search(self, params: Mapping[str, Any]) -> Any:
+        resolved = self._resolve(params)
+        pattern = _require_str(params, "pattern")
+        try:
+            regex = re.compile(pattern)
+        except re.error as exc:
+            raise BridgeError("bad_request", f"正则表达式错误: {exc}") from exc
+        try:
+            limit = int(params.get("max_results", 50) or 50)
+        except (TypeError, ValueError) as exc:
+            raise BridgeError("bad_request", "max_results 必须是整数") from exc
+        limit = max(1, min(limit, 1000))
+        records = await collect_vfs_hits(self._runtime, regex, resolved, limit)
+        out = [
+            {
+                "path": vfs_path,
+                "display": self._display(resolved, vfs_path),
+                "line": line_no,
+                "text": line,
+            }
+            for vfs_path, line_no, line in records[:limit]
+        ]
+        return {
+            "hits": out,
+            "truncated": len(records) > limit,
+            "pattern": pattern,
+            "root": resolved.display,
+        }
+
     async def vfs_tree(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
         try:
@@ -357,7 +465,7 @@ class BridgeService:
                     "path": path,
                     "display": self._display(resolved, path),
                     "name": node.name,
-                    "kind": "dir" if node.is_directory else "file",
+                    "kind": self._node_kind(node),
                     "depth": depth,
                 }
             )
@@ -378,7 +486,7 @@ class BridgeService:
         if isinstance(content, Text):
             raw = content.text.encode("utf-8")
             kind = "text"
-        elif isinstance(content, (Image, Binary)):
+        elif isinstance(content, (Image, Video, Audio, Binary)):
             raw = content.data
             kind = content_kind(content)
         else:  # pragma: no cover - 内容模型已封闭
@@ -393,12 +501,14 @@ class BridgeService:
 
     async def vfs_write_text(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
+        self._runtime.ensure_mounted_vfs_scheme(resolved)
         text = _require_text(params, "text")
         ack = await self._runtime.vfs_write_text(resolved.path, text)
         return {"path": resolved.path, "display": resolved.display, "ack": ack}
 
     async def vfs_write_bytes(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
+        self._runtime.ensure_mounted_vfs_scheme(resolved)
         encoded = _require_text(params, "base64")
         try:
             raw = base64.b64decode(encoded, validate=True)
@@ -411,6 +521,7 @@ class BridgeService:
 
     async def vfs_edit_text(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
+        self._runtime.ensure_mounted_vfs_scheme(resolved)
         old = _require_str(params, "old")
         new = _require_text(params, "new")
         ack = await self._runtime.vfs_edit_text(resolved.path, old, new)
@@ -418,11 +529,13 @@ class BridgeService:
 
     async def vfs_mkdir(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
+        self._runtime.ensure_mounted_vfs_scheme(resolved)
         node = await self._runtime.vfs.mkdir(resolved.path)
         return self._node_view(resolved, resolved.path, node)
 
     async def vfs_remove(self, params: Mapping[str, Any]) -> Any:
         resolved = self._resolve(params)
+        self._runtime.ensure_mounted_vfs_scheme(resolved)
         ok, message = await self._runtime.vfs.remove(
             resolved.path, recursive=_optional_bool(params, "recursive")
         )
@@ -440,6 +553,50 @@ class BridgeService:
     def _artifact_id(self, params: Mapping[str, Any]) -> str:
         return _require_str(params, "id")
 
+    async def artifacts_list(self, params: Mapping[str, Any]) -> Any:
+        del params
+        store = self._runtime.artifacts
+        list_ids = getattr(store, "list_ids", None)
+        ids: list[str]
+        if callable(list_ids):
+            ids = [str(item) for item in list_ids()]
+        else:
+            # 协议没有强制 list_ids；有 /artifacts 挂载时退回 VFS 列举。
+            try:
+                nodes = await self._runtime.vfs.list("/artifacts")
+            except VfsError:
+                nodes = []
+            ids = [node.name for node in nodes]
+        out: list[dict[str, Any]] = []
+        for artifact_id in ids:
+            artifact = store.get(artifact_id)
+            if artifact is None:
+                continue
+            if isinstance(artifact, str):
+                out.append(
+                    {
+                        "id": artifact_id,
+                        "uri": f"artifact://{artifact_id}",
+                        "tool_name": "",
+                        "content_type": "text",
+                        "media_count": 0,
+                        "size": len(artifact),
+                    }
+                )
+                continue
+            media_items = list(getattr(artifact, "media", []) or [])
+            out.append(
+                {
+                    "id": getattr(artifact, "output_id", artifact_id),
+                    "uri": f"artifact://{getattr(artifact, 'output_id', artifact_id)}",
+                    "tool_name": str(getattr(artifact, "tool_name", "") or ""),
+                    "content_type": str(getattr(artifact, "content_type", "text") or "text"),
+                    "media_count": len(media_items),
+                    "size": int(getattr(artifact, "size", 0) or 0),
+                }
+            )
+        return out
+
     async def artifacts_get(self, params: Mapping[str, Any]) -> Any:
         artifact_id = self._artifact_id(params)
         artifact = self._runtime.artifacts.get(artifact_id)
@@ -447,13 +604,24 @@ class BridgeService:
             raise BridgeError("artifact_not_found", f"找不到 artifact: {artifact_id}")
         if isinstance(artifact, str):
             return {"id": artifact_id, "content": artifact, "content_type": "text"}
+        media_items = list(getattr(artifact, "media", []) or [])
+        media_meta = [
+            {
+                "kind": str(item.get("kind") or "image"),
+                "mime": str(item.get("mime") or ""),
+                "bytes": int(item.get("bytes") or 0),
+            }
+            for item in media_items
+            if isinstance(item, Mapping)
+        ]
         return {
             "id": getattr(artifact, "output_id", artifact_id),
             "content": getattr(artifact, "content", ""),
             "tool_name": getattr(artifact, "tool_name", ""),
             "content_type": getattr(artifact, "content_type", "text"),
             "metadata": _jsonable(getattr(artifact, "metadata", {})),
-            "image_count": len(getattr(artifact, "images", []) or []),
+            "media": media_meta,
+            "media_count": len(media_meta),
         }
 
     async def artifacts_summary(self, params: Mapping[str, Any]) -> Any:
@@ -479,29 +647,58 @@ class BridgeService:
         )
         return {"id": artifact_id}
 
-    async def artifacts_put_image(self, params: Mapping[str, Any]) -> Any:
-        """校验并保存一张图片；返回 ``artifact://`` 引用而不是原始字节。"""
+    def _staging_allows_cleanup(self, path: Path) -> bool:
+        if self._staging_dir is None:
+            return False
+        try:
+            root = self._staging_dir.resolve()
+            target = path.resolve()
+            target.relative_to(root)
+        except (OSError, ValueError):
+            return False
+        return target.parent == root or root in target.parents
 
-        raw, mime, info = _decode_image_base64(params)
-        artifact_id = self._runtime.artifacts.put_multimodal(
-            {
-                "text": "",
-                "images": [{"data": raw, "mime": mime}],
-                "meta": {
-                    "width": info["width"],
-                    "height": info["height"],
-                    "bytes": len(raw),
-                },
-            },
-            tool_name=str(params.get("tool_name") or "execute"),
-        )
+    async def artifacts_put_media(self, params: Mapping[str, Any]) -> Any:
+        """校验并保存一份媒体；RPC 只传路径，不传字节。"""
+        raw_path = _require_str(params, "path")
+        mime_param = params.get("mime", "")
+        if not isinstance(mime_param, str):
+            raise BridgeError("bad_request", "参数 'mime' 需要字符串")
+        cleanup = _optional_bool(params, "cleanup")
+        path = Path(raw_path)
+        if not path.is_absolute():
+            raise BridgeError("bad_request", f"媒体路径必须是绝对路径: {raw_path}")
+        if cleanup and not self._staging_allows_cleanup(path):
+            raise BridgeError(
+                "bad_request",
+                "cleanup=True 只允许删除 LIORIUM_BRIDGE_STAGING 内的暂存文件",
+            )
+        try:
+            info = _inspect_media_path(path, mime_param)
+            meta: dict[str, Any] = {}
+            if info.get("width") is not None:
+                meta["width"] = info["width"]
+            if info.get("height") is not None:
+                meta["height"] = info["height"]
+            artifact_id = self._runtime.artifacts.put_media(
+                info["kind"],
+                path=str(path),
+                mime=str(info["mime"]),
+                tool_name=str(params.get("tool_name") or "execute"),
+                meta=meta,
+            )
+        finally:
+            if cleanup and self._staging_allows_cleanup(path):
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
         return {
             "id": artifact_id,
             "uri": f"artifact://{artifact_id}",
-            "mime": mime,
-            "bytes": len(raw),
-            "width": info["width"],
-            "height": info["height"],
+            "kind": info["kind"],
+            "mime": info["mime"],
+            "bytes": info["bytes"],
         }
 
     # ------------------------------------------------------------------

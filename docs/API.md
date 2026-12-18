@@ -26,13 +26,13 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 | 名字 | 签名 / 字段 | 语义与不变量 |
 |---|---|---|
 | `Text` | `Text(text: str)` | 文本节点内容；`text` 必须是 `str`，否则 `TypeError` |
-| `Image` | `Image(data: bytes, mime: str)` | 图片节点内容；VFS `read` 返回 `image_refs` 引用，**绝不**把 base64 内联进文本；请求期由 `mm_bridge` 解析 |
-| `Binary` | `Binary(data: bytes, mime: str)` | 非图片二进制；`read` 只给「类型 + 大小 + artifact 引用」 |
-| `VfsContent` | `Union[Text, Image, Binary]` | 封闭三元联合；新增成员是破坏性变更 |
+| `Image` / `Video` / `Audio` | `Image(data: bytes, mime: str)` 等 | 媒体节点内容；VFS `read` 返回 `image_refs` / `video_refs` / `audio_refs` 引用，**绝不**把 base64 内联进文本；请求期由 `mm_bridge` 解析 |
+| `Binary` | `Binary(data: bytes, mime: str)` | 非媒体二进制；`read` 只给「类型 + 大小 + artifact 引用」 |
+| `VfsContent` | `Union[Text, Image, Video, Audio, Binary]` | 封闭五元联合；新增成员是破坏性变更 |
 | `content_to_text` | `content_to_text(content: VfsContent) -> str \| None` | 投影成可搜索文本；非 `Text` 返回 `None`（`search`/`find` 跳过） |
 | `content_size` | `content_size(content: VfsContent) -> int` | 字节体积（`Text` 按 UTF-8 编码计） |
-| `content_kind` | `content_kind(content: VfsContent) -> Literal["text", "image", "binary"]` | 稳定标签，日志/审计用，勿改 |
-| `ContextItem` | `ContextItem(source: str, text: str, meta: dict = {}, interrupt: bool = False, images: tuple[str, ...] = ())` | 一条注入上下文；`source` 不能为空、`text` 必须是 `str`；`images` 只放 URI 引用（不是 bytes），物化为私有 `image_ref` 块；`interrupt` 当前只被记录、不生效 |
+| `content_kind` | `content_kind(content: VfsContent) -> Literal["text", "image", "video", "audio", "binary"]` | 稳定标签，日志/审计用，勿改 |
+| `ContextItem` | `ContextItem(source: str, text: str, meta: dict = {}, interrupt: bool = False, images: tuple[str, ...] = (), videos: tuple[str, ...] = (), audios: tuple[str, ...] = ())` | 一条注入上下文；`source` 不能为空、`text` 必须是 `str`；三类媒体字段只放 URI 引用（不是 bytes），物化为私有 `image_ref` / `video_ref` / `audio_ref` 块；`interrupt` 当前只被记录、不生效 |
 | `render_context_block` | `render_context_block(items: list[ContextItem], at: str) -> str` | 渲染成可并入 user 消息的文本块；`at` 是宿主时钟的 `HH:MM` |
 | `Event` | `Event(type: str, payload: dict = {})` | 一条事件；未知 `type` 抛 `ValueError`。`to_dict()` 返回 `{"type": ..., **payload}` 扁平形态；支持 `event["k"]` / `event.get("k")` |
 | `AGENT_EVENT_TYPES` | `("start", "delta", "reasoning_delta", "tool_start", "tool_result", "compact_start", "compact_delta", "compact_done", "done", "round_aborted", "interrupted", "error", "input", "realm")` | 事件流原生后共 14 种（`tests/test_event_contract.py` 冻结）；前 13 种顺序不变，`realm` 2026-11-14 只在尾部追加 |
@@ -78,7 +78,7 @@ Agile 模块作者 API 单独成篇（[`AGILE.md`](AGILE.md)）；本文件末�
 | `short_fingerprint` | `short_fingerprint(value: Any, length: int = 12) -> str` | 仅用于日志 |
 | `configure` | `configure(level: int \| str \| None = None) -> None` | 给 `liorium` logger 挂 stderr handler，幂等；级别优先级：显式参数 > `LIORIUM_LOG_LEVEL` > `INFO` |
 | `get_logger` | `get_logger(name: str \| None = None) -> logging.Logger` | 取 `liorium.<name>` |
-| `__version__` | `"0.3.1"` | 包版本 |
+| `__version__` | `"1.0.0-rc.1"` | 包版本 |
 
 异常（全部继承 `LioriumError`）：
 
@@ -170,6 +170,7 @@ VfsNode(
     create_handler: CreateHandler | None = None,   # (dir_node, relative_path, content) -> Any
     child_provider: ChildProvider | None = None,   # (dir_node, child_name) -> VfsNode | None，必须同步
     children_provider: ChildrenProvider | None = None,  # (dir_node) -> Iterable[VfsNode]，必须同步
+    search_children_provider: ChildrenProvider | None = None,  # search/find 用的完整列表，必须同步
     should_be_included_in_search: bool = True,
     writable: bool = True,
     removable: bool = False,
@@ -182,13 +183,14 @@ VfsNode(
 不变式：
 
 - `provider` 与 `content` 互斥，`provider` 优先；读内容时现算，**不缓存**（真相源可能在外部变）；
-- `should_be_included_in_search=False` 的投影节点不参与 `search` / `find`；
+- `should_be_included_in_search=False`：从祖先遍历 `search` / `find` 时叶子被跳过、目录剪掉整棵子树；显式把该节点/目录作为搜索根仍进入（子节点各自的标记继续生效）；
+- `search_children_provider` 为 `search` / `find` 提供完整子节点列表（不受 `children_provider` 的分页上限影响）；普通 `list()` 仍走 `children_provider`；
 - `child_provider` / `children_provider` 必须是同步函数——异步会被关掉协程并抛
   `VfsError`（`_resolve` 是同步路径）；
 - `create_handler` 只接管「本树里还不存在的路径」，返回的字符串进 `↳ ack` 通道。
 
 便捷属性：`is_symbolic`、`has_write_handler`、`has_edit_handler`、`has_create_handler`、
-`has_child_provider`、`has_children_provider`、`is_lazy`、`is_mount_point`；
+`has_child_provider`、`has_children_provider`、`has_search_children_provider`、`is_lazy`、`is_mount_point`；
 方法 `child(name)`、`add_child(node)`。
 
 ### 2.3 `VfsMount`
@@ -221,6 +223,9 @@ ToolRuntime(
     env: Mapping[str, str] | None = None,
     harness: HarnessPort | None = None,
     runner_factory: RunnerFactory | None = None,
+    media_options: Any = None,
+    model_input_modalities: tuple[str, ...] = (),
+    api_format: str | None = None,
 )
 ```
 
@@ -257,7 +262,7 @@ property `scheme`。
 |---|---|---|
 | `CORE_TOOL_NAMES` | `("read", "write", "edit", "search", "find", "execute", "remove", "job")` | 核心工具名（顺序固定）；`wait_for_job` 由 `job` 自动附带 |
 | `build_core_tools` | `build_core_tools(runtime: ToolRuntime, *, names: Sequence[str] \| None = None) -> list[BaseTool]` | `names=None` 全给；未知名字抛 `ValueError`（不静默跳过） |
-| `build_read_tool` | `build_read_tool(runtime: ToolRuntime) -> BaseTool` | 单独装配 `read`（工具名恒为 `read`） |
+| `build_read_tool` | `build_read_tool(runtime: ToolRuntime) -> BaseTool` | 单独装配 `read`（工具名恒为 `read`）；description 按 `runtime.media_options` / `model_input_modalities` / `api_format` 动态生成 |
 
 ### 3.3 核心工具的入参 / 出参
 
@@ -266,11 +271,11 @@ property `scheme`。
 
 | 工具 | 签名 | 返回 |
 |---|---|---|
-| `read` | `async read(uri: str, *, force_plain_text: bool = False, show_line_number: bool = False, with_metadata: bool = True) -> str` | 文件正文 / 目录列举 / 图片多模态 JSON / 二进制说明；支持选择器 `:50-100`、`:-3`、`:50+20`、`:raw` |
+| `read` | `async read(uri: str, *, force_plain_text: bool = False, show_line_number: bool = False, with_metadata: bool = True) -> str` | 文件正文 / 目录列举 / 图片·视频·音频多模态 JSON / 二进制说明；支持选择器 `:50-100`、`:-3`、`:50+20`、`:raw`；工具描述随当前模型可用模态变化（支持视频时说明视频理解系统用于长视频/实时预处理、`read` 直接读取成本更高） |
 | `write` | `async write(path: str, content: str) -> str` | 真实文件：`已写入 {file_path} ({size} bytes)`；VFS：`已写入 {scheme}://{path} ({size} bytes)`，handler 有 ACK 时追加 `\n↳ {ack}`；只读挂载**抛错** |
 | `edit` | `async edit(path: str, old_str: str, new_str: str) -> str` | 恰好 1 处才写回；0 处/多处返回可操作错误文本且文件不动；成功 `已编辑 {label} (1 处替换)` |
-| `search` | `async search(pattern: str, path: str = "", root: str = "", max_results: int = 50) -> str` | `路径:行号: 命中行`；只搜文本（二进制/图片/投影节点跳过），隐藏文件跳过；上限 1000 |
-| `find` | `async find(pattern: str, root: str = "", max_results: int = 50) -> str` | glob 匹配文件与目录；**目录结果带 `/` 后缀**；上限 1000 |
+| `search` | `async search(pattern: str, path: str = "", root: str = "", max_results: int = 50) -> str` | `路径:行号: 命中行`；只搜文本（二进制/图片跳过），隐藏文件跳过；`agent://` 跳过状态投影与 `/artifacts`、`/memories` 子树，显式搜 `artifacts://` / `memories://` 可进入；上限 1000 |
+| `find` | `async find(pattern: str, root: str = "", max_results: int = 50) -> str` | glob 匹配文件与目录；**目录结果带 `/` 后缀**；`agent://` 跳过状态投影与 `/artifacts`、`/memories` 子树，显式 root 可进入；上限 1000 |
 | `execute` | `async execute(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", persistent: bool = True, reset: bool = False) -> str` | 只做前台常驻 Shell / Python；首行 `[Shell: ...]` / `[Python: ...]`，非 `reused` 时多一行 `[Session: ...]`；超时 Shell 杀进程树、Python 先中断；Python 里 `toolMMOutput.put(base64)` 会把校验后的图片并入返回的多模态 JSON；完整行为见 `docs/design/execute-runner.md` |
 | `remove` | `async remove(path: str, recursive: bool = False, force: bool = False) -> str` | 真实文件/VFS 删除；默认只允许 workspace 内，越界需 `force=True`；VFS 的 `force` 报错；非空目录需 `recursive=True`；handler 的 ACK 追加 `\n↳ ...` |
 | `job` | `async job(command: str, cwd: str = "", timeout: float \| None = None, shell: str = "auto", language: str = "shell", reminder: str = "auto_major") -> str` | 创建独立后台任务；`reminder=auto_major` → `MAJOR + Flag.AUTO`，`environment` → 永不开回合；完整说明见 `agent://docs/core/JOBS.md` |
@@ -296,7 +301,10 @@ UTF-16 / GB18030 文本按文本读出（非 UTF-8 时首行加 `[编码: ...]`�
 | `config` | `tools`、`max_tool_output_chars`（默认 120） | 在 `RealmSpec.config` 里（参与指纹）；`params` 是旧别名 |
 | 运行时依赖 | `RealmContext.vfs` / `workspace_root` / `artifacts` / `harness` | 由 Agent 填；独立使用时用 `CoreToolRealm(spec, artifacts=...)`；`harness` 缺失时桥的 `tool.*` 报 `harness_unavailable` |
 
-`prompt_fragment()` 只描述本实例实际挂上的工具（子集里没有 `execute` 就不提它）。
+`prompt_fragment()` 只描述本实例实际挂上的工具（子集里没有 `execute` 就不提它）；
+媒体说明按 `RealmContext` 的模型输入模态与 `media` 门控动态生成：可用图片/视频/音频时
+提示用 `read` 读取，支持视频时明确视频理解系统（`stream://`）用于长视频/实时预处理、
+`read` 直接读取原始视频成本更高；不可用时不提对应模态。
 
 
 ---
@@ -356,7 +364,7 @@ AgentSpec(
     realms: tuple[RealmSpec, ...] = (),
     toolsets: Mapping[str, tuple[str, ...]] = {},
     limits: Limits = Limits(),
-    images: ImageOptions = ImageOptions(),
+    media: MediaOptions = MediaOptions(),
     boot: BootSpec | None = None,
     workspace_root: Path | None = None,
 )
@@ -368,7 +376,7 @@ AgentSpec(
 | `realm_ids` | `-> tuple[str, ...]`（property） | 声明的 realm id 顺序 |
 | `realm` | `realm(realm_id: str) -> RealmSpec` | 取一条声明；没有则 `SpecError` |
 | `fingerprint` | `fingerprint() -> str` | 结构指纹，**排除** `id` / `inbox_dir` / `boot` |
-| `part_fingerprints` | `part_fingerprints() -> dict[str, str]` | 键固定为 `model` / `prompt` / `realms` / `toolsets` / `limits` / `images`，`apply()` 按它做差量 |
+| `part_fingerprints` | `part_fingerprints() -> dict[str, str]` | 键固定为 `model` / `prompt` / `realms` / `toolsets` / `limits` / `media`，`apply()` 按它做差量 |
 | `with_realms` | `with_realms(realms: tuple[RealmSpec, ...]) -> AgentSpec` | 不可变变换 |
 | `with_toolsets` | `with_toolsets(toolsets: Mapping[str, tuple[str, ...]]) -> AgentSpec` | |
 | `with_limits` | `with_limits(limits: Limits) -> AgentSpec` | |
@@ -673,6 +681,8 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
              config: dict[str, Any] = {}, agent_id: str = "",
              inbox_dir: Path | None = None, workspace_root: Path | None = None,
              artifacts: Any = None, agent_spec: Any = None,
+             model_input_modalities: tuple[str, ...] = (),
+             api_format: str | None = None,
              conversation_id: str = "main",
              tasks: RealmTaskScope = RealmTaskScope(), context: ContextSink | None = None,
              host: RealmHost | None = None,
@@ -692,7 +702,9 @@ RealmContext(realm_id: str, vfs: VirtualFileSystem, state: JsonStateStore,
 | `inbox_dir` | `Path \| None` | Agent 根目录（能力包定位自己的数据） |
 | `workspace_root` | `Path \| None` | 裸路径基准（`AgentSpec.effective_workspace_root`），可能与 `inbox_dir` 不同 |
 | `artifacts` | `Any` | `ArtifactStore` 端口（Agent 的 `OutputStore`）；独立使用可为 `None` |
-| `agent_spec` | `Any` | 装配进 Agent 时的 `AgentSpec`（只读，`core` realm 用它读 `toolsets`） |
+| `agent_spec` | `Any` | 装配进 Agent 时的 `AgentSpec`（只读，`core` realm 用它读 `toolsets` 与 `media`） |
+| `model_input_modalities` | `tuple[str, ...]` | 当前模型 `/models` 上报的输入模态 MIME 列表（用于动态调整核心提示词与 `read` 描述；`apply()` 换模型时刷新） |
+| `api_format` | `str \| None` | 当前解析出的 API 格式；无模型元数据时作为媒体能力回退矩阵 |
 | `conversation_id` | `str` | `state_scope="conversation"` 的分桶键 |
 | `context` | `ContextSink \| None` | 由 `RealmManager` 注入的 Context 通道（`queue(items)` 一个方法） |
 | `host` | `RealmHost \| None` | 由 `RealmManager` 注入的宿主端口；独立使用为 `None`（2026-11-14） |
@@ -1049,15 +1061,15 @@ Context 的 `ctx.artifacts` 共享（父为空时为每轮临时目录创建正�
 内部工具 `artifact(artifact_id, begin_line, end_line)` 按 1-indexed 闭区间读取 artifact 文本
 （支持裸 id / `artifact://` / `artifacts://`、负行号、越界 clamp、起止交换，非法输入返回
 `{"status":"error","error":"..."}`）；图片 / 多模态 artifact 只返回 `content_type`、描述与
-`image_count` 等元数据，不返回 base64 或二进制。
+`media` 列表（`kind` / `mime` / `bytes`）与 `media_count` 等元数据，不返回 base64 或二进制。
 
 多模态记忆读取：`ArayaToolRealm` 把父 `MemoryRealm` 的 `/memories` 投影以只读挂载到子 Agent
 私有 VFS。`araya_read_file` 对文本记忆保持原 JSON；对图片 / 音频 / 视频附件返回标准
 `multimodal_tool_result`，分别带 `image_refs` / `audio_refs` / `video_refs`（值为
 `memories://<path>`），不内联 base64；其他二进制只返回 `content_type` / `description` / `bytes`
 等元数据。`mm_bridge` 只在模型请求期通过只读 `/memories` 解析引用，临时注入图片 / 音视频块，
-不写回 ToolMessage、checkpoint、artifact store 或日志；子 Agent 继承父 `AgentSpec.images`
-的图片 / Files API / `native_audio` / `native_video` 选项（`api_format` 取父上下文可用值）。
+不写回 ToolMessage、checkpoint、artifact store 或日志；子 Agent 继承父 `AgentSpec.media`
+的图片 / 视频 / 音频门控与 Files API / `native` 覆盖（`api_format` 与模型输入模态取父上下文可用值）。
 `araya_list_tree` 的条目包含 `content_type`。
 
 `/auto_index.md` 正常建索引，`/araya/log/*` 与 `/araya/private_data/*` 强制 `index=False`
@@ -1279,11 +1291,11 @@ models.dev：`--models-dev off|cache|refresh`（默认 `cache`）、`--models-de
 
 | 名字 | 签名 / 语义 |
 |---|---|
-| `ModelProvider` | Pydantic 模型；字段与 `providers.json` 同 schema（`key`、`models`、`model_context_lengths`、`max_request_bytes`、`thinking_type`、`model_api_formats`、`format_base_urls`、`model_*_caps`、`model_catalog_routes`、`catalog_provider_id`、`opencode_go`、`stream_usage` …）；`api_key` 只读属性；`context_window(model, fallback)` / `max_output_tokens(model, fallback)` |
+| `ModelProvider` | Pydantic 模型；字段与 `providers.json` 同 schema（`key`、`models`、`model_context_lengths`、`max_request_bytes`、`thinking_type`、`model_api_formats`、`format_base_urls`、`model_*_caps`、`model_input_modalities`、`model_catalog_routes`、`catalog_provider_id`、`opencode_go`、`stream_usage` …）；`api_key` 只读属性；`context_window(model, fallback)` / `max_output_tokens(model, fallback)` |
 | `ModelProviders` | `providers`、`main_model`、`subagent_models`；`find(name)` |
 | `loads(path)` / `dumps(providers, path)` | 读/原子写配置（0600）；未知字段保留 |
 | `ProviderRegistry` | `providers`（有序 dict）、`main_model`、`source`、`model_providers`；`load/from_dict/from_env`、`resolve(label, *, fallback_window=128_000, api_format=None)`、`labels/default_label/to_dict/save`、`make_chat_model`、`refresh_models`、`enrich` |
-| `ResolvedModel` | `provider/model/api_format/base_url/context_window/max_output_tokens/format_source/format_reason/thinking`；`label`、`describe()` |
+| `ResolvedModel` | `provider/model/api_format/base_url/context_window/max_output_tokens/format_source/format_reason/thinking/input_modalities`；`label`、`describe()` |
 | `ProviderConfigError` | 配置缺失/歧义/格式不可用；同时是 `LioriumError` 与 `ValueError` |
 
 ### 9.2 格式与模型构建
@@ -1513,7 +1525,7 @@ AgentProfile(
     prompt: list[str] = [],
     boot: BootConfig = BootConfig(message=None),
     limits: LimitsConfig = LimitsConfig(),
-    images: ImageConfig = ImageConfig(),
+    media: MediaConfig = MediaConfig(),
     toolsets: dict[str, list[str]] = {},
     realms: list[RealmEntry] = [],
 )
@@ -1523,7 +1535,7 @@ AgentProfile(
 |---|---|---|
 | `load` | classmethod `load(path, *, env=None) -> AgentProfile` | 读文件 + 全量校验（含导入 realm） |
 | `from_dict` | classmethod `from_dict(raw, *, base_dir=None, env=None, default_id=None, source="<dict>")` | 已解析的 JSON；`default_id` 缺失且没写 `id` ⇒ 报错 |
-| `images` | `dict` | 图片入站策略：`file_api` / `detail`；`max_per_request` / `max_inline_bytes` 为兼容字段，不再参与裁剪。没有 Files API 时的请求体上限在 provider 的 `max_request_bytes`（默认 64MB） |
+| `media` | `dict` | 图片 / 视频 / 音频门控：`image`/`video`/`audio` 各自 `enabled` / `file_api` / `native`，图片另有 `detail`；旧 `images` 字段加载期报错。没有 Files API 时的请求体上限在 provider 的 `max_request_bytes`（默认 64MB） |
 | `build` | `build(*, registry=None, model=None) -> ProfileBuild` | 编译；`model` > `profile.model` > `registry.default_label()` |
 | `build_agent` | `build_agent(**ports) -> LioriumAgent` | `build().create_agent()` 的快捷方式 |
 | `base_dir` | `-> Path` | 相对路径的基准（profile 文件所在目录） |

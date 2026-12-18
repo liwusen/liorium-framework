@@ -15,6 +15,18 @@ from .python_resolve import resolve_python
 from .models import ExecRequest, ExecResult, Execution, RunnerSpec, TaskExecution
 
 
+def _parse_tool_mm_refs(frame: dict) -> tuple[dict[str, str], ...]:
+    refs: list[dict[str, str]] = []
+    for item in frame.get("tool_mm_refs") or ():
+        if not isinstance(item, dict):
+            continue
+        uri = str(item.get("uri") or "")
+        kind = str(item.get("kind") or "")
+        if uri and kind:
+            refs.append({"kind": kind, "uri": uri})
+    return tuple(refs)
+
+
 class _KernelEOF(Exception):
     """内核控制通道关闭。"""
 
@@ -210,9 +222,7 @@ class PythonSessionRunner:
                 stderr=decode_output(bytes(self._stderr)),
                 duration=time.monotonic() - started,
                 session_state=state,
-                tool_mm_refs=tuple(
-                    str(item) for item in (done.get("tool_mm_refs") or ())
-                ),
+                tool_mm_refs=_parse_tool_mm_refs(done),
             )
 
     async def _wait_done(self, cell_id: str, timeout: float | None) -> dict:
@@ -257,9 +267,7 @@ class PythonSessionRunner:
             duration=time.monotonic() - started,
             session_state="reused",
             timed_out=True,
-            tool_mm_refs=tuple(
-                str(item) for item in (done.get("tool_mm_refs") or ())
-            ),
+            tool_mm_refs=_parse_tool_mm_refs(done),
         )
 
     # ------------------------------------------------------------------

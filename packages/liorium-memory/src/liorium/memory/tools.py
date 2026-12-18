@@ -2,7 +2,7 @@
 
 读 / 写 / 编辑走 VFS（``read|write|edit memories://...``）；这里补 VFS 给不了的四件事：
 
-- ``memory_search``：跨目录关键词检索（VFS 的 ``search`` 只扫已展开的投影）；
+- ``memory_search``：跨目录关键词 + 语义检索（优先使用；VFS 的 ``search`` 按正则会完整遍历，但只有字面匹配）；
 - ``memory_list``：分页列一层（目录很大时 VFS 列表会截断在 ``list_limit``）；
 - 删除走核心 ``remove`` 工具（``remove memories://...``）；
 - ``memory_tag`` / ``memory_score``：元数据维护（标签影响检索加权，权重直接影响排序）。

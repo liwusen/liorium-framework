@@ -23,7 +23,7 @@ import re
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Mapping
+from typing import Any, Callable, Mapping
 
 from liorium.core.errors import (
     ConfigError,
@@ -34,7 +34,7 @@ from liorium.core.errors import (
 from liorium.core.paths import normalize_fs_path
 from liorium.core.ports import ArtifactStore, HarnessPort
 from liorium.core.types import Text, content_to_text
-from liorium.core.uri import ParsedUri, normalize_vfs_path, parse
+from liorium.core.uri import RESOURCE_MOUNT_BASE, ParsedUri, normalize_vfs_path, parse
 from liorium.vfs import VirtualFileSystem, VfsNode
 from liorium.vfs.node import maybe_await
 
@@ -91,10 +91,8 @@ def _fs_path(
 
 
 def _vfs_path(parsed: ParsedUri) -> str:
-    """``<scheme>://path`` → VFS 绝对路径。"""
-    if parsed.scheme == ROOT_SCHEME:
-        return normalize_vfs_path("/" + parsed.path)
-    return parsed.vfs_path()
+    """``<scheme>://path`` → VFS 绝对路径（含 ``artifact→/artifacts`` 等别名）。"""
+    return parsed.resource_vfs_path()
 
 
 def _vfs_display(parsed: ParsedUri) -> str:
@@ -107,18 +105,24 @@ def vfs_display(vfs_path: str, scheme: str = ROOT_SCHEME) -> str:
 
     - ``agent://``（根 scheme）：相对 VFS 根 ``/`` 展示，``/notes/a.md`` →
       ``agent://notes/a.md``；
-    - 其它 scheme 与挂载点同名：``/skills/demo/a.md`` → ``skills://demo/a.md``。
+    - 带别名的资源 scheme（``memory``/``skill``/``code``/``artifact``…）先去掉
+      规范挂载点（``/memories`` / ``/skills`` ...），``memory://a`` 不会变成
+      ``memory://memories/a``；
+    - 其它 scheme 与挂载点同名：``/foo/a.md`` → ``foo://a.md``。
     """
-    if scheme == ROOT_SCHEME:
-        relative = vfs_path.lstrip("/")
+    norm = normalize_vfs_path(vfs_path)
+    base = RESOURCE_MOUNT_BASE.get(str(scheme).lower())
+    if base is None:
+        base = "/" + str(scheme).lower()
+    base = base.rstrip("/")
+    if not base:
+        relative = norm.lstrip("/")
+    elif norm == base:
+        relative = ""
+    elif norm.startswith(base + "/"):
+        relative = norm[len(base):].lstrip("/")
     else:
-        base = "/" + scheme
-        if vfs_path == base:
-            relative = ""
-        elif vfs_path.startswith(base + "/"):
-            relative = vfs_path[len(base):].lstrip("/")
-        else:
-            relative = vfs_path.lstrip("/")
+        relative = norm.lstrip("/")
     return f"{scheme}://{relative}"
 
 
@@ -171,6 +175,12 @@ class ToolRuntime:
 
     ``None`` ⇒ 桥不提供 ``execute.module*`` 方法（内核里只剩四个内置代理）。
     """
+    media_options: Any = None
+    """``AgentSpec.media``（鸭子类型：``<kind>.enabled`` / ``native``）；供 read 描述反映模态。"""
+    model_input_modalities: tuple[str, ...] = ()
+    """模型 ``/models`` 上报的输入模态（与 Agent 的 ``model_input_modalities`` 一致）。"""
+    api_format: str | None = None
+    """当前解析出的 API 格式；无模型元数据时作为媒体能力回退矩阵。"""
 
     def __post_init__(self) -> None:
         if not isinstance(self.vfs, VirtualFileSystem):
@@ -183,7 +193,7 @@ class ToolRuntime:
         if not isinstance(self.artifacts, ArtifactStore):
             raise ConfigError(
                 "ToolRuntime.artifacts 必须实现 ArtifactStore 协议"
-                f"（缺少 put/put_multimodal/get/summary/exists）: {type(self.artifacts).__name__}"
+                f"（缺少 put/put_multimodal/put_media/get/summary/exists）: {type(self.artifacts).__name__}"
             )
         if self.harness is not None and not isinstance(self.harness, HarnessPort):
             raise ConfigError(
@@ -227,6 +237,33 @@ class ToolRuntime:
             is_vfs=False,
             path=str(path),
             display=str(path),
+        )
+
+    def ensure_mounted_vfs_scheme(self, target: ResolvedPath) -> None:
+        """写入/编辑/删除 VFS 前确认 scheme 落在 ``agent://`` 或已挂载前缀内。
+
+        未挂载的 scheme（拼错的 ``memroy://`` 等）如果放行，VFS 会在本源树里
+        凭空建一个 ``/memroy/...`` 节点，模型却从对应的 reader 读不到它。
+        """
+        if not target.is_vfs:
+            return
+        if target.scheme == ROOT_SCHEME:
+            return
+        norm = normalize_vfs_path(target.path)
+        for prefix in self.vfs.mounts:
+            base = normalize_vfs_path(prefix).rstrip("/")
+            if not base:
+                continue
+            if norm == base or norm.startswith(base + "/"):
+                return
+        mounts = sorted(self.vfs.mounts)
+        available = "、".join(
+            [f"{ROOT_SCHEME}://"]
+            + [f"{prefix.rstrip('/').lstrip('/')}://" for prefix in mounts if prefix != "/"]
+        )
+        raise VfsError(
+            f"未知 VFS scheme: {target.scheme}（{target.display} 不属于任何挂载点）；"
+            f"可用: {available or f'{ROOT_SCHEME}://'}"
         )
 
     # ------------------------------------------------------------------
@@ -352,8 +389,7 @@ class ToolRuntime:
         if target.is_vfs:
             if force:
                 raise VfsError("force=True 只适用于真实文件系统")
-            if target.scheme != ROOT_SCHEME and f"/{target.scheme}" not in self.vfs.mounts:
-                raise VfsError(f"未知 VFS scheme: {target.scheme}")
+            self.ensure_mounted_vfs_scheme(target)
             return await self.vfs.remove(target.path, recursive=recursive)
 
         path = Path(target.path)

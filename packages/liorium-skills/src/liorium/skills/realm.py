@@ -117,7 +117,11 @@ class SkillsRealm:
         self._ensure_catalog()
         if not self._catalog:
             return ""
-        return "技能清单是入口：用到某项技能时先 `read` 它的 `SKILL.md`，按其中流程执行，不要凭名字猜。"
+        return (
+            "技能清单是入口：用到某项技能时先 `read` 它的 `SKILL.md`，按其中流程执行，"
+            "不要凭名字猜。按内容找技能文件可用 `search(pattern, path=\"skills://\")`"
+            "（`skill://` 等价）。"
+        )
 
     def mounts(self) -> dict[str, VfsMount]:
         self._ensure_catalog()

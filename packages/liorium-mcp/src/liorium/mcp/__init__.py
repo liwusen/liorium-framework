@@ -38,7 +38,7 @@ realm.set_servers([...])          # 或 realm.mark_dirty()
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "1.0.0-rc.1"
 
 from .client import McpClient, McpError, McpServerConfig, McpToolSpec, SdkMcpClient
 from .realm import McpRealm

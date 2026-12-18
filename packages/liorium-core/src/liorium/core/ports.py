@@ -26,7 +26,20 @@ class ArtifactStore(Protocol):
         ...
 
     def put_multimodal(self, payload: Mapping[str, Any], *, tool_name: str = "") -> str:
-        """存一份多模态结果（``{"text": ..., "images": [...]}``），返回 artifact id。"""
+        """存一份多模态结果（``{"text": ..., "media": [...]}`` 或旧 ``images``），返回 artifact id。"""
+        ...
+
+    def put_media(
+        self,
+        kind: str,
+        *,
+        path: Any = None,
+        data: bytes | None = None,
+        mime: str = "",
+        tool_name: str = "",
+        meta: Mapping[str, Any] | None = None,
+    ) -> str:
+        """存一份图片 / 视频 / 音频，返回 artifact id。"""
         ...
 
     def get(self, artifact_id: str) -> Any:

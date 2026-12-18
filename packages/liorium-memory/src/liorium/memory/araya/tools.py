@@ -105,21 +105,23 @@ def _artifact_fields(artifact: Any) -> tuple[str, str, list[Any], dict[str, Any]
     if isinstance(artifact, Mapping):
         content = artifact.get("content", "")
         content_type = str(artifact.get("content_type") or "text")
-        images = artifact.get("images") or []
+        media = artifact.get("media") or []
+        if not media:
+            media = artifact.get("images") or []
         metadata = artifact.get("metadata") or {}
     elif isinstance(artifact, str):
-        content, content_type, images, metadata = artifact, "text", [], {}
+        content, content_type, media, metadata = artifact, "text", [], {}
     else:
         content = getattr(artifact, "content", "")
         content_type = str(getattr(artifact, "content_type", None) or "text")
-        images = getattr(artifact, "images", None) or []
+        media = getattr(artifact, "media", None) or []
         metadata = getattr(artifact, "metadata", None) or {}
     text = content if isinstance(content, str) else ("" if content is None else str(content))
-    if not isinstance(images, list):
-        images = list(images) if isinstance(images, tuple) else []
+    if not isinstance(media, list):
+        media = list(media) if isinstance(media, tuple) else []
     if not isinstance(metadata, Mapping):
         metadata = {}
-    return text, content_type, images, dict(metadata)
+    return text, content_type, media, dict(metadata)
 
 
 def _serialize_tools(tools: list[Any], lock: asyncio.Lock) -> list[Any]:
@@ -481,7 +483,7 @@ def build_araya_tools(ctx: ArayaToolContext) -> list[Any]:
             found = getter(ident)
             if found is None:
                 raise FileNotFoundError(f"找不到 artifact: {ident}")
-            content, content_type, images, metadata = _artifact_fields(found)
+            content, content_type, media, metadata = _artifact_fields(found)
             selected, total, first, last = _select_artifact_lines(content, begin, end)
             truncated = len(selected) > MAX_TEXT_CHARS
             payload: dict[str, Any] = {
@@ -494,8 +496,20 @@ def build_araya_tools(ctx: ArayaToolContext) -> list[Any]:
                 "text": selected[:MAX_TEXT_CHARS] if truncated else selected,
                 "truncated": truncated,
             }
-            if images or content_type in {"image", "multimodal"} or content_type.startswith("image/"):
-                payload["image_count"] = len(images) if images else int(metadata.get("image_count") or 0)
+            if media or content_type in {"image", "video", "audio", "multimodal"}:
+                media_meta = [
+                    {
+                        "kind": str(item.get("kind") or "image"),
+                        "mime": str(item.get("mime") or ""),
+                        "bytes": int(item.get("bytes") or 0),
+                    }
+                    for item in media
+                    if isinstance(item, Mapping)
+                ]
+                payload["media_count"] = (
+                    len(media_meta) if media_meta else int(metadata.get("media_count") or 0)
+                )
+                payload["media"] = media_meta
                 payload["metadata"] = _safe_metadata(metadata)
             return _dump(payload)
         except Exception as exc:  # noqa: BLE001

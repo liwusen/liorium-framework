@@ -1,6 +1,6 @@
 [project]
 name = "liorium-video"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Video：实时视频流 / 有限视频理解、磁盘 SegmentStore 与 StreamRealm"
 readme = "README.md"
 requires-python = ">=3.11"

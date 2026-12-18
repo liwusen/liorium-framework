@@ -85,24 +85,25 @@ class ConversationHandle:
         """附件落地 → ``push()`` 入队；返回关联键 ``message_id``。
 
         所有附件都落磁盘 ``<inbox_dir>/uploads/<message_id>/<name>``：
-        图片额外通过 ``push(images=...)`` 传 ``agent://uploads/...`` 引用，
-        由 ``mm_bridge`` 在请求期还原成图片块；文本里也留同一路径的指针。
-        非图片只给绝对磁盘路径。磁盘是真相源，Agent 启动时把该目录投影到
-        VFS 的 ``/uploads``，因此进程重启后图片仍可读。
+        图片 / 视频 / 音频额外通过 ``push(images=/videos=/audios=...)`` 传
+        ``agent://uploads/...`` 引用，由 ``mm_bridge`` 在请求期还原成原生媒体块；
+        文本里也留同一路径的指针。其它文件只给绝对磁盘路径。磁盘是真相源，Agent
+        启动时把该目录投影到 VFS 的 ``/uploads``，因此进程重启后媒体仍可读。
         """
         text = inbound.text
         hints: list[str] = []
-        image_refs: list[str] = []
+        media_refs: dict[str, list[str]] = {"image": [], "video": [], "audio": []}
         for index, attachment in enumerate(inbound.attachments):
             data = attachment.read()
             if data is None:
                 continue
             path = self._disk_upload_path(inbound.message_id, attachment, index)
             await asyncio.to_thread(_write_disk, path, data)
-            if _is_image(attachment):
+            kind = _attachment_media_kind(attachment)
+            if kind is not None:
                 uri = f"agent://{path.relative_to(self.inbox_dir).as_posix()}"
                 hints.append(uri)
-                image_refs.append(uri)
+                media_refs[kind].append(uri)
             else:
                 hints.append(str(path))
         if hints:
@@ -112,7 +113,9 @@ class ConversationHandle:
             text,
             id=inbound.message_id,
             origin=origin or self._default_origin(),
-            images=image_refs,
+            images=media_refs["image"],
+            videos=media_refs["video"],
+            audios=media_refs["audio"],
         )
         return inbound.message_id
 
@@ -206,9 +209,16 @@ class ConversationHandle:
         return inbox / _DISK_UPLOAD_ROOT / safe_id / name
 
 
-def _is_image(attachment: Attachment) -> bool:
-    mime = attachment.mime or ""
-    return attachment.kind == "image" or mime.startswith("image/")
+def _attachment_media_kind(attachment: Attachment) -> str | None:
+    """附件 → 媒体引用通道（``image`` / ``video`` / ``audio``）；其它归 ``None``。"""
+    kind = str(attachment.kind or "").strip().lower()
+    if kind in ("image", "video", "audio"):
+        return kind
+    mime = str(attachment.mime or "").strip().lower()
+    for media_kind in ("image", "video", "audio"):
+        if mime.startswith(f"{media_kind}/"):
+            return media_kind
+    return None
 
 
 def _vfs_path(path: str) -> str:

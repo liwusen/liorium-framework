@@ -19,7 +19,7 @@ CDN_BASE = "https://novac2c.cdn.weixin.qq.com/c2c"
 APP_ID = "bot"
 """``iLink-App-Id``；官方协议固定为 ``bot``。"""
 
-CHANNEL_VERSION = "3.0.1/liorium-0.3.1"
+CHANNEL_VERSION = "3.0.1/liorium-1.0.0-rc.1"
 """``channel_version``：前三位必须是官方插件版本（3.x.x），宿主版本只能放后缀。"""
 
 CLIENT_VERSION = 0x00030001

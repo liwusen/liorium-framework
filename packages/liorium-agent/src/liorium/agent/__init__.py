@@ -37,7 +37,7 @@ worker 裁决（``runtime/worker.py``），``EventHub`` 负责永不阻塞的扇
 
 from __future__ import annotations
 
-__version__ = "0.3.0"
+__version__ = "1.0.0-rc.1"
 
 from .agent import LioriumAgent
 from .context import ContextChannel
@@ -62,7 +62,15 @@ from .realm.subagent import SubagentRealm
 from .runtime.hub import EventHub, Subscription
 from .runtime.inbox import BatchWindow, Bucket, Entry, Flag, Inbox
 from .runtime.usage_ledger import UsageTotals
-from .spec import AgentSpec, BootSpec, ImageOptions, Limits, RealmSpec
+from .spec import (
+    AgentSpec,
+    BootSpec,
+    ImageModalityOptions,
+    Limits,
+    MediaOptions,
+    ModalityOptions,
+    RealmSpec,
+)
 from .status import AgentStatus, ApplyResult, CacheEpoch, RealmStatus
 from .usage import UsageSnapshot
 
@@ -81,10 +89,12 @@ __all__ = [
     "EventHub",
     "Flag",
     "HookOutcome",
-    "ImageOptions",
+    "ImageModalityOptions",
     "Inbox",
     "Limits",
+    "MediaOptions",
     "ModelCall",
+    "ModalityOptions",
     "MutedRecord",
     "PushGateway",
     "QueueItem",

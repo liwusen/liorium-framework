@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import importlib
 
-__version__ = "0.3.1"
+__version__ = "1.0.0-rc.1"
 
 from .config import (
     CONFIG_VERSION,

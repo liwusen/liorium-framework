@@ -44,6 +44,19 @@ class FakeArtifactStore:
     def put_multimodal(self, payload: Mapping[str, Any], *, tool_name: str = "") -> str:
         return self.put(str(payload.get("text", "")), tool_name=tool_name)
 
+    def put_media(
+        self,
+        kind: str,
+        *,
+        path: Any = None,
+        data: bytes | None = None,
+        mime: str = "",
+        tool_name: str = "",
+        meta: Mapping[str, Any] | None = None,
+    ) -> str:
+        del kind, path, data, mime, meta
+        return self.put("", tool_name=tool_name)
+
     def get(self, artifact_id: str) -> str | None:
         return self._items.get(artifact_id)
 

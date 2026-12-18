@@ -16,7 +16,7 @@ import sys
 import types
 from typing import Any
 
-__version__ = "0.3.1"
+__version__ = "1.0.0-rc.1"
 
 from .api import (
     AgileContext,

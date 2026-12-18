@@ -37,10 +37,11 @@ watch = await modules.stream.watch(
 静音文件，而是在 metadata 与通知里显式标记 `missing` / `degraded`。
 
 `read` 音视频文件返回 `video_refs` / `audio_refs` 纯引用，由 agent 的 `mm_bridge` 只在
-该次模型请求里解析：Gemini 支持原生视频与音频，OpenAI 支持原生音频（WAV/MP3），其它
-provider 默认降级为显式文本；兼容模型可用 `ImageOptions.native_video` /
-`native_audio` 显式开启。WAV 是可回放媒体，不是 ASR 文本；ASR 结果仍在 metadata 与
-通知里，两者互不替代。安装：
+该次模型请求里解析：Gemini 支持原生视频与音频，OpenAI 支持原生音频（WAV/MP3），
+OpenAI 兼容网关（如 `glm-5.3-flash`）按 `/models` 的输入模态决定，视频用 `video_url`
+data URL；无能力的音频降级为显式文本。未知 provider 默认仅图片；兼容模型可用
+`AgentSpec.media.video.native` / `AgentSpec.media.audio.native` 显式开启。WAV 是可回放媒体，
+不是 ASR 文本；ASR 结果仍在 metadata 与通知里，两者互不替代。安装：
 
 ```powershell
 pip install "liorium[video]"              # numpy + Pillow

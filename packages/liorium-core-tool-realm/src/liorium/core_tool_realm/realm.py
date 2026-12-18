@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any, Sequence
 
 from liorium.core.errors import RealmError
+from liorium.core.media import MediaKind, supported_media_kinds
 from liorium.core_tool.runner.modules import ExecuteModuleRegistry
 from liorium.core_tool.tools import CORE_TOOL_NAMES, build_core_tools
 from liorium.core.types import Text
@@ -41,6 +42,12 @@ DOCS_PREFIX = "/docs/core"
 
 DEFAULT_MAX_OUTPUT_CHARS = 120
 """``ToolRuntime.max_output_chars`` 的默认值（与 ``Limits.max_tool_output_chars`` 一致）。"""
+
+_MEDIA_LABELS: dict[MediaKind, str] = {
+    "image": "图片",
+    "video": "视频",
+    "audio": "音频",
+}
 
 
 class CoreToolRealm(BaseRealm):
@@ -115,6 +122,26 @@ class CoreToolRealm(BaseRealm):
                 )
             else:
                 parts.append(f"文件读写与搜索用 {listing}。")
+        supported = self._supported_media()
+        if "read" in present:
+            if supported:
+                labels = " / ".join(_MEDIA_LABELS[kind] for kind in supported)
+                parts.append(
+                    f"当前模型支持原生输入：{labels}；需要查看这些媒体时直接用 `read` 读取"
+                    "（工具结果只带引用，请求期自动附加原生媒体块）。"
+                )
+                if "video" in supported:
+                    parts.append(
+                        "视频理解系统（`stream://`）用于长视频和实时视频的预处理（分段、"
+                        "关键帧/拼图、音频分析等）；`read` 是直接读取原始视频（可能成本更高）。"
+                        "长视频或实时流优先用视频理解系统，只有确实需要直接查看原始视频内容时"
+                        "再用 `read`。"
+                    )
+            else:
+                parts.append(
+                    "当前模型没有可用的原生媒体输入；`read` 读取图片/视频/音频只返回引用或"
+                    "元数据，不会附加原生媒体块。"
+                )
         if "execute" in present and "job" in present:
             parts.append("`execute` 只做前台执行；需要后台继续跑的命令用 `job`。")
         elif "execute" in present:
@@ -122,6 +149,7 @@ class CoreToolRealm(BaseRealm):
         elif "job" in present:
             parts.append("需要后台继续跑的命令用 `job`。")
         if "execute" in present:
+            media_labels = "、".join(_MEDIA_LABELS[kind] for kind in supported) or "媒体"
             parts.append(
                 "多步计算、批量文件操作、JSON/表格解析、重复调用工具时，用一次 "
                 "`execute(language=\"python\")` cell 串联完成，不要拆成多轮 execute，"
@@ -130,12 +158,62 @@ class CoreToolRealm(BaseRealm):
                 "只有会话损坏或需要隔离时才 `reset=True`。"
                 "在 Python 里先用 `await tool.list()` / `await harness.info()` 确认能力；"
                 "工具用 `await tool.call(name, args)` 或 `await tool.<name>(args)`，"
-                "VFS 用 `await vfs.*`，产物用 `await artifacts.*`。"
+                "VFS 用 `await vfs.*`（按内容搜 `await vfs.search(pattern, path)`，"
+                "列挂载看 `harness.info()[\"mounts\"]`），"
+                "工具输出用 `await artifacts.list()` / `await artifacts.get(id)` 或搜 "
+                "`await vfs.search(pattern, \"artifacts://\")`；"
+                "能力包模块先用 `await modules.names()` 查可用名。"
                 "长时间命令用 `job`，不要占住 execute。"
-                "Python 里产出图片时用 `await toolMMOutput.put(base64)` 并入本次 execute 结果；"
-                "不要把原始 base64 打印到 stdout。"
+                f"Python 里产出{media_labels}时用 `await toolMMOutput.put(base64, mime=...)`"
+                "（音视频必须给 `mime`）或 `await toolMMOutput.putFile(path, mime=...)` "
+                "并入本次 execute 结果；不要把原始 base64 打印到 stdout。"
+            )
+        if "read" in present:
+            parts.append(
+                "不确定 VFS 有哪些挂载点时先 `read(\"agent://\")`"
+                + ("或 `find(\"*\", root=\"agent://\")`" if "find" in present else "")
+                + "；不要猜未挂载的 scheme。"
+            )
+        if "search" in present and "read" in present:
+            parts.append(
+                "所有工具输出都保存在 `artifacts://`（包括未被截断的）；需要回查旧输出、"
+                "被截断内容或跨多次结果找线索时，用 `search(pattern, path=\"artifacts://\")` "
+                "定位，再用 `read(\"artifacts://<id>:N-M\")` 读命中行；结果里的 "
+                "`artifact://<id>` 与 `artifacts://<id>` 等价。不要只看截断预览，也不要为此"
+                "重跑原工具；搜不到时缩小到单个 `artifacts://<id>` 再试，仍找不到再重跑。"
+            )
+        elif "search" in present:
+            parts.append(
+                "所有工具输出都保存在 `artifacts://`；需要回查时用 "
+                "`search(pattern, path=\"artifacts://\")`。"
+            )
+        elif "read" in present:
+            parts.append(
+                "所有工具输出都保存在 `artifacts://`；`read(\"artifacts://\")` 列出最近输出，"
+                "`read(\"artifacts://<id>:N-M\")` 读行范围。"
+            )
+        if "job" in present and ("search" in present or "read" in present):
+            parts.append(
+                "`jobs://<id>/output.md` / `stderr.md` 只是滚动尾部；完整输出在 `artifacts://`，"
+                "回查用上面的 artifact 检索/读取方式。"
+            )
+        if "read" in present:
+            lookup = "`search` 或 `read`" if "search" in present else "`read`"
+            parts.append(
+                "核心工具、桥与后台任务的详细用法在 `agent://docs/core/`"
+                f"（`EXECUTE.md` / `BRIDGE.md` / `JOBS.md`），需要时用 {lookup} 查。"
             )
         return " ".join(parts)
+
+    def _supported_media(self) -> tuple[MediaKind, ...]:
+        """当前模型可用模态；与 ``read`` 描述、``mm_bridge`` 共用同一套判定。"""
+        ctx = self.ctx
+        spec = getattr(ctx, "agent_spec", None) if ctx is not None else None
+        return supported_media_kinds(
+            getattr(spec, "media", None) if spec is not None else None,
+            getattr(ctx, "model_input_modalities", ()) if ctx is not None else (),
+            getattr(ctx, "api_format", None) if ctx is not None else None,
+        )
 
     # ------------------------------------------------------------------
     # 内部
@@ -166,6 +244,11 @@ class CoreToolRealm(BaseRealm):
             harness=getattr(ctx, "harness", None),
             job_notifier=self._notify_job,
             execute_modules=self._execute_modules,
+            media_options=getattr(getattr(ctx, "agent_spec", None), "media", None),
+            model_input_modalities=tuple(
+                getattr(ctx, "model_input_modalities", ()) or ()
+            ),
+            api_format=getattr(ctx, "api_format", None),
         )
         self._runtime = runtime
         try:

@@ -66,11 +66,13 @@ def test_fetch_parses_openai_shape_and_metadata(monkeypatch):
                     "nope": {"x": 1},
                 },
                 "effort": {"supported_levels": ["low", "high"]},
+                "modalities": {"input": ["text", "image/png", "video/mp4"]},
             },
             {
                 "id": "claude",
                 "context_length": 200_000,
                 "top_provider": {"max_completion_tokens": 8192},
+                "input_modalities": ["text", "Image"],
             },
         ]
     }
@@ -86,8 +88,10 @@ def test_fetch_parses_openai_shape_and_metadata(monkeypatch):
         "reasoning": None,
         "options": [{"type": "effort", "values": ["low", "high"]}],
     }
+    assert entries[0]["input_modalities"] == ["text", "image/png", "video/mp4"]
     assert entries[1]["context_length"] == 200_000
     assert entries[1]["max_output_tokens"] == 8192
+    assert entries[1]["input_modalities"] == ["text", "image"]
     assert client.calls == ["https://api.example.com/v1/models"]
 
 
@@ -137,7 +141,12 @@ def test_auto_load_fills_missing_and_keeps_user_values(monkeypatch):
         monkeypatch,
         payload={
             "data": [
-                {"id": "m", "context_length": 1000, "max_output_tokens": 100},
+                {
+                    "id": "m",
+                    "context_length": 1000,
+                    "max_output_tokens": 100,
+                    "modalities": {"input": ["text", "image/png"]},
+                },
                 {"id": "keep", "context_length": 2000},
             ]
         },
@@ -148,6 +157,7 @@ def test_auto_load_fills_missing_and_keeps_user_values(monkeypatch):
     assert models == ["m", "keep"]
     assert provider.model_context_lengths == {"keep": 123, "m": 1000}
     assert provider.model_max_output_tokens == {"m": 100}
+    assert provider.model_input_modalities == {"m": ["text", "image/png"]}
 
 
 def test_auto_load_is_idempotent_when_models_present(monkeypatch):
@@ -166,6 +176,7 @@ def test_auto_load_force_prunes_stale_metadata(monkeypatch):
         model_context_lengths={"old": 1, "m": 1},
         model_max_output_tokens={"old": 1, "m": 1},
         model_api_capabilities={"old": {"openai_chat": {}}, "m": {"openai_chat": {}}},
+        model_input_modalities={"old": ["image/png"], "m": ["text"]},
         model_thinking_caps={"old": {"reasoning": True}, "m": {"reasoning": True}},
     )
     _patch(monkeypatch, payload={"data": [{"id": "m"}]})
@@ -176,6 +187,7 @@ def test_auto_load_force_prunes_stale_metadata(monkeypatch):
     assert "old" not in provider.model_context_lengths
     assert "old" not in provider.model_max_output_tokens
     assert "old" not in provider.model_api_capabilities
+    assert "old" not in provider.model_input_modalities
     assert "old" not in provider.model_thinking_caps
 
 

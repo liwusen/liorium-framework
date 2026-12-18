@@ -149,7 +149,9 @@ class TodoRealm(BaseRealm):
     def prompt_fragment(self) -> str:
         return (
             "待办（`todo://todo.md`）：\n"
-            "- 3 步以上、用户列了多项、或收到新任务集时，先 `read` 再建/追加；每项单独一行。\n"
+            "- 3 步以上、用户列了多项、或收到新任务集时，先 `read todo://todo.md`，"
+            "整份更新用 `write todo://todo.md`，改一行用 `edit todo://todo.md`"
+            "（old_str 带上下文保证唯一）；每项单独一行。\n"
             "- 与当前工作同一批调用里读写，不要为刷新清单单独开一轮。\n"
             "- 条目格式沿用文件里的现有写法；新条目省略 `tN`，已有条目保留原 `tN`。"
             "格式错、未知 id、重复 id 会整份拒绝。\n"

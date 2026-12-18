@@ -13,7 +13,9 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from langchain_core.tools import BaseTool
@@ -39,6 +41,49 @@ PNG_BYTES = b"\x89PNG\r\n\x1a\n"
 @pytest.fixture
 def read(runtime: ToolRuntime) -> BaseTool:
     return build_read_tool(runtime)
+
+
+def test_read_description_changes_with_model_modalities(runtime: ToolRuntime) -> None:
+    all_media = build_read_tool(
+        replace(
+            runtime,
+            model_input_modalities=("text", "image/png", "video/mp4", "audio/wav"),
+            api_format="openai_chat",
+        )
+    )
+    assert "图片" in all_media.description
+    assert "视频" in all_media.description
+    assert "音频" in all_media.description
+    assert "视频理解系统" in all_media.description
+    assert "长视频" in all_media.description and "实时" in all_media.description
+    assert "可能成本更高" in all_media.description
+
+    image_only = build_read_tool(
+        replace(
+            runtime,
+            model_input_modalities=("text", "image/png"),
+            api_format="openai_chat",
+        )
+    )
+    assert "当前模型支持原生输入 图片" in image_only.description
+    assert "视频理解系统" not in image_only.description
+    assert "音频：" not in image_only.description
+
+    graded = build_read_tool(
+        replace(
+            runtime,
+            model_input_modalities=("image/png", "video/mp4", "audio/wav"),
+            media_options=SimpleNamespace(
+                image=SimpleNamespace(enabled=True, native=None),
+                video=SimpleNamespace(enabled=False, native=None),
+                audio=SimpleNamespace(enabled=True, native=None),
+            ),
+            api_format="openai_chat",
+        )
+    )
+    graded_media = graded.description.split("媒体：", 1)[1].split("二进制：", 1)[0]
+    assert "视频理解系统" not in graded_media
+    assert "当前模型支持原生输入 图片 / 音频" in graded_media
 
 
 async def _call(tool: BaseTool, uri: str, **kwargs: object) -> str:
@@ -716,16 +761,53 @@ class TestContentKind:
     async def test_image_file_is_multimodal_json(self, read: BaseTool, workspace: Path) -> None:
         (workspace / "shot.png").write_bytes(PNG_BYTES)
         payload = json.loads(await _call(read, "shot.png"))
-        assert payload["kind"] == "multimodal_tool_result"
-        assert payload["text"] == "图片文件: shot.png (8 bytes)"
-        assert payload["images"][0]["url"].startswith("data:image/png;base64,")
-        assert "base64" not in payload["text"]
+        assert payload == {
+            "kind": "multimodal_tool_result",
+            "text": "图片文件: shot.png (8 bytes)",
+            "image_refs": [(workspace / "shot.png").resolve().as_uri()],
+        }
+        assert "images" not in payload
+        assert "base64" not in json.dumps(payload)
 
     async def test_image_file_force_plain_text(self, read: BaseTool, workspace: Path) -> None:
         (workspace / "shot.png").write_bytes(PNG_BYTES)
         assert await _call(read, "shot.png", force_plain_text=True) == (
             "[图片文件: shot.png]\n大小: 8 bytes\n类型: .png"
         )
+
+    async def test_video_file_is_multimodal_json(self, read: BaseTool, workspace: Path) -> None:
+        clip = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 16
+        (workspace / "clip.mp4").write_bytes(clip)
+        payload = json.loads(await _call(read, "clip.mp4"))
+        assert payload == {
+            "kind": "multimodal_tool_result",
+            "text": f"视频文件: clip.mp4 ({len(clip)} bytes)",
+            "video_refs": [(workspace / "clip.mp4").resolve().as_uri()],
+        }
+        assert await _call(read, "clip.mp4", force_plain_text=True) == (
+            f"[视频文件: clip.mp4]\n大小: {len(clip)} bytes\n类型: .mp4"
+        )
+
+    async def test_audio_file_is_multimodal_json(self, read: BaseTool, workspace: Path) -> None:
+        voice = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16
+        (workspace / "voice.wav").write_bytes(voice)
+        payload = json.loads(await _call(read, "voice.wav"))
+        assert payload == {
+            "kind": "multimodal_tool_result",
+            "text": f"音频文件: voice.wav ({len(voice)} bytes)",
+            "audio_refs": [(workspace / "voice.wav").resolve().as_uri()],
+        }
+        assert await _call(read, "voice.wav", force_plain_text=True) == (
+            f"[音频文件: voice.wav]\n大小: {len(voice)} bytes\n类型: .wav"
+        )
+
+    async def test_media_extension_with_bad_signature_falls_back_to_binary(
+        self, read: BaseTool, workspace: Path
+    ) -> None:
+        (workspace / "fake.mp4").write_bytes(PNG_BYTES)
+        output = await _call(read, "fake.mp4")
+        assert "multimodal_tool_result" not in output
+        assert "[二进制: fake.mp4]" in output
 
 
 async def test_memory_image_returns_reference_not_bytes(runtime: ToolRuntime) -> None:

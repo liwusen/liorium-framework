@@ -6,9 +6,9 @@
   真实文件系统（相对 ``ToolRuntime.workspace_root``）；``file://`` 是真实文件系统
   绝对路径；只有 ``<scheme>://`` 走 VFS。``agent://`` 落在 VFS 根 ``/``。
 - §4.5 / §D8 **输出形态由节点内容类型决定，与 scheme 无关**：
-  ``Text`` → 文本（可选行选择器 / ``:raw`` / 结构摘要）；``Image`` → 多模态 JSON
-  （图片交 agent 侧 OutputStore，文本里只留 ``artifacts://<id>`` 引用）；``Binary``
-  → 文本说明。**绝不把 base64 拼进给人看的文本**。
+  ``Text`` → 文本（可选行选择器 / ``:raw`` / 结构摘要）；``Image`` / ``Video`` /
+  ``Audio`` → 多模态 JSON（只留引用，由 mm_bridge 在请求期解析）；``Binary`` →
+  文本说明。**绝不把 base64 拼进给人看的文本**。
 - ``docs/design/read-tool.md`` 冻结逐字模板：分发顺序、目录列举、选择器、行号、
   结构摘要、300 行截断、元数据、缺失文案。
 
@@ -18,17 +18,23 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import mimetypes
 import re
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal, Sequence
+from typing import TYPE_CHECKING, Any, Literal, Sequence
 
 from langchain_core.tools import BaseTool, tool
 
 from liorium.core.log import get_logger
-from liorium.core.types import Binary, Image, Text, VfsContent
+from liorium.core.media import (
+    MediaKind,
+    detect_signature,
+    extension_mime,
+    media_kind_for_mime,
+    supported_media_kinds,
+)
+from liorium.core.types import Audio, Binary, Image, Text, Video, VfsContent
 from liorium.core.uri import (
     MOUNT_AGENT,
     MOUNT_ARTIFACTS,
@@ -87,18 +93,12 @@ CODE_ROOT = MOUNT_CODE
 AGENT_BASE = MOUNT_AGENT
 """``agent://`` 落在 VFS 根（计划 §3.6 挂载表：``/`` ⇔ ``agent://``）。"""
 
-IMAGE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".svg"})
-"""图片文件后缀（``.svg`` 也算图片，与既有实现一致）。"""
-
-IMAGE_MIME: dict[str, str] = {
-    ".png": "image/png",
-    ".jpg": "image/jpeg",
-    ".jpeg": "image/jpeg",
-    ".gif": "image/gif",
-    ".webp": "image/webp",
-    ".bmp": "image/bmp",
-    ".svg": "image/svg+xml",
+_MEDIA_LABELS: dict[MediaKind, tuple[str, str]] = {
+    "image": ("图片", "image_refs"),
+    "video": ("视频", "video_refs"),
+    "audio": ("音频", "audio_refs"),
 }
+"""三类媒体的中文标签与 JSON 引用字段名（冻结的桥接协议）。"""
 
 MAX_METADATA_LINE_SCAN = 2 * 1024 * 1024
 """超过该大小不统计行数（避免列举时读大文件，§6.1）。"""
@@ -130,6 +130,119 @@ _HandlerMode = Literal["file", "resource"]
 # ---------------------------------------------------------------------------
 
 
+_MEDIA_SUPPORT_LABELS: dict[MediaKind, str] = {
+    "image": "图片",
+    "video": "视频",
+    "audio": "音频",
+}
+_READ_DESCRIPTION_BODY = """读取文件/目录/记忆/技能/代码树/工具输出/系统资源的统一入口；uri 决定读哪个后端。
+
+选择器（追加在 uri 后面）：
+- `:50-100` / `:42` — 按绝对行号读。源码文件默认只给结构化摘要（def/class/import 行），
+  摘要里看到的声明，用行号范围去读它的本体。
+- `:-3` — 倒数第 3 行；`:-20:-10` — 倒数第 20 行到倒数第 10 行；`:50+20` — 从第 50 行起 20 行。
+- `:raw` — 关闭结构摘要返回原文（长于 300 行仍会截断，剩余用行号读）。
+
+目录：目录一律自动列举（结尾 `/` 可省）。每一条附 `[大小, 行数, 日期]`
+（VFS 节点则是 `[用途描述]`，记忆节点是 `[日期, 行数, #标签]`）；不需要这行
+噪音时用 with_metadata=False。
+
+{media}
+
+二进制：只返回类型/大小/引用说明，不内联内容。
+
+后端（与挂载点同名，任意新挂载自动获得一个 scheme；不确定有哪些挂载先 `read("agent://")`）：
+- 裸路径 — 工作区里的真实文件（目录自动列出）；`file:///C:/x.txt` — 真实绝对路径
+- agent:// — Agent 自身的资源与投影节点（落在 VFS 根）；`agent://uploads/...` 是入站上传媒体
+- skills:// — 技能文件，必须显式写 `SKILL.md`（`skills://` 是列技能）
+- memories:// — 记忆文档；`read("memories://")` 是列目录
+- code:// — 只读代码树（目录自动列出）
+- subagents:// — 子代理投影（`output.md` 是过程，`finalResult.md` 是结论）
+- jobs:// — 后台任务控制面（`overview.md` / `output.md` / `stderr.md` / `stdin` / `process`）
+- todo://todo.md — 待办清单文件（`write` 覆盖、`edit` 改一行、`remove` 删除）
+- artifacts:// — **所有**工具输出的完整内容（不只是被截断的）。无 id 时只列最近 20 个，全量用 `read("agent://artifacts/")` 或 `find("*", root="artifacts://")`；按内容回查用 `search(pattern, path="artifacts://")`。`artifact://<id>` 等价（单数别名）
+- stream:// / agile:// / nimble:// 等 — 各能力包挂载，目录列举即可看到节点说明
+- img_source:// — 图片源菜单（截屏/摄像头由产品侧的 screen:// / camera:// 提供）
+
+Args:
+    uri (str): 路径或 URI，可带 `:N` / `:N-M` / `:raw` 选择器。
+    force_plain_text (bool): 媒体只返回元数据，不附加媒体块。
+    show_line_number (bool): 每行前置绝对行号（配合 edit 用；总是文件里的绝对行号）。
+    with_metadata (bool): 列举是否带大小/行数/日期，默认 True。"""
+
+
+def _read_tool_description(supported: Sequence[MediaKind]) -> str:
+    """按当前模型可用模态生成 read 工具描述（与 mm_bridge 的门控共用判定）。"""
+    if supported:
+        labels = " / ".join(_MEDIA_SUPPORT_LABELS[kind] for kind in supported)
+        lines = [
+            f"媒体：当前模型支持原生输入 {labels}；可直接用 read 读取这些模态的本地文件或 VFS 节点"
+            "（工具结果只返回引用，请求期自动附加为原生媒体块；未启用/不支持的模态只返回"
+            "引用或元数据，不附加原生块）。"
+        ]
+        if "image" in supported:
+            lines.append(
+                "- 图片：支持原生图片理解（png/jpg/jpeg/gif/webp/bmp/svg），直接用 read 读取。"
+            )
+        if "video" in supported:
+            lines.append(
+                "- 视频：支持原生视频理解（mp4/webm/mov/mkv/avi），可直接用 read 读取视频文件；"
+                "read 是直接读取原始视频，可能成本更高。视频理解系统（stream://）用于长视频和"
+                "实时视频的预处理（分段、关键帧/拼图、音频分析等）；处理长视频或实时流时优先用"
+                "视频理解系统，只有确实需要直接查看视频内容时再用 read。"
+            )
+        if "audio" in supported:
+            lines.append(
+                "- 音频：支持原生音频理解（wav/mp3/ogg/flac/m4a/aac/opus/webm 等），"
+                "可直接用 read 读取音频文件。"
+            )
+        media = "\n".join(lines) + (
+            "\nforce_plain_text=True 时只返回元数据文本。后缀命中但文件头签名不符的磁盘文件按普通二进制处理。"
+        )
+    else:
+        media = (
+            "媒体：当前模型没有可用的原生媒体输入；read 读取图片/视频/音频只返回引用或元数据，"
+            "不会附加原生媒体块。force_plain_text=True 时只返回元数据文本。后缀命中但文件头"
+            "签名不符的磁盘文件按普通二进制处理。"
+        )
+    return _READ_DESCRIPTION_BODY.format(media=media)
+
+
+def read_tool_description(
+    *,
+    media_options: Any = None,
+    model_input_modalities: Sequence[str] | None = None,
+    api_format: str | None = None,
+) -> str:
+    """当前模型可用模态对应的 ``read`` 工具描述。"""
+    supported = supported_media_kinds(media_options, model_input_modalities, api_format)
+    return _read_tool_description(supported)
+
+
+def with_read_tool_description(
+    tool: Any,
+    *,
+    media_options: Any = None,
+    model_input_modalities: Sequence[str] | None = None,
+    api_format: str | None = None,
+) -> Any:
+    """返回带当前模态描述的 ``read`` 工具副本；其他工具原样返回。"""
+    if getattr(tool, "name", "") != "read":
+        return tool
+    description = read_tool_description(
+        media_options=media_options,
+        model_input_modalities=model_input_modalities,
+        api_format=api_format,
+    )
+    if getattr(tool, "description", None) == description:
+        return tool
+    copy = getattr(tool, "model_copy", None)
+    if callable(copy):
+        return copy(update={"description": description})
+    tool.description = description
+    return tool
+
+
 def build_read_tool(runtime: "ToolRuntime") -> BaseTool:
     """按运行时依赖装配 ``read`` 工具。
 
@@ -142,8 +255,14 @@ def build_read_tool(runtime: "ToolRuntime") -> BaseTool:
     返回的 ``BaseTool`` 名字恒为 ``read``（artifact id 前缀 ``read_N``、prompt 与
     测试都依赖它）。
     """
-
-    @tool
+    @tool(
+        "read",
+        description=read_tool_description(
+            media_options=getattr(runtime, "media_options", None),
+            model_input_modalities=getattr(runtime, "model_input_modalities", ()),
+            api_format=getattr(runtime, "api_format", None),
+        ),
+    )
     async def read(
         uri: str,
         *,
@@ -151,39 +270,7 @@ def build_read_tool(runtime: "ToolRuntime") -> BaseTool:
         show_line_number: bool = False,
         with_metadata: bool = True,
     ) -> str:
-        r"""读取文件/目录/记忆/技能/代码树/工具输出/系统资源的统一入口；uri 决定读哪个后端。
-
-        选择器（追加在 uri 后面）：
-        - `:50-100` / `:42` — 按绝对行号读。源码文件默认只给结构化摘要（def/class/import 行），
-          摘要里看到的声明，用行号范围去读它的本体。
-        - `:-3` — 倒数第 3 行；`:-20:-10` — 倒数第 20 行到倒数第 10 行；`:50+20` — 从第 50 行起 20 行。
-        - `:raw` — 关闭结构摘要返回原文（长于 300 行仍会截断，剩余用行号读）。
-
-        目录：目录一律自动列举（结尾 `/` 可省）。每一条附 `[大小, 行数, 日期]`
-        （VFS 节点则是 `[用途描述]`，记忆节点是 `[日期, 行数, #标签]`）；不需要这行
-        噪音时用 with_metadata=False。
-
-        图片：图片会作为图像块附进对话（只有视觉模型看得见）；非视觉模型必须
-        force_plain_text=True。工具结果里只留 artifacts:// 引用，需要时再 read 它。
-
-        二进制：只返回类型/大小/引用说明，不内联内容。
-
-        后端（与挂载点同名，任意新挂载自动获得一个 scheme）：
-        - 裸路径 — 工作区里的真实文件（目录自动列出）；`file:///C:/x.txt` — 真实绝对路径
-        - agent:// — Agent 自身的资源与投影节点（落在 VFS 根）
-        - skills:// — 技能文件，必须显式写 `SKILL.md`（`skills://` 是列技能）
-        - memories:// — 记忆文档；`read("memories://")` 是列目录
-        - code:// — 只读代码树（目录自动列出）
-        - subagents:// / realms:// — 子代理与 realm 的投影
-        - artifacts://<id> — 某次工具输出的完整内容（输出被截断时用；`artifact://<id>` 同样接受）
-        - img_source:// — 图片源菜单（截屏/摄像头由产品侧的 screen:// / camera:// 提供）
-
-        Args:
-            uri (str): 路径或 URI，可带 `:N` / `:N-M` / `:raw` 选择器。
-            force_plain_text (bool): 图片只返回元数据，不附加图像块。
-            show_line_number (bool): 每行前置绝对行号（配合 edit 用；总是文件里的绝对行号）。
-            with_metadata (bool): 列举是否带大小/行数/日期，默认 True。
-        """
+        """读取统一入口（描述由当前模型可用模态动态生成）。"""
         parsed = parse(uri)
         log.info(
             "read INPUT uri=%s force_plain_text=%s show_line_number=%s with_metadata=%s",
@@ -315,21 +402,30 @@ async def _read_artifact(
         if not children:
             return "(没有可用的 artifact)"
         names = [child.name for child in children][-MAX_ARTIFACT_LIST:]
-        return "可用的 artifact:\n" + "\n".join(f"  artifact://{name}" for name in names)
+        text = "可用的 artifact:\n" + "\n".join(f"  artifact://{name}" for name in names)
+        if len(children) > len(names):
+            text += (
+                f"\n[只显示最近 {MAX_ARTIFACT_LIST} 个；全量用 read(\"agent://artifacts/\") "
+                "或 find(\"*\", root=\"artifacts://\")，按内容回查用 "
+                "search(pattern, path=\"artifacts://\")]"
+            )
+        return text
 
     content = await vfs.read(vpath)
     if content is None:
         return f"[找不到 artifact: {output_id}]"
 
-    if isinstance(content, Image):
-        description = (node.description or "").strip() or f"图片 artifact: {output_id}"
+    if isinstance(content, (Image, Video, Audio)):
+        kind = _content_kind(content)
+        label = _MEDIA_LABELS[kind][0]
+        description = (node.description or "").strip() or f"{label} artifact: {output_id}"
         if force_plain_text:
             return description
-        # 引用形态：图片已在 OutputStore 里，包装层不会重复存一份（vfs-output-mw.md §4.6）
+        # 引用形态：媒体已在 OutputStore 里，包装层不会重复存一份（vfs-output-mw.md §4.6）
         return _json(
             {
                 "kind": MULTIMODAL_KIND,
-                "text": f"{description}\n[图片: artifact://{output_id}]",
+                "text": f"{description}\n[{label}: artifact://{output_id}]",
                 "artifact": output_id,
             }
         )
@@ -380,15 +476,17 @@ async def _read_memory(
     if content is None:
         return f"[记忆文档不存在: {path}]"
 
-    if isinstance(content, Image):
-        description = (node.description or "").strip() or f"记忆图片: {path}"
+    if isinstance(content, (Image, Video, Audio)):
+        kind = _content_kind(content)
+        label, ref_field = _MEDIA_LABELS[kind]
+        description = (node.description or "").strip() or f"记忆{label}: {path}"
         if force_plain_text:
-            return f"[图片附件: {path}]\n描述: {description}\n类型: {content.mime}"
+            return f"[{label}附件: {path}]\n描述: {description}\n类型: {content.mime}"
         return _json(
             {
                 "kind": MULTIMODAL_KIND,
                 "text": description,
-                "image_refs": [f"{SCHEME_MEMORY}://{path}"],
+                ref_field: [f"{SCHEME_MEMORY}://{path}"],
             }
         )
     if isinstance(content, Binary):
@@ -735,8 +833,17 @@ def _read_file(
     if not fs_path.exists():
         return f"[文件不存在: {path_label}]"
 
-    if fs_path.suffix.lower() in IMAGE_EXTENSIONS:
-        return _read_image_file(fs_path, force_plain_text=force_plain_text)
+    media_mime = extension_mime(fs_path)
+    media_kind = media_kind_for_mime(media_mime)
+    if media_mime is not None and media_kind is not None:
+        media_result = _read_disk_media(
+            fs_path,
+            mime=media_mime,
+            kind=media_kind,
+            force_plain_text=force_plain_text,
+        )
+        if media_result is not None:
+            return media_result
 
     try:
         raw = fs_path.read_bytes()
@@ -822,20 +929,26 @@ def _count_source_lines(path: Path) -> int | None:
         return None
 
 
-def _read_image_file(path: Path, *, force_plain_text: bool) -> str:
-    """真实图片文件：多模态 JSON 或纯文本元数据（``类型`` 是原始后缀，§5.1）。"""
+def _read_disk_media(
+    path: Path, *, mime: str, kind: MediaKind, force_plain_text: bool
+) -> str | None:
+    """真实磁盘媒体：校验文件头签名后返回 ``file://`` 引用；不符返回 ``None``。"""
     try:
-        raw = path.read_bytes()
+        size = path.stat().st_size
+        with path.open("rb") as handle:
+            head = handle.read(4096)
     except OSError as exc:
         return f"读取文件出错: {exc}"
+    if detect_signature(head, mime) is None:
+        return None
+    label, ref_field = _MEDIA_LABELS[kind]
     if force_plain_text:
-        return f"[图片文件: {path.name}]\n大小: {len(raw)} bytes\n类型: {path.suffix}"
-    mime = IMAGE_MIME.get(path.suffix.lower(), "image/png")
+        return f"[{label}文件: {path.name}]\n大小: {size} bytes\n类型: {path.suffix}"
     return _json(
         {
             "kind": MULTIMODAL_KIND,
-            "text": f"图片文件: {path.name} ({len(raw)} bytes)",
-            "images": [{"url": _data_url(raw, mime)}],
+            "text": f"{label}文件: {path.name} ({size} bytes)",
+            ref_field: [path.resolve().as_uri()],
         }
     )
 
@@ -857,8 +970,8 @@ def _content_result(
     mode: _HandlerMode,
 ) -> str:
     """按**内容类型**产出结果（计划 §4.5：与 scheme 无关）。"""
-    if isinstance(content, Image):
-        return _image_result(
+    if isinstance(content, (Image, Video, Audio)):
+        return _media_result(
             content, name=name, uri=uri_label, force_plain_text=force_plain_text
         )
     if isinstance(content, Binary):
@@ -902,23 +1015,29 @@ def _render_file_text(
     return truncate_300(content)[0]
 
 
-def _image_result(
-    content: Image, *, name: str, uri: str = "", force_plain_text: bool
-) -> str:
-    """``Image`` 节点 → 多模态 JSON（**只给引用**，绝不返回 data URL / base64）。
+def _content_kind(content: Image | Video | Audio) -> MediaKind:
+    if isinstance(content, Image):
+        return "image"
+    if isinstance(content, Video):
+        return "video"
+    return "audio"
 
-    图片本体由 mm_bridge 在那一次模型请求里按 ``image_refs`` 读回并编码；
-    这样 VFS 图片不会进 OutputStore，也不会随 checkpoint 落盘。
-    """
+
+def _media_result(
+    content: Image | Video | Audio, *, name: str, uri: str = "", force_plain_text: bool
+) -> str:
+    """``Image`` / ``Video`` / ``Audio`` 节点 → 多模态 JSON（只给引用）。"""
+    kind = _content_kind(content)
+    label, ref_field = _MEDIA_LABELS[kind]
     size = len(content.data)
     if force_plain_text:
-        return f"[图片: {name}]\n大小: {size} bytes\n类型: {content.mime}"
+        return f"[{label}: {name}]\n大小: {size} bytes\n类型: {content.mime}"
     payload: dict = {
         "kind": MULTIMODAL_KIND,
-        "text": f"图片: {name} ({size} bytes)",
+        "text": f"{label}: {name} ({size} bytes)",
     }
     if uri:
-        payload["image_refs"] = [uri]
+        payload[ref_field] = [uri]
     return _json(payload)
 
 
@@ -954,10 +1073,6 @@ def _binary_result(
     lines.append(f"大小: {len(content.data)} bytes")
     lines.append(f"引用: {reference}")
     return "\n".join(lines)
-
-
-def _data_url(data: bytes, mime: str) -> str:
-    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
 
 
 def _json(payload: dict) -> str:
@@ -1013,8 +1128,6 @@ __all__ = [
     "ARTIFACT_ROOT",
     "CODE_ROOT",
     "AGENT_BASE",
-    "IMAGE_EXTENSIONS",
-    "IMAGE_MIME",
     "IMG_SOURCE_MENU",
     "MAX_ARTIFACT_LIST",
     "MAX_METADATA_LINE_SCAN",
@@ -1022,4 +1135,6 @@ __all__ = [
     "MULTIMODAL_KIND",
     "SKILL_ROOT",
     "build_read_tool",
+    "read_tool_description",
+    "with_read_tool_description",
 ]

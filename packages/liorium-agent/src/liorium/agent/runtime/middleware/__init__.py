@@ -55,9 +55,10 @@ def build_chain(
     on_context_materialized: Callable[[Sequence[ContextItem]], None] | None = None,
     env_context: Callable[[], Sequence[ContextItem]] | None = None,
     vfs: Any = None,
-    image_options: Any = None,
-    image_transport: Any = None,
-    on_image_dropped: Callable[[str], None] | None = None,
+    media_options: Any = None,
+    media_capabilities: Sequence[str] | None = None,
+    media_transport: Any = None,
+    on_media_dropped: Callable[[str], None] | None = None,
     api_format: str | None = None,
 ) -> list[Any]:
     """装配完整中间件链：realm 外层 + 基座固定顺序。
@@ -68,7 +69,7 @@ def build_chain(
     - ``on_context_materialized`` 只做观测（补 ``input.delivered`` 帧），不参与物化；
     - ``env_context``：回合进行中按 ``env_interval`` 节流取用 ``ENVIRONMENT`` 的
       同步回调，只在该中间件里生效（``context_channel`` 为空时一并失效）；
-    - ``vfs``：``mm_bridge`` 请求期解析 ``image_ref`` 引用（``None`` ⇒ 只降级成文本）。
+    - ``vfs``：``mm_bridge`` 请求期解析媒体引用（``None`` ⇒ 只降级成文本）。
     """
     chain: list[Any] = []
     chain.extend(realm_middlewares)
@@ -84,9 +85,10 @@ def build_chain(
         MultimodalBridgeMiddleware(
             artifacts=artifacts,
             vfs=vfs,
-            image_options=image_options,
-            transport=image_transport,
-            on_image_dropped=on_image_dropped,
+            media_options=media_options,
+            media_capabilities=media_capabilities,
+            transport=media_transport,
+            on_media_dropped=on_media_dropped,
             api_format=api_format,
         )
     )

@@ -115,12 +115,12 @@ def _resolve_model_factory(parent_ctx: Any) -> Callable[[str], Any]:
 
 
 def _agent_options(parent_ctx: Any | None) -> tuple[Any, str, str | None]:
-    """返回 ``(images, model_label, api_format)``；父上下文缺省时用安全默认。"""
+    """返回 ``(media, model_label, api_format)``；父上下文缺省时用安全默认。"""
     spec = getattr(parent_ctx, "agent_spec", None) if parent_ctx is not None else None
-    images = getattr(spec, "images", None) if spec is not None else None
+    media = getattr(spec, "media", None) if spec is not None else None
     model_label = str(getattr(spec, "model", None) or "araya") if spec is not None else "araya"
     api_format = getattr(parent_ctx, "api_format", None) if parent_ctx is not None else None
-    return images, model_label, api_format
+    return media, model_label, api_format
 
 
 async def _collect_events(
@@ -208,7 +208,7 @@ async def _run_agent_turn(
     instruction: str,
     max_steps: int,
     timeout: float,
-    images: Any = None,
+    media: Any = None,
     model_label: str = "araya",
     api_format: str | None = None,
 ) -> str:
@@ -216,9 +216,9 @@ async def _run_agent_turn(
     from liorium.agent import (
         AgentSpec,
         Bucket,
-        ImageOptions,
         Limits,
         LioriumAgent,
+        MediaOptions,
         RealmSpec,
     )
 
@@ -230,7 +230,7 @@ async def _run_agent_turn(
         prompt_sources=(),
         realms=(RealmSpec(id="araya"),),
         limits=Limits(max_turns=int(max_steps), context_window=0),
-        images=images if images is not None else ImageOptions(),
+        media=media if media is not None else MediaOptions(),
         boot=None,
     )
     agent = LioriumAgent(
@@ -290,7 +290,7 @@ async def run_araya_agent(
     if float(timeout) <= 0:
         raise ValueError("timeout 必须大于 0")
     model_factory = _resolve_model_factory(parent_ctx)
-    images, model_label, api_format = _agent_options(parent_ctx)
+    media, model_label, api_format = _agent_options(parent_ctx)
 
     from liorium.agent.runtime.output_store import OutputStore
 
@@ -314,7 +314,7 @@ async def run_araya_agent(
             instruction=instruction,
             max_steps=int(max_steps),
             timeout=float(timeout),
-            images=images,
+            media=media,
             model_label=model_label,
             api_format=api_format,
         )

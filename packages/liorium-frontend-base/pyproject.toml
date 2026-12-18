@@ -1,6 +1,6 @@
 [project]
 name = "liorium-frontend-base"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium Frontend 契约：Inbound/Outbound、ConversationHandle、工厂解析与可选会话桥"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -52,12 +52,15 @@ def test_build_maps_every_field(tmp_path: Path) -> None:
         prompt=["AGENT.md", "ROLE.md"],
         boot={"message": "hello"},
         limits={"max_turns": 7},
-        images={
-            "file_api": False,
-            "max_per_request": 3,
-            "detail": "low",
-            "native_audio": True,
-            "native_video": False,
+        media={
+            "image": {
+                "enabled": True,
+                "file_api": False,
+                "native": True,
+                "detail": "low",
+            },
+            "video": {"enabled": False, "file_api": True, "native": False},
+            "audio": {"enabled": True, "file_api": False, "native": None},
         },
         toolsets={"default": ["read", "find"]},
     )
@@ -73,11 +76,14 @@ def test_build_maps_every_field(tmp_path: Path) -> None:
     assert spec.toolsets == {"default": ("read", "find")}
     assert spec.limits.max_turns == 7
     assert spec.limits.context_window == 4096  # 未显式给出 ⇒ 从 provider 补
-    assert spec.images.file_api is False
-    assert spec.images.max_per_request == 3
-    assert spec.images.detail == "low"
-    assert spec.images.native_audio is True
-    assert spec.images.native_video is False
+    assert spec.media.image.enabled is True
+    assert spec.media.image.file_api is False
+    assert spec.media.image.native is True
+    assert spec.media.image.detail == "low"
+    assert spec.media.video.enabled is False
+    assert spec.media.video.native is False
+    assert spec.media.audio.file_api is False
+    assert spec.media.audio.native is None
     assert spec.boot is not None and spec.boot.message == "hello"
 
 
@@ -149,6 +155,45 @@ def test_fingerprint_is_stable(tmp_path: Path) -> None:
     assert first == second
 
 
+def test_profile_build_passes_discovered_input_modalities(tmp_path: Path) -> None:
+    registry = make_registry()
+    registry.provider("P").model_input_modalities = {
+        "m": ["text", "image/png", "video/mp4"]
+    }
+    build = base_profile(tmp_path).build(registry=registry)
+    assert build.input_modalities == ("text", "image/png", "video/mp4")
+    agent = build.create_agent()
+    assert agent.model_input_modalities == ("text", "image/png", "video/mp4")
+    with pytest.raises(TypeError, match="model_input_modalities"):
+        build.create_agent(model_input_modalities=("text",))
+
+
+def test_profile_build_passes_resolved_api_format_to_agent(tmp_path: Path) -> None:
+    """``resolved.api_format`` 必须进 ProfileBuild 并交给 Agent（mm_bridge 门控依赖它）。"""
+    providers = ModelProviders(
+        providers=[
+            ModelProvider(
+                name="P",
+                base_url="https://x",
+                key="sk-test",
+                models=["m", "g"],
+                model_api_formats={"g": "google_gemini"},
+            )
+        ],
+        main_model="P::m",
+    )
+    registry = ProviderRegistry(providers)
+    default_build = base_profile(tmp_path).build(registry=registry)
+    assert default_build.api_format == "openai_chat"
+    assert default_build.create_agent().api_format == "openai_chat"
+
+    gemini_build = base_profile(tmp_path, model="P::g").build(registry=registry)
+    assert gemini_build.api_format == "google_gemini"
+    assert gemini_build.create_agent().api_format == "google_gemini"
+    with pytest.raises(TypeError, match="api_format"):
+        gemini_build.create_agent(api_format="openai_chat")
+
+
 def test_create_agent_ports(tmp_path: Path) -> None:
     build = base_profile(tmp_path).build(registry=make_registry())
 
@@ -164,11 +209,11 @@ def test_create_agent_ports(tmp_path: Path) -> None:
     assert agent.spec is build.spec
 
 
-def test_provider_max_request_bytes_flows_into_image_options(tmp_path: Path) -> None:
+def test_provider_max_request_bytes_flows_into_media_options(tmp_path: Path) -> None:
     """没有 Files API 时的请求体上限来自 provider.json，默认 64MB。"""
-    profile = base_profile(tmp_path, images={"file_api": False})
+    profile = base_profile(tmp_path)
     build = profile.build(registry=make_registry(max_request_bytes=12_345_678))
-    assert build.spec.images.max_request_bytes == 12_345_678
+    assert build.spec.media.max_request_bytes == 12_345_678
 
     default_build = profile.build(registry=make_registry())
-    assert default_build.spec.images.max_request_bytes == 64 * 1024 * 1024
+    assert default_build.spec.media.max_request_bytes == 64 * 1024 * 1024

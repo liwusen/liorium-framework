@@ -54,6 +54,7 @@ class ResolvedModel:
     format_source: str
     format_reason: str
     thinking: ThinkingCapability
+    input_modalities: tuple[str, ...] = ()
 
     @property
     def label(self) -> str:
@@ -144,6 +145,11 @@ class ProviderRegistry:
             format_source=decision.source,
             format_reason=decision.reason,
             thinking=thinking,
+            input_modalities=tuple(
+                str(item).strip().lower()
+                for item in (provider.model_input_modalities or {}).get(model, [])
+                if str(item).strip()
+            ),
         )
 
     def _find_model(self, model: str) -> tuple[ModelProvider, str]:

@@ -11,6 +11,7 @@ import asyncio
 import base64
 import io
 import json
+import os
 import sys
 
 import pytest
@@ -22,6 +23,7 @@ from liorium.agent.runtime.middleware.mm_bridge import (
     MultimodalBridgeMiddleware,
 )
 from liorium.agent.runtime.output_store import OutputStore
+from liorium.agent.spec import ImageModalityOptions, MediaOptions, ModalityOptions
 
 # 1×1 PNG（无需 Pillow 即可构造合法图片字节）
 TINY_PNG_B64 = (
@@ -213,7 +215,10 @@ def test_bridge_block_shape_matches_spec():
 
     message = out["messages"][0]
     assert isinstance(message, HumanMessage)
-    assert message.content[0] == {"type": "text", "text": "截图\n[图片: artifact://read_1]"}
+    assert message.content[0] == {
+        "type": "text",
+        "text": "截图\n[图片: artifact://read_1]",
+    }
     assert message.content[1]["type"] == "image_url"
     assert list(message.content[1]["image_url"]) == ["url"]
     assert message.additional_kwargs[GENERATED_FIELD] is True
@@ -484,8 +489,8 @@ def test_wrap_resolves_tool_image_refs_into_request_only_message():
     sent = seen[0]
     assert len(sent) == 3
     assert isinstance(sent[-1], HumanMessage)
-    assert sent[-1].content[0] == {"type": "text", "text": "图片: frame.png (68 bytes)"}
-    assert sent[-1].content[1]["type"] == "image_url"
+    assert sent[-1].content[0]["type"] == "image_url"
+    assert "图片: frame.png" not in json.dumps(sent[-1].content, ensure_ascii=False)
     assert store.list_ids() == []
 
 
@@ -617,7 +622,8 @@ def test_tool_image_refs_all_unreadable_leave_explicit_notice() -> None:
     extra = sent[-1]
     assert isinstance(extra, HumanMessage)
     texts = [block["text"] for block in extra.content if block.get("type") == "text"]
-    assert texts[0] == "图片: frame.png"
+    assert len(texts) == 2
+    assert "图片: frame.png" not in texts
     assert any(
         IMAGE_UNAVAILABLE_TEXT in text and "stream://gone/a.png" in text for text in texts
     )
@@ -711,7 +717,12 @@ def test_wrap_without_pillow_degrades_visibly(monkeypatch) -> None:
 class _FakeFileTransport:
     disabled = False
 
-    async def resolve(self, data: bytes, mime: str, *, uri: str = ""):
+    def supports(self, kind: str) -> bool:
+        return kind in {"image", "video", "audio"}
+
+    async def resolve(
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
+    ):
         return {"type": "input_image", "file_id": f"file-{uri.rsplit('/', 1)[-1]}"}
 
 
@@ -745,7 +756,6 @@ def _two_refs() -> list:
 
 def test_files_api_never_applies_image_request_budget(monkeypatch) -> None:
     """有 Files API ⇒ 不按图片数量/请求体删图，历史 file_id 保持稳定。"""
-    from types import SimpleNamespace
 
     dropped: list[str] = []
     seen: list[list] = []
@@ -758,8 +768,8 @@ def test_files_api_never_applies_image_request_budget(monkeypatch) -> None:
         OutputStore(),
         vfs=_two_image_vfs(),
         transport=_FakeFileTransport(),
-        image_options=SimpleNamespace(max_request_bytes=1),
-        on_image_dropped=dropped.append,
+        media_options=MediaOptions(max_request_bytes=1),
+        on_media_dropped=dropped.append,
     )
     middleware.wrap_model_call(_request(_two_refs()), handler)
 
@@ -770,7 +780,6 @@ def test_files_api_never_applies_image_request_budget(monkeypatch) -> None:
 
 def test_no_files_api_budget_drops_image_warns_and_bumps_epoch(caplog) -> None:
     """没有 Files API ⇒ 超请求体上限删图：WARNING + 每次删图回调一次。"""
-    from types import SimpleNamespace
 
     dropped: list[str] = []
     seen: list[list] = []
@@ -783,8 +792,8 @@ def test_no_files_api_budget_drops_image_warns_and_bumps_epoch(caplog) -> None:
         OutputStore(),
         vfs=_two_image_vfs(),
         transport=None,
-        image_options=SimpleNamespace(max_request_bytes=150),
-        on_image_dropped=dropped.append,
+        media_options=MediaOptions(max_request_bytes=150),
+        on_media_dropped=dropped.append,
     )
     with caplog.at_level("WARNING", logger="liorium.agent.mm_bridge"):
         middleware.wrap_model_call(_request(_two_refs()), handler)
@@ -802,14 +811,18 @@ class _UnsupportedFileTransport:
 
     disabled = False
 
-    async def resolve(self, data: bytes, mime: str, *, uri: str = ""):
+    def supports(self, kind: str) -> bool:
+        return kind == "image"
+
+    async def resolve(
+        self, data: bytes, mime: str, *, kind: str = "image", uri: str = ""
+    ):
         self.disabled = True
         return None
 
 
 def test_files_api_discovery_failure_falls_back_to_request_budget() -> None:
     """探测失败 ⇒ 同一请求立即按无 Files API 兜底，不把超大 inline 塞满请求。"""
-    from types import SimpleNamespace
 
     dropped: list[str] = []
     seen: list[list] = []
@@ -822,8 +835,8 @@ def test_files_api_discovery_failure_falls_back_to_request_budget() -> None:
         OutputStore(),
         vfs=_two_image_vfs(),
         transport=_UnsupportedFileTransport(),
-        image_options=SimpleNamespace(max_request_bytes=150),
-        on_image_dropped=dropped.append,
+        media_options=MediaOptions(max_request_bytes=150),
+        on_media_dropped=dropped.append,
     )
     middleware.wrap_model_call(_request(_two_refs()), handler)
 
@@ -843,6 +856,7 @@ def _media_vfs():
     root.add_child(VfsNode(name="frame.png", content=VfsImage(data=TINY_PNG, mime="image/png")))
     root.add_child(VfsNode(name="clip.mp4", content=Binary(data=b"mp4-video", mime="video/mp4")))
     root.add_child(VfsNode(name="voice.wav", content=Binary(data=b"wav-audio", mime="audio/wav")))
+    root.add_child(VfsNode(name="voice.ogg", content=Binary(data=b"ogg-audio", mime="audio/ogg")))
     vfs.mount_node("/stream", root)
     return vfs
 
@@ -923,6 +937,65 @@ def test_openai_audio_is_native_and_video_degrades_without_dropping_image() -> N
     }
 
 
+def test_openai_ogg_audio_is_transcoded_to_wav_for_request(monkeypatch) -> None:
+    """OpenAI 格式原生只收 wav/mp3：ogg 等先在桥里转 wav，再发 input_audio 块。"""
+    from liorium.agent.runtime.middleware import mm_bridge as mm_bridge_module
+
+    calls: list[tuple[bytes, str]] = []
+
+    def fake_transcode(data: bytes, mime: str = "") -> bytes:
+        calls.append((data, mime))
+        return b"converted-wav"
+
+    monkeypatch.setattr(mm_bridge_module, "transcode_to_wav", fake_transcode)
+    source = HumanMessage(
+        content=[
+            {"type": "text", "text": "听听这段"},
+            {"type": "audio_ref", "uri": "stream://voice.ogg"},
+        ]
+    )
+    sent = _wrap_seen(
+        MultimodalBridgeMiddleware(
+            OutputStore(), vfs=_media_vfs(), api_format="openai_chat"
+        ),
+        [source],
+    )
+
+    assert calls == [(b"ogg-audio", "audio/ogg")]
+    assert sent[0].content[1] == {
+        "type": "input_audio",
+        "input_audio": {
+            "data": base64.b64encode(b"converted-wav").decode("ascii"),
+            "format": "wav",
+        },
+    }
+    assert source.content[1] == {"type": "audio_ref", "uri": "stream://voice.ogg"}
+
+
+def test_openai_ogg_audio_degrades_when_transcode_unavailable(monkeypatch) -> None:
+    from liorium.agent.runtime.middleware import mm_bridge as mm_bridge_module
+
+    monkeypatch.setattr(
+        mm_bridge_module, "transcode_to_wav", lambda data, mime="": None
+    )
+    source = HumanMessage(
+        content=[
+            {"type": "text", "text": "听听这段"},
+            {"type": "audio_ref", "uri": "stream://voice.ogg"},
+        ]
+    )
+    sent = _wrap_seen(
+        MultimodalBridgeMiddleware(
+            OutputStore(), vfs=_media_vfs(), api_format="openai_chat"
+        ),
+        [source],
+    )
+
+    block = sent[0].content[1]
+    assert block["type"] == "text"
+    assert "当前模型不支持该音频格式: audio/ogg" in block["text"]
+
+
 @pytest.mark.parametrize("api_format", [None, "anthropic_messages"])
 def test_unknown_and_anthropic_video_explicitly_degrade(api_format: str | None) -> None:
     source = HumanMessage(
@@ -963,12 +1036,12 @@ def test_tool_message_video_and_audio_refs_resolve_request_only() -> None:
     )
     assert sent[0] is tool_message
     assert isinstance(sent[-1], HumanMessage)
-    assert [block["type"] for block in sent[-1].content] == ["text", "video", "audio"]
+    assert [block["type"] for block in sent[-1].content] == ["video", "audio"]
+    assert "视频: clip.mp4" not in json.dumps(sent[-1].content, ensure_ascii=False)
     assert tool_message.content.count("_ref") == 2
 
 
 def test_expired_video_and_budget_exceeded_audio_degrade_visibly() -> None:
-    from types import SimpleNamespace
 
     source = HumanMessage(
         content=[
@@ -982,7 +1055,7 @@ def test_expired_video_and_budget_exceeded_audio_degrade_visibly() -> None:
             OutputStore(),
             vfs=_media_vfs(),
             api_format="google_gemini",
-            image_options=SimpleNamespace(max_request_bytes=2),
+            media_options=MediaOptions(max_request_bytes=2),
         ),
         [source],
     )
@@ -992,8 +1065,6 @@ def test_expired_video_and_budget_exceeded_audio_degrade_visibly() -> None:
 
 
 def test_unknown_provider_native_video_requires_explicit_opt_in() -> None:
-    from types import SimpleNamespace
-
     source = HumanMessage(
         content=[{"type": "video_ref", "uri": "stream://clip.mp4"}]
     )
@@ -1001,9 +1072,129 @@ def test_unknown_provider_native_video_requires_explicit_opt_in() -> None:
         MultimodalBridgeMiddleware(
             OutputStore(),
             vfs=_media_vfs(),
-            image_options=SimpleNamespace(native_video=True, max_request_bytes=1024),
+            media_options=MediaOptions(
+                video=ModalityOptions(native=True), max_request_bytes=1024
+            ),
         ),
         [source],
     )
     assert sent[0].content[0]["type"] == "video"
     assert sent[0].content[0]["mime_type"] == "video/mp4"
+
+
+def test_model_metadata_enables_glm_video_url_and_disables_audio() -> None:
+    source = HumanMessage(
+        content=[
+            {"type": "video_ref", "uri": "stream://clip.mp4"},
+            {"type": "audio_ref", "uri": "stream://voice.wav"},
+        ]
+    )
+    sent = _wrap_seen(
+        MultimodalBridgeMiddleware(
+            OutputStore(),
+            vfs=_media_vfs(),
+            api_format="openai_chat",
+            media_capabilities=("text", "image/png", "video/mp4"),
+        ),
+        [source],
+    )
+    blocks = sent[0].content
+    assert blocks[0] == {
+        "type": "video_url",
+        "video_url": {
+            "url": "data:video/mp4;base64,"
+            + base64.b64encode(b"mp4-video").decode("ascii")
+        },
+    }
+    assert blocks[1]["type"] == "text"
+    assert "当前模型不支持原生音频" in blocks[1]["text"]
+    assert not [block for block in blocks if block.get("type") == "input_audio"]
+
+
+def test_enabled_false_overrides_model_capabilities_and_drops() -> None:
+    dropped: list[str] = []
+    source = HumanMessage(
+        content=[
+            {"type": "image_ref", "uri": "stream://frame.png"},
+            {"type": "video_ref", "uri": "stream://clip.mp4"},
+        ]
+    )
+    sent = _wrap_seen(
+        MultimodalBridgeMiddleware(
+            OutputStore(),
+            vfs=_media_vfs(),
+            api_format="openai_chat",
+            media_capabilities=("text", "image/png", "video/mp4"),
+            media_options=MediaOptions(
+                image=ImageModalityOptions(enabled=False),
+                video=ModalityOptions(enabled=False),
+            ),
+            on_media_dropped=dropped.append,
+        ),
+        [source],
+    )
+    blocks = sent[0].content
+    assert "图片输入已在配置中关闭" in blocks[0]["text"]
+    assert "视频输入已在配置中关闭" in blocks[1]["text"]
+    assert not [block for block in blocks if block.get("type") in {"image_url", "video_url"}]
+    assert dropped == ["stream://frame.png", "stream://clip.mp4"]
+
+
+def test_per_modality_file_api_false_uses_inline_fallback() -> None:
+    source = HumanMessage(
+        content=[{"type": "image_ref", "uri": "stream://frame.png"}]
+    )
+    sent = _wrap_seen(
+        MultimodalBridgeMiddleware(
+            OutputStore(),
+            vfs=_media_vfs(),
+            transport=_FakeFileTransport(),
+            api_format="openai_chat",
+            media_options=MediaOptions(image=ImageModalityOptions(file_api=False)),
+        ),
+        [source],
+    )
+    block = sent[0].content[0]
+    assert block["type"] == "image_url"
+    assert block["image_url"]["url"] == f"data:image/png;base64,{TINY_PNG_B64}"
+
+
+def test_file_uri_image_resolves_and_invalid_file_degrades(tmp_path) -> None:
+    valid = tmp_path / "shot.png"
+    valid.write_bytes(TINY_PNG)
+    seen: list[list] = []
+
+    def handler(request):
+        seen.append(list(request.messages))
+        return "response"
+
+    source = HumanMessage(
+        content=[{"type": "image_ref", "uri": valid.as_uri()}], id="u-file"
+    )
+    middleware = MultimodalBridgeMiddleware(OutputStore())
+    middleware.wrap_model_call(_request([source]), handler)
+    block = seen[0][0].content[0]
+    assert block["type"] == "image_url"
+    assert block["image_url"]["url"] == f"data:image/png;base64,{TINY_PNG_B64}"
+
+    broken = tmp_path / "broken.png"
+    broken.write_bytes(b"not-a-png")
+    seen.clear()
+    source_bad = HumanMessage(
+        content=[{"type": "image_ref", "uri": broken.as_uri()}], id="u-bad"
+    )
+    middleware.wrap_model_call(_request([source_bad]), handler)
+    assert not _image_url_blocks(seen[0][0])
+    assert IMAGE_UNAVAILABLE_TEXT in seen[0][0].content[0]["text"]
+
+    # 同一 file:// 引用文件变化后重新校验，不沿用旧解析结果
+    other_png = TINY_PNG + b"\x00"
+    valid.write_bytes(other_png)
+    os.utime(valid, None)
+    seen.clear()
+    middleware.wrap_model_call(_request([source]), handler)
+    block2 = seen[0][0].content[0]
+    assert block2["type"] == "image_url"
+    assert block2["image_url"]["url"] == (
+        f"data:image/png;base64,{base64.b64encode(other_png).decode('ascii')}"
+    )

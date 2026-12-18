@@ -31,9 +31,18 @@ class _FakeAgent:
         id: str,
         origin: str,
         images: tuple[str, ...] = (),
+        videos: tuple[str, ...] = (),
+        audios: tuple[str, ...] = (),
     ) -> None:
         self.pushed.append(
-            {"text": text, "id": id, "origin": origin, "images": tuple(images)}
+            {
+                "text": text,
+                "id": id,
+                "origin": origin,
+                "images": tuple(images),
+                "videos": tuple(videos),
+                "audios": tuple(audios),
+            }
         )
 
 
@@ -60,6 +69,8 @@ async def test_deliver_persists_image_and_passes_vfs_ref(tmp_path: Path) -> None
             "id": "m1",
             "origin": "frontend:test",
             "images": ("agent://uploads/m1/猫.png",),
+            "videos": (),
+            "audios": (),
         }
     ]
 
@@ -98,4 +109,72 @@ async def test_deliver_without_attachments_passes_empty_images(tmp_path: Path) -
     )
 
     assert agent.pushed[0]["images"] == ()
+    assert agent.pushed[0]["videos"] == ()
+    assert agent.pushed[0]["audios"] == ()
     assert agent.pushed[0]["text"] == "hi"
+
+
+async def test_deliver_passes_audio_ref_and_marks_upload(tmp_path: Path) -> None:
+    agent = _FakeAgent(tmp_path)
+    handle = ConversationHandle(agent, "conv", frontend_id="test")
+    inbound = Inbound(
+        conversation="conv",
+        message_id="m4",
+        sender="web",
+        text="听听这段",
+        attachments=(
+            Attachment(kind="audio", name="voice.ogg", mime="audio/ogg", data=b"ogg-bytes"),
+        ),
+    )
+
+    assert await handle.deliver(inbound) == "m4"
+
+    path = tmp_path / "uploads" / "m4" / "voice.ogg"
+    assert path.read_bytes() == b"ogg-bytes"
+    pushed = agent.pushed[0]
+    assert pushed["images"] == ()
+    assert pushed["videos"] == ()
+    assert pushed["audios"] == ("agent://uploads/m4/voice.ogg",)
+    assert pushed["text"] == "听听这段\n\n[附件] agent://uploads/m4/voice.ogg"
+
+
+async def test_deliver_classifies_video_and_audio_file_by_mime(tmp_path: Path) -> None:
+    agent = _FakeAgent(tmp_path)
+    handle = ConversationHandle(agent, "conv")
+    inbound = Inbound(
+        conversation="conv",
+        message_id="m5",
+        sender="web",
+        text="两个附件",
+        attachments=(
+            Attachment(kind="file", name="song.mp3", mime="audio/mpeg", data=b"mp3"),
+            Attachment(kind="file", name="clip.mp4", mime="video/mp4", data=b"mp4"),
+        ),
+    )
+
+    await handle.deliver(inbound)
+
+    pushed = agent.pushed[0]
+    assert pushed["audios"] == ("agent://uploads/m5/song.mp3",)
+    assert pushed["videos"] == ("agent://uploads/m5/clip.mp4",)
+    assert pushed["images"] == ()
+
+
+async def test_deliver_keeps_non_media_file_as_disk_path(tmp_path: Path) -> None:
+    agent = _FakeAgent(tmp_path)
+    handle = ConversationHandle(agent, "conv")
+    inbound = Inbound(
+        conversation="conv",
+        message_id="m6",
+        sender="web",
+        text="看文件",
+        attachments=(
+            Attachment(kind="file", name="note.txt", mime="text/plain", data=b"hi"),
+        ),
+    )
+
+    await handle.deliver(inbound)
+
+    pushed = agent.pushed[0]
+    assert pushed["audios"] == () and pushed["videos"] == () and pushed["images"] == ()
+    assert "agent://" not in pushed["text"]

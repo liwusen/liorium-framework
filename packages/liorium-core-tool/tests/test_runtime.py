@@ -64,6 +64,44 @@ def test_scheme_matches_mount_point(runtime: ToolRuntime) -> None:
     assert resolved.display == "skills://demo/SKILL.md"
 
 
+def test_resource_scheme_aliases_map_to_canonical_mounts(runtime: ToolRuntime) -> None:
+    for uri, vfs_path in (
+        ("artifact://read_1", "/artifacts/read_1"),
+        ("artifacts://read_1", "/artifacts/read_1"),
+        ("memory://notes/a.md", "/memories/notes/a.md"),
+        ("memories://notes/a.md", "/memories/notes/a.md"),
+        ("skill://demo/SKILL.md", "/skills/demo/SKILL.md"),
+        ("sourceCode://a.py", "/code/a.py"),
+    ):
+        resolved = runtime.resolve_path(uri)
+        assert resolved.path == vfs_path, uri
+
+
+async def test_write_unknown_scheme_is_rejected_without_ghost_node(
+    write_tool, runtime: ToolRuntime
+) -> None:
+    with pytest.raises(VfsError, match="未知 VFS scheme"):
+        await write_tool.ainvoke({"path": "memroy://notes/a.md", "content": "x"})
+    assert not runtime.vfs.exists("/memroy/notes/a.md")
+
+
+async def test_write_and_remove_alias_scheme_land_in_mount(
+    write_tool, runtime: ToolRuntime
+) -> None:
+    sub = VirtualFileSystem(owner_id="memories")
+    runtime.vfs.mount_vfs("/memories", sub, readonly=False)
+    output = await write_tool.ainvoke(
+        {"path": "memory://notes/a.md", "content": "hello"}
+    )
+    assert "已写入" in output
+    assert await sub.read_text("/notes/a.md") == "hello"
+    from liorium.core_tool.remove import make_remove_tool
+
+    removed = await make_remove_tool(runtime).ainvoke({"path": "memories://notes/a.md"})
+    assert "已删除" in removed
+    assert not sub.exists("/notes/a.md")
+
+
 # ---------------------------------------------------------------------------
 # 真实文件 helper
 # ---------------------------------------------------------------------------

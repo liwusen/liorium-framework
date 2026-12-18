@@ -1,6 +1,6 @@
 [project]
 name = "liorium-nimble"
-version = "0.3.1"
+version = "1.0.0-rc.1"
 description = "Liorium 灵动窗口：HTTP 托管的交互页面 frontend + nimble realm（Cloudflare Quick Tunnel 远程访问）"
 readme = "README.md"
 requires-python = ">=3.11"

@@ -16,6 +16,8 @@ import pytest
 
 from liorium.core.ports import ToolDescriptor
 from liorium.core.types import Text
+from liorium.core_tool.bridge.errors import BridgeError
+from liorium.core_tool.bridge.service import BridgeService
 from liorium.core_tool.execute import make_execute_tool
 from liorium.core_tool.runtime import ToolRuntime
 from liorium.vfs import VirtualFileSystem
@@ -26,6 +28,7 @@ IS_WINDOWS = sys.platform == "win32"
 class _Store:
     def __init__(self) -> None:
         self.items: dict[str, str] = {}
+        self.media: dict[str, list[dict[str, Any]]] = {}
         self.counter = 0
 
     def put(self, text: str, *, tool_name: str = "", metadata=None) -> str:
@@ -37,8 +40,34 @@ class _Store:
     def put_multimodal(self, payload, *, tool_name: str = "") -> str:
         return self.put(str(payload.get("text", "")), tool_name=tool_name)
 
+    def put_media(
+        self,
+        kind: str,
+        *,
+        path=None,
+        data: bytes | None = None,
+        mime: str = "",
+        tool_name: str = "",
+        meta=None,
+    ) -> str:
+        self.counter += 1
+        artifact_id = f"a{self.counter}"
+        size = 0
+        if path is not None:
+            size = Path(str(path)).stat().st_size
+        elif data is not None:
+            size = len(data)
+        self.items[artifact_id] = ""
+        self.media[artifact_id] = [
+            {"kind": kind, "mime": mime, "bytes": size}
+        ]
+        return artifact_id
+
     def get(self, artifact_id: str) -> str | None:
         return self.items.get(artifact_id)
+
+    def list_ids(self) -> list[str]:
+        return list(self.items)
 
     def summary(self, artifact_id: str) -> str:
         return self.items.get(artifact_id, "")[:20]
@@ -239,6 +268,60 @@ async def test_bridge_rejects_oversize_body(bridge_runtime: ToolRuntime) -> None
     connection.close()
 
 
+async def test_bridge_put_media_validates_and_cleans_only_staging(
+    bridge_runtime: ToolRuntime, tmp_path: Path
+) -> None:
+    staging = tmp_path / "staging"
+    staging.mkdir()
+    service = BridgeService(bridge_runtime, staging_dir=staging)
+    mp4 = b"\x00\x00\x00\x18ftypisom" + b"\x00" * 16
+
+    clip = staging / "clip.mp4"
+    clip.write_bytes(mp4)
+    result = await service.dispatch(
+        "artifacts.put_media",
+        {"path": str(clip), "mime": "video/mp4", "cleanup": True},
+    )
+    assert result["kind"] == "video"
+    assert result["mime"] == "video/mp4"
+    assert result["bytes"] == len(mp4)
+    assert not clip.exists()
+
+    outside = tmp_path / "outside.mp4"
+    outside.write_bytes(mp4)
+    with pytest.raises(BridgeError, match="STAGING"):
+        await service.dispatch(
+            "artifacts.put_media",
+            {"path": str(outside), "mime": "video/mp4", "cleanup": True},
+        )
+    assert outside.exists()
+
+    wav = staging / "voice.wav"
+    wav.write_bytes(b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 16)
+    with pytest.raises(BridgeError, match="mime"):
+        await service.dispatch(
+            "artifacts.put_media",
+            {"path": str(wav), "mime": "", "cleanup": True},
+        )
+    assert not wav.exists()
+
+    fake = staging / "fake.mp4"
+    fake.write_bytes(b"not-a-container")
+    with pytest.raises(BridgeError, match="签名"):
+        await service.dispatch(
+            "artifacts.put_media",
+            {"path": str(fake), "mime": "video/mp4", "cleanup": True},
+        )
+    assert not fake.exists()
+
+
+async def test_bridge_env_overlay_exposes_staging(bridge_runtime: ToolRuntime) -> None:
+    bridge = await bridge_runtime.start_bridge()
+    env = bridge.env_overlay({})
+    assert env["LIORIUM_BRIDGE_STAGING"]
+    assert Path(env["LIORIUM_BRIDGE_STAGING"]).is_dir()
+
+
 async def test_bridge_closes_port(bridge_runtime: ToolRuntime) -> None:
     bridge = await bridge_runtime.start_bridge()
     url = bridge.url
@@ -257,3 +340,55 @@ async def test_bridge_closes_port(bridge_runtime: ToolRuntime) -> None:
     opener = build_opener(ProxyHandler({}))
     with pytest.raises(Exception):
         await asyncio.to_thread(lambda: opener.open(request, timeout=2).read())
+
+
+async def test_bridge_vfs_search_artifacts_list_and_scheme_guard(
+    workspace: Path, vfs: VirtualFileSystem
+) -> None:
+    from liorium.vfs.node import VfsNode
+
+    store = _Store()
+    await vfs.write("/notes/a.md", Text("needle in notes\n"))
+    text = "first\nneedle in output\n"
+    artifact_id = store.put(text, tool_name="read")
+    projection = VirtualFileSystem(owner_id="artifacts")
+    projection.root.should_be_included_in_search = False
+    projection.root.add_child(
+        VfsNode(
+            name=artifact_id,
+            provider=lambda _n, i=artifact_id: Text(store.items[i]),
+            meta={"kind": "text", "size": len(text)},
+        )
+    )
+    vfs.mount_vfs("/artifacts", projection, readonly=True)
+    runtime = ToolRuntime(
+        vfs=vfs,
+        workspace_root=workspace,
+        artifacts=store,
+        harness=_Harness(),
+    )
+    tool = make_execute_tool(runtime)
+    code = """
+hits = (await vfs.search("needle", "artifacts://"))["hits"]
+print(len(hits), hits[0]["display"], hits[0]["line"], hits[0]["text"])
+print([item["id"] for item in await artifacts.list()])
+print((await vfs.list("artifacts://"))[0]["kind"], (await vfs.list("artifacts://"))[0]["size"])
+print(await modules.names())
+try:
+    await vfs.write_text("memroy://x.md", "x")
+except BridgeError as exc:
+    print(exc.code, "未知 VFS scheme" in exc.message)
+"""
+    try:
+        output = await tool.ainvoke(
+            {"command": code, "language": "python", "persistent": False}
+        )
+        assert "命令执行失败" not in output, output
+        assert f"1 artifacts://{artifact_id} 2 needle in output" in output
+        assert artifact_id in output
+        assert f"text {len(text)}" in output
+        assert "[]" in output  # 未注册能力包模块
+        assert "vfs_error True" in output
+        assert not vfs.exists("/memroy/x.md")
+    finally:
+        await runtime.aclose()
